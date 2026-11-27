@@ -15,6 +15,7 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +23,7 @@ import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.logging.Logger;
 import java.util.prefs.Preferences;
@@ -408,6 +410,7 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
     }
 
     private void exportPreferencesToFile(File f) throws Exception {
+        rejectNrvTextOverwrite(f);
         OutputStream os = new BufferedOutputStream(new FileOutputStream(f));
         biasgen.exportPreferences(os);
         setCurrentFile(f);
@@ -415,12 +418,40 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
         log.info("exported biasgen preferences to file " + f);
     }
 
+    /**
+     * NRV camera scripts are {@code .txt} register files. File → Save must not
+     * replace them with jAER preferences XML. Loading one still remembers it as
+     * the current file; Save then opens Save as… for an {@code .xml} file.
+     */
+    public static boolean isNrvSettingsTextFile(File file) {
+        if (file == null) {
+            return false;
+        }
+        return file.getName().toLowerCase(Locale.ROOT).endsWith(NRVSettingsFileFilter.EXTENSION);
+    }
+
+    /**
+     * @throws IOException when {@code file} is an NRV {@code .txt} script
+     */
+    static void rejectNrvTextOverwrite(File file) throws IOException {
+        if (isNrvSettingsTextFile(file)) {
+            throw new IOException("Refusing to overwrite NRV settings file " + file.getName()
+                    + " with jAER XML preferences. Save as an .xml file.");
+        }
+    }
+
     void setCurrentFile(File f) {
         currentFile = new File(f.getPath());
         lastFile = currentFile;
         prefs.put("BiasgenFrame.lastFile", lastFile.toString());
         saveMenuItem.setEnabled(true);
-        saveMenuItem.setText("Save " + currentFile.getName());
+        if (isNrvSettingsTextFile(currentFile)) {
+            saveMenuItem.setText("Save settings as XML…");
+            saveMenuItem.setToolTipText("NRV .txt register files are not overwritten");
+        } else {
+            saveMenuItem.setText("Save " + currentFile.getName());
+            saveMenuItem.setToolTipText("Saves the current settings");
+        }
         setTitle(chip.getName() + " - " + lastFile.getName() + " - Biases ");
     }
 
@@ -896,13 +927,13 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
 	}//GEN-LAST:event_loadMenuItemActionPerformed
 
 	private void saveMenuItemActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_saveMenuItemActionPerformed
-            if ((currentFile == null) || !currentFile.exists()) {
+            if ((currentFile == null) || !currentFile.exists() || isNrvSettingsTextFile(currentFile)) {
                 exportPreferencesDialog();
             } else {
                 try {
                     exportPreferencesToFile(currentFile);
                 } catch (Exception e) {
-                    log.warning("Couldn't save to " + currentFile);
+                    log.warning("Couldn't save to " + currentFile + ": " + e.getMessage());
                 }
             }
 	}//GEN-LAST:event_saveMenuItemActionPerformed
