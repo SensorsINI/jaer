@@ -360,6 +360,8 @@ two streams are the same chip. Unmatched windows are reused (chip switched);
 new windows open only if needed. Soft cap is 8 viewers unless the file has
 more cameras (`Aedat4PlaybackAssignment`).
 
+### Multi-device AEChip
+
 A `MultiDeviceChip` plays every EVTS stream in that one viewer. It does not
 open a window per camera. Events keep each camera's `x,y`;
 `BasicEvent.source` is the slot. The canvas tiles the cameras for display.

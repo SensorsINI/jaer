@@ -16,10 +16,11 @@
 
   Clock drift shots in this draft:
     clock-drift-menu.png, clock-drift-start.png, clock-drift-conclusion.png
+  FlyTracker3D shot: flytracker3d.png
 
   Shots still useful before tagging (drop the placeholder comments when added):
     - FlyBox2Cam tiled view: NRV on the left, EVK4 on the right, gray outline on each camera
-    - FlyTracker3D window: colored flights, white path head, box edges
+      (flytracker3d.png includes this view above the 3D window)
     - Optional: two synchronized viewers after one jog or one IN mark
     - Optional: playhead sitting in the quiet bin just before a sparkline rise
       (day-night-sparkline.png is the slider; it does not show the jump)
@@ -27,7 +28,7 @@
       download. A new shot belongs here after 3.8.0 is published to winget.
 -->
 
-**jAER 3.8.0** follows **[3.7.0](https://github.com/SensorsINI/jaer/releases/tag/3.7.0)**. A fly box with an NRV and a Prophesee EVK4 plays in one viewer, with a 3D track of the fly. Multi-camera recordings share one timeline, clock drift can be measured and written out as a corrected AEDAT-4 copy, and playback can jump to the next rise on the event-rate slider. A multi-week file opens in one index pass, and **File → Show file info** is a table you can copy.
+**jAER 3.8.0** follows **[3.7.0](https://github.com/SensorsINI/jaer/releases/tag/3.7.0)**. A multi-device AEChip records and processes several sensors on one synchronized time base. Clock drift can be measured and written out as a corrected AEDAT-4 copy, and playback can jump to the next rise on the event-rate slider. A multi-week file opens in one index pass, and **File → Show file info** is a table you can copy. A fly box with an NRV and a Prophesee EVK4 plays in one viewer, with a 3D track of the fly.
 
 ## Download
 
@@ -48,38 +49,20 @@ On Windows, `winget install SensorsINI.jAER` installs jAER from the Microsoft ca
 
 ## New features
 
-1. [Fly box, one viewer](#fly-box)
-2. [3D fly track](#fly-tracker-3d)
-3. [Measure clock drift](#clock-drift)
-4. [One timeline for synchronized playback](#sync-timeline)
-5. [Jump to activity](#activity-jump)
-6. [File info you can copy](#file-info)
-7. [Filters button](#filters-button)
-8. [Import filter settings by name](#import-filter-settings)
-9. [Coarse playback slice](#coarse-slice)
-10. [Opening a multi-week file](#multi-week-open)
-
-<h3 id="fly-box">Fly box, one viewer</h3>
-
-**Sensor → FlyBox2Cam** (Experimental) plays a muxed AEDAT-4 of an NRV and a Prophesee EVK4 in one window and one filter chain. The NRV tile is on the left and images the yz plane. The EVK4 tile is on the right and images the xy plane. Each camera keeps its own pixel coordinates. A gray outline marks each tile. The Devices defaults are NRV azimuth 90° and EVK4 elevation −90°, until a pose is saved.
-
-Live USB stays on the NRV and Prophesee chips. Open those, record, then play the muxed file on FlyBox2Cam.
-
-<!-- screenshot: FlyBox2Cam tiled canvas -->
-
-<h3 id="fly-tracker-3d">3D fly track</h3>
-
-**FlyTracker3D** is on the FlyBox2Cam chain. Each camera has its own RectangularClusterTracker. The 3D point is the closest point of the two rays, drawn in a Java2D window. The origin is the center of the box. Set **boxWidth**, **boxDepth**, and **boxHeight** in millimetres. **showBox** draws the edges.
-
-A flight ends when either camera loses its cluster. The window keeps the last **trajectoriesToShow** flights (default 8) and gives each a new hue. Flights shorter than **minFlightDuration** (default 0.1 s) are dropped. The head of the path is white. **markFlights** places a playback marker 100 ms before a flight that lasts. **Clear Flight Markers** removes those markers and leaves manual marks and IN/OUT.
-
-A setting changed on one enclosed tracker is copied to the other. **locationMixingFactor**, **velocityTauMs**, and **clusterSize** are the shared ones. **clusterSize** is a fraction of each sensor’s longer side.
-
-<!-- screenshot: FlyTracker3D window with flights and the box -->
+1. [Measure clock drift](#clock-drift)
+2. [Generalized multi-device AEChip](#multi-device-chip)
+3. [Jump to activity](#activity-jump)
+4. [File info you can copy](#file-info)
+5. [Enhanced Filters button](#enhanced-filters-button)
+6. [Enhanced filter settings import](#enhanced-filter-settings-import)
+7. [Coarse playback speed change accelerators](#coarse-playback-speed)
+8. [Opening a multi-week file](#multi-week-open)
+9. [Fly box, one viewer](#fly-box)
+10. [3D fly track](#fly-tracker-3d)
 
 <h3 id="clock-drift">Measure clock drift</h3>
 
-**File → Measure clock drift...** is enabled while playing a muxed AEDAT-4 that contains at least two event cameras.
+**File → Measure clock drift...** is enabled while playing a muxed AEDAT-4 that contains at least two event cameras. Different cameras, for example, from different manufacturers, have significant clock drift relative to each other. For example, the Prophesee EVK4 runs -9ppm slow compared to the (jAER calibrated) NRV DELTA10 camera, i.e. the drift is 32.4 ms per hour of recording. Over a long recording of 20h this causes the activity to go out of sync by e.g. 600ms. jAER can now cross correlate the activity from the two cameras to attempt to meausre this drift and write a copy of the recording with the drift corrected, so that activity is synchronized much better over the entire recording.
 
 <img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.0/clock-drift-menu.png" alt="File menu with Measure clock drift selected. The tooltip says the command cross-correlates packet activity of each camera." width="55%" />
 
@@ -93,21 +76,15 @@ The report ends with the scale in parts per million and the start offset. On thi
 
 The same measurement runs from `scripts/measure-clock-drift.ps1` on Windows and `scripts/measure-clock-drift.sh` on Linux and macOS.
 
-<h3 id="sync-timeline">One timeline for synchronized playback</h3>
+<h3 id="multi-device-chip">Generalized multi-device AEChip</h3>
 
-With **Synchronized recording/playback enabled**, IN, OUT, markers, step, and jog move every viewer together. Marks are stored on each AEDAT-4 stream, so one camera’s event count is not another camera’s OUT. The clock on the chip view uses the recording start in the filename.
+`MultiDeviceChip` is an AEChip for recording and processing a multi-device system under a single synchronized time base. One viewer and one filter chain see every device. Each event keeps that camera’s own coordinates, and the canvas tiles the cameras for display. A recording writes one native track per vision camera, on that shared clock. A muxed AEDAT-4 file stays in this one window.
 
-The shared playhead is unwrapped microseconds. A synced group longer than about 35 minutes used to hit the 32-bit wrap, treat a slider seek as end of file, and rewind. The slider now spans the earliest start to the latest end, and the group ends with the longest stream.
-
-**ConstantCount** and **AreaEventCount** take the next events at the shared time, including an IN/OUT loop. **CountDuration** was already on that clock. ([970de9da5](https://github.com/SensorsINI/jaer/commit/970de9da5))
-
-**File → Show file info** works during synchronized playback.
-
-<!-- screenshot: two synchronized viewers, optional -->
+A rig is a Sensor subclass that adds one slot per device. **FlyBox2Cam**, below, is the first. Other sensors still open one viewer per camera. The [jAER 3 readme](https://github.com/SensorsINI/jaer/blob/master/docs/README-jaer3.md#multi-device-aechip) describes recording, playback, and how to declare a rig.
 
 <h3 id="activity-jump">Jump to activity</h3>
 
-**Playback → Jump to previous activity** (Shift+J) and **Jump to next activity** (Shift+K) seek to a rise on the event-rate slider while playback is running forward. The playhead lands about 100 ms before that rise. The rise has to clear **Activity jump threshold** under **File → Preferences → Playback** (default 0.20 on the 0–1 sparkline). A second Shift+J within 1 second skips the rise just landed on. Both keys stay off while playing backwards. Synchronized playback seeks every viewer to the nearest rise on any camera.
+**Playback → Jump to previous activity** (Shift+J) and **Jump to next activity** (Shift+K) seek to a rise on the event-rate slider while playback is running forward. CountDuration lands about 10 slices before that rise (a 20 ms slice lands about 200 ms before). ConstantCount and AreaEventCount land about 100 ms before. The rise has to clear **Activity jump threshold** under **File → Preferences → Playback** (default 0.20 on the 0–1 sparkline). A second Shift+J within 1 second skips the rise just landed on. Both keys stay off while playing backwards. Synchronized playback seeks every viewer to the nearest rise on any camera.
 
 **Clear Jump Markers** (Ctrl+M) removes jump markers and leaves IN and OUT. **Clear All Markers** is Ctrl+Shift+M. Right-click **Toggle Jump Marker** uses the point under the pointer. The **m** key still uses the playhead.
 
@@ -121,7 +98,7 @@ Daytime on a recording longer than 12 hours stays blue and night stays red, as i
 
 <img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.0/file-info-table.png" alt="File info table for a two-week Prophesee AEDAT-4 recording, with Copy and Close" width="80%" />
 
-<h3 id="filters-button">Filters button</h3>
+<h3 id="enhanced-filters-button">Enhanced Filters button</h3>
 
 The **Filters** button is green while any filter is running. The tooltip lists the active filters. Click the button, or press Ctrl-F, to show or hide the filter window. The arrow opens **Disable all**, the same temporary pause as the filter-window toolbar.
 
@@ -129,11 +106,11 @@ The **Filters** button is green while any filter is running. The tooltip lists t
 
 <img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.0/filters-disable-all.png" alt="Filters arrow menu with Disable all, which temporarily pauses every filter" width="45%" />
 
-<h3 id="import-filter-settings">Import filter settings by name</h3>
+<h3 id="enhanced-filter-settings-import">Enhanced filter settings import</h3>
 
 **Import** on a filter reads matching property names from an XML preferences file. The file can come from another chip, or from this filter when it was enclosed in a different filter. You are asked before the filter chain is renewed. A sample for the fly trackers is `filterSettings/RCT-flies.xml`.
 
-<h3 id="coarse-slice">Coarse playback slice</h3>
+<h3 id="coarse-playback-speed">Coarse playback speed change accelerators</h3>
 
 **f** and **s** still step the playback slice. **Alt+F** and **Alt+S** multiply or divide it by the coarse factor (default 100). A 1 ms slice becomes 100 ms. The factor is **File → Preferences → Playback**, and the Playback menu items read **Increase accumulation ×100** and **Decrease accumulation ×100**. Shift+F remains the DAVIS frame toggle. The keys work while the view has focus.
 
@@ -142,6 +119,24 @@ The **Filters** button is green while any filter is running. The tooltip lists t
 Building the AEDAT-4 playback index is one pass. Opening a 14.8 billion event file no longer keeps three packet tables in memory at once, which exhausted a 10 GB heap at about 48 million packets. Packet slots stay 32-bit. The event cursor was already a long. If the heap still runs out, the open is logged at WARNING with its stack. ([e8e105069](https://github.com/SensorsINI/jaer/commit/e8e105069))
 
 A tail EVTS packet whose start jumps more than one second before the previous packet end is skipped. ([879cf86fb](https://github.com/SensorsINI/jaer/commit/879cf86fb))
+
+<h3 id="fly-box">Fly box, one viewer</h3>
+
+**Sensor → FlyBox2Cam** (Experimental) plays a muxed AEDAT-4 of an NRV and a Prophesee EVK4 in one window and one filter chain. The cameras observe a transparent box with fruit flies in it. FlyBox2Cam targets recording flights of these flies in the box. The NRV tile is on the left and images the yz plane. The EVK4 tile is on the right and images the xy plane. Each camera keeps its own pixel coordinates. A gray outline marks each tile. The Devices defaults are NRV azimuth 90° and EVK4 elevation −90°, until a pose is saved.
+
+Live USB stays on the NRV and Prophesee chips. Open those, record, then play the muxed file on FlyBox2Cam.
+
+<!-- screenshot: FlyBox2Cam tiled canvas -->
+
+<h3 id="fly-tracker-3d">3D fly track</h3>
+
+**FlyTracker3D** is on the FlyBox2Cam chain. Each camera has its own RectangularClusterTracker. The 3D point is the closest point of the two rays, drawn in a Java2D window. The origin is the center of the box. Set **boxWidth**, **boxDepth**, and **boxHeight** in millimetres. **showBox** draws the edges.
+
+A flight ends when either camera loses its cluster. The window keeps the last **trajectoriesToShow** flights (default 8) and gives each a new hue. Flights shorter than **minFlightDuration** (default 0.1 s) are dropped. The head of the path is white. **markFlights** places a playback marker 100 ms before a flight that lasts. **Clear Flight Markers** removes those markers and leaves manual marks and IN/OUT.
+
+A setting changed on one enclosed tracker is copied to the other. **locationMixingFactor**, **velocityTauMs**, and **clusterSize** are the shared ones. **clusterSize** is a fraction of each sensor’s longer side.
+
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.0/flytracker3d.png" alt="FlyBox2Cam playback above the FlyTracker3D window. Colored flights fill the box, and each path ends in a white point." width="80%" />
 
 ## Also since 3.7.0
 
