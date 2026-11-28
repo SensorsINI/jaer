@@ -10,6 +10,8 @@
 /dist/
 hs_err*.log
 replay_pid*.log
+# Dropbox desktop client writes this into the repo root; it is a cloud placeholder, not a jAER log
+/debug.log
 /core
 /core.[0-9]*
 nbproject/build-native.xml~
