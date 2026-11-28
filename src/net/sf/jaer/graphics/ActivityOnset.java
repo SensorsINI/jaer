@@ -18,8 +18,10 @@ package net.sf.jaer.graphics;
  */
 public final class ActivityOnset {
 
-    /** Seek this far before the onset. */
+    /** Seek this far before the onset in ConstantCount and AreaEventCount. */
     public static final long LEAD_US = 100_000L;
+    /** CountDuration lands this many slices before the onset. */
+    public static final int COUNT_DURATION_LEAD_SLICES = 10;
     /** Rate must stay up about this long. One noisy packet does not. */
     public static final long SUSTAIN_US = 400_000L;
     /**
@@ -161,9 +163,32 @@ public final class ActivityOnset {
         return (float) v;
     }
 
+    /**
+     * Lead before the onset. CountDuration uses {@link #COUNT_DURATION_LEAD_SLICES}
+     * times the slice. ConstantCount and AreaEventCount use {@link #LEAD_US}.
+     *
+     * @param countDuration true for CountDuration ({@code FixedTimeSlice})
+     * @param timesliceUs current slice; sign is ignored
+     */
+    public static long leadUs(boolean countDuration, int timesliceUs) {
+        if (countDuration) {
+            long slice = Math.abs((long) timesliceUs);
+            if (slice > 0L) {
+                return COUNT_DURATION_LEAD_SLICES * slice;
+            }
+        }
+        return LEAD_US;
+    }
+
     /** Onset minus {@link #LEAD_US}, not before {@code originUs}. */
     public static long seekUs(long onsetUs, long originUs) {
-        long t = onsetUs - LEAD_US;
+        return seekUs(onsetUs, originUs, LEAD_US);
+    }
+
+    /** Onset minus {@code leadUs}, not before {@code originUs}. A non-positive lead uses {@link #LEAD_US}. */
+    public static long seekUs(long onsetUs, long originUs, long leadUs) {
+        long lead = leadUs > 0L ? leadUs : LEAD_US;
+        long t = onsetUs - lead;
         return t < originUs ? originUs : t;
     }
 }

@@ -758,12 +758,13 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
     }
 
     /**
-     * Packet-table onset inside the coarse rise bin, minus {@link ActivityOnset#LEAD_US}.
+     * Packet-table onset inside the coarse rise bin, minus {@code leadUs}.
      * The 1024-bin sparkline only chooses which rise. Keeps {@code coarseLandingUs}
      * when the window has no sustained step.
      */
     @Override
-    public long refineActivityLanding(int riseBin, float threshold, long coarseLandingUs) {
+    public long refineActivityLanding(int riseBin, float threshold, long coarseLandingUs, long leadUs) {
+        long lead = leadUs > 0L ? leadUs : ActivityOnset.LEAD_US;
         long t0 = System.nanoTime();
         int nPackets = 0;
         String how = "coarse";
@@ -857,22 +858,22 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
                     if (inside != Long.MIN_VALUE && inside < windowEnd) {
                         onsetUs = inside;
                         how = "packet scan";
-                        long seek = ActivityOnset.seekUs(onsetUs, origin);
+                        long seek = ActivityOnset.seekUs(onsetUs, origin, lead);
                         nPackets = n;
                         return seek;
                     }
                 }
                 return coarseLandingUs;
             }
-            return ActivityOnset.seekUs(onsetUs, origin);
+            return ActivityOnset.seekUs(onsetUs, origin, lead);
         } catch (RuntimeException ex) {
             how = "coarse (failed)";
             log.warning("Activity jump refine failed: " + ex);
             return coarseLandingUs;
         } finally {
             log.info(String.format(
-                    "Activity jump refine: %.0f ms, %d packets, bin %d, %s",
-                    (System.nanoTime() - t0) / 1e6, nPackets, riseBin, how));
+                    "Activity jump refine: %.0f ms, %d packets, bin %d, %s, lead %.0f ms",
+                    (System.nanoTime() - t0) / 1e6, nPackets, riseBin, how, lead / 1e3));
         }
     }
 

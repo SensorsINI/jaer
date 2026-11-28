@@ -91,4 +91,14 @@ public class ActivityOnsetTest {
         assertEquals(0L, ActivityOnset.seekUs(50_000L, 0L));
         assertTrue(ActivityOnset.logRel(0L, PACKET_US, LOG_MIN, LOG_MAX) == 0f);
     }
+
+    @Test
+    public void countDurationLeadsByTenSlices() {
+        assertEquals(20_000L, ActivityOnset.leadUs(true, 2_000));
+        assertEquals(200_000L, ActivityOnset.leadUs(true, 20_000));
+        assertEquals(20_000L, ActivityOnset.leadUs(true, -2_000));
+        assertEquals(ActivityOnset.LEAD_US, ActivityOnset.leadUs(false, 20_000));
+        assertEquals(ActivityOnset.LEAD_US, ActivityOnset.leadUs(true, 0));
+        assertEquals(1_000_000L - 20_000L, ActivityOnset.seekUs(1_000_000L, 0L, 20_000L));
+    }
 }

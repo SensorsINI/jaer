@@ -36,6 +36,7 @@ import net.sf.jaer.eventio.aedat4.Aedat4PlaybackAssignment;
 import net.sf.jaer.graphics.AEViewer;
 import net.sf.jaer.graphics.AbstractAEPlayer;
 import net.sf.jaer.graphics.ActivityJump;
+import net.sf.jaer.graphics.ActivityOnset;
 import net.sf.jaer.util.IndexFileFilter;
 import net.sf.jaer.util.JaerAllowedSubclasses;
 import net.sf.jaer.util.SubclassFinder;
@@ -1113,7 +1114,8 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
         if (origin != null && fileStream(origin) != null && !group.contains(origin)) {
             group.add(origin);
         }
-        Long best = nearestActivityLanding(group, fromUs, threshold, forward, backSteps);
+        long leadUs = ActivityOnset.leadUs(getPlaybackMode() == PlaybackMode.FixedTimeSlice, getTimesliceUs());
+        Long best = nearestActivityLanding(group, fromUs, threshold, forward, backSteps, leadUs);
         if (best == null && !groupHasActivityTrace(group)) {
             return "No event-rate sparkline";
         }
@@ -1142,16 +1144,17 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
      * the merged rises, so a rise on another camera still counts as the one to skip.
      */
     private Long nearestActivityLanding(List<AEViewer> group, long fromUs, float threshold,
-            boolean forward, int backSteps) {
-        Long nearest = nearestActivityLanding(group, fromUs, threshold, forward);
+            boolean forward, int backSteps, long leadUs) {
+        Long nearest = nearestActivityLanding(group, fromUs, threshold, forward, leadUs);
         if (forward || backSteps < 2 || nearest == null) {
             return nearest;
         }
-        Long earlier = nearestActivityLanding(group, nearest, threshold, false);
+        Long earlier = nearestActivityLanding(group, nearest, threshold, false, leadUs);
         return earlier != null ? earlier : nearest;
     }
 
-    private Long nearestActivityLanding(List<AEViewer> group, long fromUs, float threshold, boolean forward) {
+    private Long nearestActivityLanding(List<AEViewer> group, long fromUs, float threshold, boolean forward,
+            long leadUs) {
         Long best = null;
         for (AEViewer v : group) {
             AEFileInputStreamInterface s = fileStream(v);
@@ -1164,7 +1167,7 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
             }
             Long t = ActivityJump.seekUs(rates, s.getFirstTimestampUs(), s.getDurationUsLong(),
                     fromUs, threshold, forward, 1,
-                    (riseBin, coarseUs) -> s.refineActivityLanding(riseBin, threshold, coarseUs));
+                    (riseBin, coarseUs) -> s.refineActivityLanding(riseBin, threshold, coarseUs, leadUs));
             if (t == null) {
                 continue;
             }

@@ -249,6 +249,15 @@ public interface AEFileInputStreamInterface extends InputDataFileInterface {
      * {@code riseBin}. The default keeps that bin edge.
      */
     default long refineActivityLanding(int riseBin, float threshold, long coarseLandingUs) {
+        return refineActivityLanding(riseBin, threshold, coarseLandingUs, 100_000L);
+    }
+
+    /**
+     * Same as {@link #refineActivityLanding(int, float, long)} with the lead
+     * subtracted from a packet onset. {@code leadUs} is 100 ms for ConstantCount
+     * and AreaEventCount, and about 10 CountDuration slices otherwise.
+     */
+    default long refineActivityLanding(int riseBin, float threshold, long coarseLandingUs, long leadUs) {
         return coarseLandingUs;
     }
 

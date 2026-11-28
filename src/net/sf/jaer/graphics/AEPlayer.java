@@ -331,9 +331,10 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
             fromUs = activitySearchFrom(fromUs, durationUs, rates.length);
             lastActivityJumpBackMs = 0L;
         }
+        long leadUs = ActivityOnset.leadUs(getPlaybackMode() == PlaybackMode.FixedTimeSlice, getTimesliceUs());
         Long landing = ActivityJump.seekUs(rates, aeInputStream.getFirstTimestampUs(),
                 durationUs, fromUs, threshold, forward, backSteps,
-                (riseBin, coarseUs) -> aeInputStream.refineActivityLanding(riseBin, threshold, coarseUs));
+                (riseBin, coarseUs) -> aeInputStream.refineActivityLanding(riseBin, threshold, coarseUs, leadUs));
         if (landing == null) {
             return ActivityJump.noneMessage(forward, threshold);
         }
