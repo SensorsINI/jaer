@@ -6893,7 +6893,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         jumpNextActivityMI.setText("Jump to next activity");
         String tip = "<html>Sparkline rise of at least the activity-jump threshold "
                 + "(File → Preferences → Playback).<br>"
-                + "Lands at the start of the bin just before the rise. "
+                + "Lands about 100 ms before the rise. "
                 + "A second Shift+J within 1 s skips the rise just landed on. "
                 + "Synchronized playback seeks every viewer to that time.<br>"
                 + "Off while playing backwards.</html>";

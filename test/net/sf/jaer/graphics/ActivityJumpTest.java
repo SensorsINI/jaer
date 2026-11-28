@@ -89,6 +89,36 @@ public class ActivityJumpTest {
         assertNull(ActivityJump.landingUs(flat(0.5f), START, 0L, START, 0.20f, true));
     }
 
+    @Test
+    public void refinerPlacesTheSeekInsideTheRiseBin() {
+        float[] rates = flat(0.1f);
+        rates[10] = 0.9f;
+        long coarse = START + 9L * DUR / N;
+        long onset = START + 10L * DUR / N + 500_000L;
+        Long forward = ActivityJump.seekUs(rates, START, DUR, START, 0.20f, true, 1,
+                (bin, c) -> {
+                    assertEquals(10, bin);
+                    assertEquals(coarse, c);
+                    return onset;
+                });
+        assertEquals(Long.valueOf(onset), forward);
+        Long back = ActivityJump.seekUs(rates, START, DUR, onset + 5_000_000L, 0.20f, false, 1,
+                (bin, c) -> onset);
+        assertEquals(Long.valueOf(onset), back);
+    }
+
+    @Test
+    public void forwardFromInsideTheQuietBinUsesTheRefinedOnset() {
+        float[] rates = flat(0.1f);
+        rates[10] = 0.9f;
+        long coarse = START + 9L * DUR / N;
+        long onset = coarse + DUR / N + 400_000L;
+        // Playhead is already past the coarse bin edge, still before the onset.
+        Long t = ActivityJump.seekUs(rates, START, DUR, coarse + 50_000L, 0.20f, true, 1,
+                (bin, c) -> onset);
+        assertEquals(Long.valueOf(onset), t);
+    }
+
     private static float[] flat(float v) {
         float[] rates = new float[N];
         for (int i = 0; i < N; i++) {

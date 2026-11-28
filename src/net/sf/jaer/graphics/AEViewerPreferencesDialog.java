@@ -1434,7 +1434,7 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
         activityJumpThresholdSpinner.setToolTipText(
                 "<html>Shift+J / Shift+K. Minimum rise on the log-relative event-rate sparkline (0–1) "
                 + "that counts as an activity jump.<br>"
-                + "The playhead lands at the start of the bin just before the rise. "
+                + "The playhead lands about 100 ms before the rise. "
                 + "Off while playing backwards. Default 0.20.</html>");
         activityJumpThresholdSpinner.addChangeListener(new ChangeListener() {
             @Override

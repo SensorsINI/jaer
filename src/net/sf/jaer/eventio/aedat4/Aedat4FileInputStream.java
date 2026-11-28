@@ -44,6 +44,8 @@ import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEInputStream;
 import net.sf.jaer.eventio.RecordingChipDetector;
 import net.sf.jaer.graphics.AEViewer;
+import net.sf.jaer.graphics.ActivityJump;
+import net.sf.jaer.graphics.ActivityOnset;
 import ch.unizh.ini.jaer.chip.flyeye.FlyEye;
 import ch.unizh.ini.jaer.chip.flyeye.FlyEyeGeometry;
 import net.sf.jaer.chip.multidevice.DeviceSlot;
@@ -114,6 +116,14 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
     private static final int MAX_EVENTS_PER_READ = AEFileInputStream.MAX_BUFFER_SIZE_EVENTS;
     /** Equal-time bins for the AEPlayer log event-rate sparkline (packet-table estimate). */
     private static final int EVENT_RATE_BINS = 1024;
+    /**
+     * Activity-jump refine walks one rise bin and the bin before it. Past this
+     * many packets the window is not a seek-sized slice; keep the coarse landing.
+     */
+    private static final int ACTIVITY_REFINE_MAX_PACKETS = 250_000;
+    /** Do not decompress a packet larger than this to look inside a long span. */
+    private static final long ACTIVITY_INTERIOR_MAX_EVENTS = 2_000_000L;
+    private static final int ACTIVITY_INTERIOR_MAX_SLICES = 512;
     /** Floor (Hz) so log scale stays defined for quiet bins. */
     private static final double EVENT_RATE_LOG_FLOOR_HZ = 1.0;
     /**
@@ -299,6 +309,9 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
      * sparse packet table (no decompress).
      */
     private float[] logRelativeEventRateByTime;
+    /** Log10 rate floor and ceiling used to map {@link #logRelativeEventRateByTime}. */
+    private double eventRateLogMin = Double.NaN;
+    private double eventRateLogMax = Double.NaN;
     /**
      * Night flag per {@link #logRelativeEventRateByTime} bin, recording-zone local
      * time. Null when the file is {@link #DAY_NIGHT_MIN_DURATION_US} or shorter.
@@ -742,6 +755,256 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
     @Override
     public boolean[] getEventRateBinNight() {
         return eventRateBinNight;
+    }
+
+    /**
+     * Packet-table onset inside the coarse rise bin, minus {@link ActivityOnset#LEAD_US}.
+     * The 1024-bin sparkline only chooses which rise. Keeps {@code coarseLandingUs}
+     * when the window has no sustained step.
+     */
+    @Override
+    public long refineActivityLanding(int riseBin, float threshold, long coarseLandingUs) {
+        long t0 = System.nanoTime();
+        int nPackets = 0;
+        String how = "coarse";
+        try {
+            float[] rates = logRelativeEventRateByTime;
+            long dur = getDurationUsLong();
+            if (rates == null || riseBin < 0 || riseBin >= rates.length || dur <= 0L
+                    || !(eventRateLogMax > eventRateLogMin) || eventRefs == null || eventRefs.length == 0) {
+                return coarseLandingUs;
+            }
+            long origin = timelineOriginUs();
+            int quietBin = Math.max(0, riseBin - 1);
+            long windowStart = ActivityJump.binEdgeUs(quietBin, origin, dur, rates.length);
+            long riseStart = ActivityJump.binEdgeUs(riseBin, origin, dur, rates.length);
+            long windowEnd = ActivityJump.binEdgeUs(riseBin + 1, origin, dur, rates.length);
+            int begin = firstPacketAtOrAfter(windowStart);
+            int stepped = 0;
+            while (begin > 0 && stepped < 4096 && eventRefs[begin - 1].unixEnd > windowStart) {
+                begin--;
+                stepped++;
+            }
+            int cap = Math.min(eventRefs.length, begin + ACTIVITY_REFINE_MAX_PACKETS);
+            int count = 0;
+            for (int i = begin; i < cap; i++) {
+                PacketRef r = eventRefs[i];
+                if (r.unixStart >= windowEnd) {
+                    break;
+                }
+                if (r.unixEnd <= windowStart || r.numElements <= 0L || r.unixEnd <= r.unixStart) {
+                    continue;
+                }
+                count++;
+            }
+            if (count == 0 || count >= ACTIVITY_REFINE_MAX_PACKETS) {
+                how = count >= ACTIVITY_REFINE_MAX_PACKETS ? "coarse (window too large)" : "coarse (no packets)";
+                return coarseLandingUs;
+            }
+            long[] start = new long[count];
+            long[] end = new long[count];
+            long[] events = new long[count];
+            int[] index = new int[count];
+            int n = 0;
+            for (int i = begin; i < cap && n < count; i++) {
+                PacketRef r = eventRefs[i];
+                if (r.unixStart >= windowEnd) {
+                    break;
+                }
+                if (r.unixEnd <= windowStart || r.numElements <= 0L || r.unixEnd <= r.unixStart) {
+                    continue;
+                }
+                start[n] = r.unixStart;
+                end[n] = r.unixEnd;
+                events[n] = r.numElements;
+                index[n] = i;
+                n++;
+            }
+            nPackets = n;
+            float hot = ActivityJump.hotLevel(rates, riseBin, threshold);
+            ActivityOnset.Match match = ActivityOnset.match(start, end, events, n, riseStart, windowEnd, hot,
+                    eventRateLogMin, eventRateLogMax);
+            long onsetUs;
+            if (match != null) {
+                onsetUs = match.timeUs;
+                float useLevel = match.level;
+                int packetIndex = packetIndexCovering(index, start, end, n, onsetUs);
+                if (packetIndex >= 0) {
+                    long inside = onsetInsideLongPacket(packetIndex, useLevel);
+                    if (inside != Long.MIN_VALUE) {
+                        onsetUs = inside;
+                        how = "packet scan";
+                    } else {
+                        how = "packet";
+                    }
+                } else {
+                    how = "packet";
+                }
+                how = String.format("%s, onset %+.2f min, floor %.2f peak %.2f level %.2f",
+                        how, (onsetUs - riseStart) / 60e6, hot, match.peak, useLevel);
+            } else {
+                int scanned = 0;
+                for (int i = 0; i < n && scanned < 4; i++) {
+                    PacketRef r = eventRefs[index[i]];
+                    if (r.unixEnd <= riseStart || r.unixStart >= windowEnd) {
+                        continue;
+                    }
+                    if (r.unixEnd - r.unixStart < TIMESLICE_SCAN_MIN_PACKET_SPAN_US) {
+                        continue;
+                    }
+                    scanned++;
+                    long inside = onsetInsideLongPacket(index[i], hot);
+                    if (inside != Long.MIN_VALUE && inside < windowEnd) {
+                        onsetUs = inside;
+                        how = "packet scan";
+                        long seek = ActivityOnset.seekUs(onsetUs, origin);
+                        nPackets = n;
+                        return seek;
+                    }
+                }
+                return coarseLandingUs;
+            }
+            return ActivityOnset.seekUs(onsetUs, origin);
+        } catch (RuntimeException ex) {
+            how = "coarse (failed)";
+            log.warning("Activity jump refine failed: " + ex);
+            return coarseLandingUs;
+        } finally {
+            log.info(String.format(
+                    "Activity jump refine: %.0f ms, %d packets, bin %d, %s",
+                    (System.nanoTime() - t0) / 1e6, nPackets, riseBin, how));
+        }
+    }
+
+    /** First packet whose {@code unixStart} is at or after {@code timeUs}. */
+    private int firstPacketAtOrAfter(long timeUs) {
+        int lo = 0;
+        int hi = eventRefs.length;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (eventRefs[mid].unixStart < timeUs) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    private static int packetIndexCovering(int[] index, long[] start, long[] end, int n, long timeUs) {
+        for (int i = 0; i < n; i++) {
+            if (start[i] <= timeUs && timeUs < end[i]) {
+                return index[i];
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Onset inside one long packet, or {@link Long#MIN_VALUE} when the packet
+     * is short, too large to decompress, or has no sustained hot slice.
+     */
+    private long onsetInsideLongPacket(int packetIndex, float hotLevel) {
+        if (packetIndex < 0 || packetIndex >= eventRefs.length) {
+            return Long.MIN_VALUE;
+        }
+        PacketRef ref = eventRefs[packetIndex];
+        long span = ref.unixEnd - ref.unixStart;
+        if (span < TIMESLICE_SCAN_MIN_PACKET_SPAN_US || ref.numElements < 2L
+                || ref.numElements > ACTIVITY_INTERIOR_MAX_EVENTS) {
+            return Long.MIN_VALUE;
+        }
+        try {
+            Aedat4PolaritySamples samples;
+            synchronized (this) {
+                samples = polarityAt(packetIndex);
+                int n = samples.length();
+                if (n < 2) {
+                    return Long.MIN_VALUE;
+                }
+                long tFirst = packetEventTimeUs(samples, ref, 0);
+                long tLast = packetEventTimeUs(samples, ref, n - 1);
+                if (tLast <= tFirst) {
+                    return Long.MIN_VALUE;
+                }
+                long tMid = packetEventTimeUs(samples, ref, n / 2);
+                if (tMid < tFirst || tLast < tMid) {
+                    return Long.MIN_VALUE;
+                }
+                int slices = (int) Math.min(ACTIVITY_INTERIOR_MAX_SLICES,
+                        Math.max(1L, span / ActivityOnset.FINE_US));
+                int[] bound = new int[slices + 1];
+                long[] ts = new long[slices + 1];
+                bound[0] = 0;
+                ts[0] = tFirst;
+                bound[slices] = n;
+                ts[slices] = tLast;
+                for (int s = 1; s < slices; s++) {
+                    long target = tFirst + (tLast - tFirst) * s / slices;
+                    int idx = firstLocalAtOrAfter(samples, ref, target, n);
+                    if (idx < 0) {
+                        return Long.MIN_VALUE;
+                    }
+                    bound[s] = idx;
+                    ts[s] = packetEventTimeUs(samples, ref, Math.min(idx, n - 1));
+                    if (ts[s] < ts[s - 1]) {
+                        return Long.MIN_VALUE;
+                    }
+                }
+                for (int s = 0; s < slices; s++) {
+                    long ev = 0L;
+                    long dt = 0L;
+                    int k = s;
+                    while (k < slices && dt < ActivityOnset.SUSTAIN_US) {
+                        long sliceDt = ts[k + 1] - ts[k];
+                        long sliceEv = bound[k + 1] - bound[k];
+                        if (sliceDt <= 0L || sliceEv < 0L) {
+                            k++;
+                            continue;
+                        }
+                        long want = ActivityOnset.SUSTAIN_US - dt;
+                        if (sliceDt <= want) {
+                            ev += sliceEv;
+                            dt += sliceDt;
+                        } else {
+                            ev += sliceEv * want / sliceDt;
+                            dt += want;
+                        }
+                        k++;
+                    }
+                    if (dt >= ActivityOnset.SUSTAIN_US / 2L
+                            && ActivityOnset.logRel(ev, dt, eventRateLogMin, eventRateLogMax) >= hotLevel) {
+                        return ts[s];
+                    }
+                }
+            }
+        } catch (IOException ex) {
+            log.fine("Activity jump packet scan failed: " + ex.getMessage());
+        }
+        return Long.MIN_VALUE;
+    }
+
+    private long packetEventTimeUs(Aedat4PolaritySamples samples, PacketRef ref, int local) {
+        if (!samples.load(local)) {
+            return ref.unixStart;
+        }
+        return samples.timestamp - baseUnixUs + ref.wrapOffset;
+    }
+
+    /** First local index with time at or after {@code target}, or {@code length} when none. */
+    private int firstLocalAtOrAfter(Aedat4PolaritySamples samples, PacketRef ref, long target, int length) {
+        int lo = 0;
+        int hi = length;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            long t = packetEventTimeUs(samples, ref, mid);
+            if (t < target) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
     }
 
     @Override
@@ -1933,6 +2196,8 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
     private void buildLogRelativeEventRateBins() {
         logRelativeEventRateByTime = null;
         eventRateBinNight = null;
+        eventRateLogMin = Double.NaN;
+        eventRateLogMax = Double.NaN;
         if (!hasPolarity() || eventRefs.length == 0) {
             return;
         }
@@ -2012,6 +2277,8 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         if (logMax <= logMin) {
             return;
         }
+        eventRateLogMin = logMin;
+        eventRateLogMax = logMax;
         double span = logMax - logMin;
         float[] out = new float[nBins];
         for (int i = 0; i < nBins; i++) {

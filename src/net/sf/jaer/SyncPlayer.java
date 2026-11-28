@@ -1162,8 +1162,9 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
             if (rates == null) {
                 continue;
             }
-            Long t = ActivityJump.landingUs(rates, s.getFirstTimestampUs(), s.getDurationUsLong(),
-                    fromUs, threshold, forward);
+            Long t = ActivityJump.seekUs(rates, s.getFirstTimestampUs(), s.getDurationUsLong(),
+                    fromUs, threshold, forward, 1,
+                    (riseBin, coarseUs) -> s.refineActivityLanding(riseBin, threshold, coarseUs));
             if (t == null) {
                 continue;
             }

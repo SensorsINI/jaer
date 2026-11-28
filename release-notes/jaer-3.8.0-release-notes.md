@@ -107,7 +107,7 @@ The shared playhead is unwrapped microseconds. A synced group longer than about 
 
 <h3 id="activity-jump">Jump to activity</h3>
 
-**Playback → Jump to previous activity** (Shift+J) and **Jump to next activity** (Shift+K) seek to a rise on the event-rate slider while playback is running forward. The playhead lands at the start of the bin just before that rise. The rise has to clear **Activity jump threshold** under **File → Preferences → Playback** (default 0.20 on the 0–1 sparkline). A second Shift+J within 1 second skips the rise just landed on. Both keys stay off while playing backwards. Synchronized playback seeks every viewer to the nearest rise on any camera.
+**Playback → Jump to previous activity** (Shift+J) and **Jump to next activity** (Shift+K) seek to a rise on the event-rate slider while playback is running forward. The playhead lands about 100 ms before that rise. The rise has to clear **Activity jump threshold** under **File → Preferences → Playback** (default 0.20 on the 0–1 sparkline). A second Shift+J within 1 second skips the rise just landed on. Both keys stay off while playing backwards. Synchronized playback seeks every viewer to the nearest rise on any camera.
 
 **Clear Jump Markers** (Ctrl+M) removes jump markers and leaves IN and OUT. **Clear All Markers** is Ctrl+Shift+M. Right-click **Toggle Jump Marker** uses the point under the pointer. The **m** key still uses the playhead.
 

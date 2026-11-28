@@ -244,6 +244,15 @@ public interface AEFileInputStreamInterface extends InputDataFileInterface {
     }
 
     /**
+     * Seek time for a coarse sparkline rise, using the packet table when this
+     * stream has one. {@code coarseLandingUs} is the start of the bin before
+     * {@code riseBin}. The default keeps that bin edge.
+     */
+    default long refineActivityLanding(int riseBin, float threshold, long coarseLandingUs) {
+        return coarseLandingUs;
+    }
+
+    /**
      * Night flag for each bin of {@link #getLogRelativeEventRateByTime()}, in the
      * recording time zone. Null when that sparkline is absent or the file is
      * 12 hours or shorter. Daytime is local 06:00–18:00.
