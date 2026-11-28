@@ -900,7 +900,7 @@ public class ChipCanvas implements GLEventListener, Observer {
                 return;
             }
             float maxW = chip.getSizeX() * 0.92f;
-            float fontsize = overlayFontSize(16);
+            float fontsize = sliderSeekDigitalFontSize();
             fontsize = DrawGL.fontSizeToFitWidth(fontsize, new String[]{text}, maxW);
             float xpos = getViewportCenterX();
             float y = getViewportYAtFraction(0.07f);
@@ -910,6 +910,24 @@ public class ChipCanvas implements GLEventListener, Observer {
         } catch (GLException e) {
             log.log(Level.FINE, "slider seek overlay: {0}", e.toString());
         }
+    }
+
+    /**
+     * Chip-pixel size for the digital playback-time caption. {@link #overlayFontSize}
+     * grows with chip width so a DAVIS346 caption stays a similar fraction of the
+     * view; on a wide window (FlyBox is 2240 px across) that fraction is a banner.
+     * Keep the unzoomed on-screen size near 18 pt, and never larger than the
+     * 346-wide size.
+     */
+    private float sliderSeekDigitalFontSize() {
+        final float at346 = overlayFontSize(16f);
+        // 18 pt at 96 dpi. Clip scale is canvas pixels per chip pixel.
+        final float targetScreenPx = 18f * (96f / 72f);
+        float scale = getClipArea().getUnzoomedScale();
+        if (scale < 1e-3f) {
+            return Math.min(at346, 18f);
+        }
+        return Math.max(DrawGL.MIN_FONT_SIZE, Math.min(at346, targetScreenPx / scale));
     }
 
     private static final Color SKIP_RENDER_OVERLAY_COLOR = new Color(1f, 0.85f, 0.2f, 0.85f);
