@@ -169,6 +169,7 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
     private JSpinner jogPacketCountSpinner;
     private JSpinner coarseSpeedFactorSpinner;
     private JSpinner activityJumpThresholdSpinner;
+    private JCheckBox sparklineHighpassCB;
     private JSpinner markerReactionTimeSpinner;
     private JTextField minExposureTimeTF;
     private JTextField maxExposureTimeTF;
@@ -1448,6 +1449,22 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
         });
         p.add(activityJumpThresholdSpinner, gbcField(y++));
 
+        sparklineHighpassCB = new JCheckBox("High-pass event-rate sparkline");
+        sparklineHighpassCB.setToolTipText(
+                "<html>Subtract a slow moving average from the log event-rate sparkline so a drifting "
+                + "background rate (temperature, lighting) does not hide sparse bursts.<br>"
+                + "Shift+J / Shift+K use the same trace. Default on.</html>");
+        sparklineHighpassCB.addActionListener(new ActionListener() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (updatingUi) {
+                    return;
+                }
+                viewer.setSparklineHighpass(sparklineHighpassCB.isSelected());
+            }
+        });
+        p.add(sparklineHighpassCB, gbc(y++));
+
         p.add(new JLabel("Marker reaction time (ms):"), gbcLabel(y));
         markerReactionTimeSpinner = new JSpinner(new SpinnerNumberModel(
                 AbstractAEPlayer.MARKER_REACTION_TIME_MS_DEFAULT, 0, 2000, 50));
@@ -1981,6 +1998,7 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
                 refreshMinExposureTextFromPlayer();
                 refreshMaxExposureTextFromPlayer();
             }
+            sparklineHighpassCB.setSelected(viewer.isSparklineHighpass());
             boolean absTime = viewer.isSliderTimeOverlayAbsolute();
             sliderTimeRelativeRB.setSelected(!absTime);
             sliderTimeAbsoluteRB.setSelected(absTime);

@@ -430,7 +430,8 @@ final class LiveTimeshift {
                 return;
             }
             int width = viewer.getPlayerControls().getPlayerSlider().getWidth();
-            float[] rates = histogram.logRelativeRates(Math.max(32, width));
+            float[] rates = SparklineHighpass.applyIf(viewer.isSparklineHighpass(),
+                    histogram.logRelativeRates(Math.max(32, width)));
             ((PlaybackPositionSlider) viewer.getPlayerControls().getPlayerSlider()).setLogRelativeRates(rates);
             if (!viewingFile) {
                 pinThumb();

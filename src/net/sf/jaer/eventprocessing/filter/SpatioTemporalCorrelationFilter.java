@@ -168,8 +168,7 @@ public class SpatioTemporalCorrelationFilter extends AbstractNoiseFilter {
                         continue; // like BAF, don't correlate with ourself
                     }
                     final int lastT = col[yy];
-                    // note: (ts - lastT) is very negative for DEFAULT_TIMESTAMP because of overflow
-                    if (lastT != DEFAULT_TIMESTAMP && (ts - lastT) < dt) {
+                    if (SignedTimestampAge.isRecent(ts, lastT, dt)) {
                         if (!checkPolarity || eventPol == polCol[yy]) {
                             if (++ncorrelated >= kNeed) {
                                 break outerloop;
@@ -315,7 +314,8 @@ public class SpatioTemporalCorrelationFilter extends AbstractNoiseFilter {
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
         super.propertyChange(evt);
-        if (evt.getPropertyName() == AEInputStream.EVENT_REWOUND) {
+        if (evt.getPropertyName() == AEInputStream.EVENT_REWOUND
+                || evt.getPropertyName() == AEInputStream.EVENT_WRAPPED_TIME) {
             resetFilter();
         }
     }
@@ -389,8 +389,9 @@ public class SpatioTemporalCorrelationFilter extends AbstractNoiseFilter {
         if (prevT == DEFAULT_TIMESTAMP) {
             return false; // if there is no previous event, treat as signal event
         }
-        // Compare in microseconds to avoid float multiply per candidate event
-        if ((e.timestamp - prevT) > (int) (shotNoiseCorrelationTimeS * 1e6f)) {
+        // Signed wrap: a negative ISI is a stale map entry, not a short refractory.
+        final int isi = e.timestamp - prevT;
+        if (isi < 0 || isi > (int) (shotNoiseCorrelationTimeS * 1e6f)) {
             return false; // if the previous event was too far in past, treat as signal event
         }
         numAlternatingPolarityShotNoiseEventsFilteredOut++;

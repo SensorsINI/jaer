@@ -409,17 +409,21 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
             reapplyMarksFromStream(stream);
             return;
         }
-        float[] rates = stream != null ? stream.getLogRelativeEventRateByTime() : null;
+        float[] rates = stream != null ? aeViewer.sparklineRates(stream) : null;
         boolean[] night = stream != null ? stream.getEventRateBinNight() : null;
         boolean timeMapped = stream != null && stream.usesTimeMappedSlider();
         playerSlider.setLogRelativeRates(timeMapped ? rates : null, timeMapped ? night : null);
         applySyncedSparklineSpan();
         if (timeMapped && night != null) {
             playerSlider.setToolTipText(
-                    "Playback position in recording time. Overlay is log event rate vs time. Blue is local daytime (06:00–18:00), red is night.");
+                    "Playback position in recording time. Overlay is log event rate vs time"
+                    + (aeViewer.isSparklineHighpass() ? ", high-passed" : "")
+                    + ". Blue is local daytime (06:00–18:00), red is night.");
         } else if (timeMapped) {
             playerSlider.setToolTipText(
-                    "Playback position in recording time. Overlay is log event rate vs time (5th–98th percentile).");
+                    "Playback position in recording time. Overlay is log event rate vs time (5th–98th percentile"
+                    + (aeViewer.isSparklineHighpass() ? ", high-passed" : "")
+                    + ").");
         } else {
             playerSlider.setToolTipText("Shows and controls playback position (in events, not time)");
         }

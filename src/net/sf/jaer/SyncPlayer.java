@@ -1161,7 +1161,7 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
             if (s == null) {
                 continue;
             }
-            float[] rates = s.getLogRelativeEventRateByTime();
+            float[] rates = v.sparklineRates(s);
             if (rates == null) {
                 continue;
             }

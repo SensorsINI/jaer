@@ -591,6 +591,7 @@ public abstract class AbstractNoiseFilter extends EventFilter2D implements Frame
         super.propertyChange(evt); //To change body of generated methods, choose Tools | Templates.
         switch (evt.getPropertyName()) {
             case AEInputStream.EVENT_REWOUND:
+            case AEInputStream.EVENT_WRAPPED_TIME:
                 resetFilter();
                 break;
             case AEViewer.EVENT_CHIP:

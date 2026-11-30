@@ -582,6 +582,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     /** Minimum sparkline rise (0–1) for Shift+J / Shift+K activity jumps. */
     private float activityJumpThreshold = ActivityJump.clampThreshold(
             prefs.getFloat(ActivityJump.PREF_KEY, ActivityJump.THRESHOLD_DEFAULT));
+    /**
+     * High-pass the playback sparkline so a slow baseline rate (temperature,
+     * lighting) does not hide sparse bursts.
+     */
+    private boolean sparklineHighpass = prefs.getBoolean(SparklineHighpass.PREF_KEY, true);
     /** Analog clock at lower-left of the chip view for the same time as the digital overlay. */
     private boolean showAnalogClock = prefs.getBoolean("AEViewer.showAnalogClock", false);
     private boolean showRosOutputOverlay = prefs.getBoolean("AEViewer.showRosOutputOverlay", true);
@@ -13417,6 +13422,49 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     public void setActivityJumpThreshold(float activityJumpThreshold) {
         this.activityJumpThreshold = ActivityJump.clampThreshold(activityJumpThreshold);
         prefs.putFloat(ActivityJump.PREF_KEY, this.activityJumpThreshold);
+    }
+
+    public boolean isSparklineHighpass() {
+        return sparklineHighpass;
+    }
+
+    /**
+     * High-pass the log-relative event-rate sparkline (preference
+     * {@link SparklineHighpass#PREF_KEY}). Rebinds open playback sparklines.
+     */
+    public void setSparklineHighpass(boolean sparklineHighpass) {
+        this.sparklineHighpass = sparklineHighpass;
+        prefs.putBoolean(SparklineHighpass.PREF_KEY, sparklineHighpass);
+        JAERViewer jv = getJaerViewer();
+        if (jv != null) {
+            for (AEViewer v : jv.getViewers()) {
+                if (v != this) {
+                    v.sparklineHighpass = sparklineHighpass;
+                }
+                v.rebindEventRateSparkline();
+            }
+        } else {
+            rebindEventRateSparkline();
+        }
+    }
+
+    /** Log-relative sparkline bins, optionally high-passed. */
+    public float[] sparklineRates(AEFileInputStreamInterface stream) {
+        if (stream == null) {
+            return null;
+        }
+        return SparklineHighpass.applyIf(sparklineHighpass, stream.getLogRelativeEventRateByTime());
+    }
+
+    private void rebindEventRateSparkline() {
+        AePlayerAdvancedControlsPanel controls = getPlayerControls();
+        if (controls == null) {
+            return;
+        }
+        AEFileInputStreamInterface stream = getAeFileInputStream();
+        if (stream != null) {
+            controls.bindEventRateSparkline(stream);
+        }
     }
 
     public boolean isShowAnalogClock() {

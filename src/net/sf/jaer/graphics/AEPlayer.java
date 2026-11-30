@@ -315,7 +315,8 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
             return sync.jumpGroupToActivity(viewer, forward);
         }
         float threshold = viewer == null ? ActivityJump.THRESHOLD_DEFAULT : viewer.getActivityJumpThreshold();
-        float[] rates = aeInputStream.getLogRelativeEventRateByTime();
+        float[] rates = viewer != null ? viewer.sparklineRates(aeInputStream)
+                : aeInputStream.getLogRelativeEventRateByTime();
         if (rates == null) {
             return "No event-rate sparkline";
         }
