@@ -84,7 +84,13 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     private JPopupMenu markerPopupMenu = null;
     /** Slider x of the right-click that opened the marker menu, or -1. */
     private int popupClickX = -1;
-    private static final int JUMP_MARKER_HIT_PX = 10;
+    /** Mouse slop around a jump-marker tick. The line itself is only a few pixels wide. */
+    static final int JUMP_MARKER_HIT_PX = 16;
+    /**
+     * Marks closer than this on screen are one tick. A long recording quantizes
+     * many event indices onto the same pixel; one click should clear that tick.
+     */
+    static final int JUMP_MARKER_SAME_TICK_PX = 3;
 
     /**
      * Creates new form AePlayerAdvancedControlsPanel.
@@ -118,6 +124,11 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         markerPopupMenu.addPopupMenuListener(new PopupMenuListener() {
             @Override
             public void popupMenuWillBecomeVisible(PopupMenuEvent e) {
+                // mousePressed/Released already stored the click on the slider.
+                // MouseInfo is only a fallback, and it can be off once the menu is up.
+                if (popupClickX >= 0) {
+                    return;
+                }
                 java.awt.PointerInfo info = MouseInfo.getPointerInfo();
                 if (info == null) {
                     popupClickX = -1;
@@ -844,7 +855,8 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
 
     /**
      * Toggle the jump marker under the slider right-click. A marker within
-     * {@link #JUMP_MARKER_HIT_PX} is removed. Otherwise one is added at the click.
+     * {@link #JUMP_MARKER_HIT_PX} is removed, including every other marker that
+     * paints as the same tick. Otherwise one is added at the click.
      *
      * @return true when a marker was added
      */
@@ -853,21 +865,13 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         if (stream == null || playerSlider == null || popupClickX < 0) {
             return aePlayer.toggleMarker();
         }
-        long nearest = -1L;
-        int best = Integer.MAX_VALUE;
-        for (Long pos : jumpMarkerPositions(stream)) {
-            Integer sv = convertToSlider(stream, pos);
-            if (sv == null) {
-                continue;
+        List<Long> positions = new ArrayList<>();
+        int[] markerX = markerPixels(stream, positions, popupClickX);
+        int[] hit = jumpMarkerTickAt(popupClickX, markerX, JUMP_MARKER_HIT_PX, JUMP_MARKER_SAME_TICK_PX);
+        if (hit.length > 0) {
+            for (int i : hit) {
+                stream.removeMarkerAt(positions.get(i));
             }
-            int d = Math.abs(playerSlider.xAtValue(sv) - popupClickX);
-            if (d < best) {
-                best = d;
-                nearest = pos;
-            }
-        }
-        if (nearest >= 0L && best <= JUMP_MARKER_HIT_PX) {
-            stream.removeMarkerAt(nearest);
             return false;
         }
         int max = Math.max(1, playerSlider.getMaximum());
@@ -890,6 +894,71 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
             index = (long) (Math.max(0f, Math.min(1f, streamFrac)) * n);
         }
         return stream.toggleMarkerAt(index);
+    }
+
+    /**
+     * Screen x of each jump marker. A marker in the same slider bin as
+     * {@code clickX} is reported at {@code clickX} so a long recording's
+     * quantized tick still counts as the mark under the pointer.
+     */
+    private int[] markerPixels(AEFileInputStreamInterface stream, List<Long> positions, int clickX) {
+        int clickValue = playerSlider.valueAtX(clickX);
+        List<Integer> xs = new ArrayList<>();
+        for (Long pos : jumpMarkerPositions(stream)) {
+            Integer sv = convertToSlider(stream, pos);
+            if (sv == null || pos == null) {
+                continue;
+            }
+            int x = playerSlider.xAtValue(sv);
+            if (sv.intValue() == clickValue) {
+                x = clickX;
+            }
+            positions.add(pos);
+            xs.add(x);
+        }
+        int[] markerX = new int[xs.size()];
+        for (int i = 0; i < xs.size(); i++) {
+            markerX[i] = xs.get(i);
+        }
+        return markerX;
+    }
+
+    /**
+     * Indices into {@code markerX} of the tick under {@code clickX}.
+     * Empty when the nearest marker is farther than {@code hitPx}.
+     * Markers within {@code sameTickPx} of that nearest line are the same tick.
+     */
+    static int[] jumpMarkerTickAt(int clickX, int[] markerX, int hitPx, int sameTickPx) {
+        if (markerX == null || markerX.length == 0) {
+            return new int[0];
+        }
+        int bestI = -1;
+        int best = Integer.MAX_VALUE;
+        for (int i = 0; i < markerX.length; i++) {
+            int d = Math.abs(markerX[i] - clickX);
+            if (d < best) {
+                best = d;
+                bestI = i;
+            }
+        }
+        if (bestI < 0 || best > hitPx) {
+            return new int[0];
+        }
+        int anchor = markerX[bestI];
+        int n = 0;
+        for (int x : markerX) {
+            if (Math.abs(x - anchor) <= sameTickPx) {
+                n++;
+            }
+        }
+        int[] hit = new int[n];
+        int k = 0;
+        for (int i = 0; i < markerX.length; i++) {
+            if (Math.abs(markerX[i] - anchor) <= sameTickPx) {
+                hit[k++] = i;
+            }
+        }
+        return hit;
     }
 
     private List<Long> jumpMarkerPositions(AEFileInputStreamInterface stream) {
@@ -1505,12 +1574,18 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     }
 
     private void playerSliderMousePressed (java.awt.event.MouseEvent evt) {//GEN-FIRST:event_playerSliderMousePressed
+        if (evt.isPopupTrigger()) {
+            popupClickX = evt.getX();
+        }
         if (evt.getButton() == MouseEvent.BUTTON1) {
             beginSliderSeekGesture();
         }
 }//GEN-LAST:event_playerSliderMousePressed
 
     private void playerSliderMouseReleased (java.awt.event.MouseEvent evt) {//GEN-FIRST:event_playerSliderMouseReleased
+        if (evt.isPopupTrigger()) {
+            popupClickX = evt.getX();
+        }
         endSliderSeekGesture();
 }//GEN-LAST:event_playerSliderMouseReleased
 

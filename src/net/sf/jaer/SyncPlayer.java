@@ -219,6 +219,7 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
                     // Jog/step already stored the new time.
                 } else if (!isPaused()) {
                     playheadUs = playheadUs + getTimesliceUs();
+                    noteShownPlayhead(playheadUs);
                 }
             }
         });
@@ -628,6 +629,8 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
             // Shared playhead must follow IN. initTime() is the file start, and the
             // next slice would seek every viewer back there.
             playheadUs = syncedRewindUs(inUs, inSet, fallback);
+            clearShownPlayhead();
+            noteShownPlayhead(playheadUs);
             outLoopArmed = true;
         } finally {
             applyingGroupRewind = false;
@@ -1196,14 +1199,16 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
         }
         if (forward) {
             activityJumpPastUs = best;
-        } else {
-            lastActivityJumpBackMs = System.currentTimeMillis();
         }
         boolean paused = origin != null && origin.isPaused();
         if (origin != null && origin.aePlayer != null) {
             origin.aePlayer.seekToTimestampUs(best, true);
         }
         seekAllToTimestamp(best, origin);
+        if (!forward) {
+            // After the seek, so a slow multicamera seek does not use up the 1 s window.
+            lastActivityJumpBackMs = System.currentTimeMillis();
+        }
         if (paused) {
             refreshPausedFrame();
         }
@@ -1212,8 +1217,10 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
     }
 
     /**
-     * Nearest sparkline landing on the shared clock. {@code backSteps} 2 walks
-     * the merged rises, so a rise on another camera still counts as the one to skip.
+     * Nearest sparkline landing on the shared clock. {@code backSteps} 2 skips
+     * that landing and every other camera's copy of the same rise. Searching
+     * again from the landing itself does not: the backward slop accepts it a
+     * second time, and the later camera wins, so the playhead stays put.
      */
     private Long nearestActivityLanding(List<AEViewer> group, long fromUs, float threshold,
             boolean forward, int backSteps, long leadUs) {
@@ -1221,8 +1228,31 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
         if (forward || backSteps < 2 || nearest == null) {
             return nearest;
         }
-        Long earlier = nearestActivityLanding(group, nearest, threshold, false, leadUs);
-        return earlier != null ? earlier : nearest;
+        long window = ActivityJump.sameRiseWindowUs(groupSparklineBinUs(group), leadUs);
+        long earlier = ActivityJump.previousDistinctUs(nearest, window,
+                cursor -> nearestActivityLanding(group, cursor, threshold, false, leadUs));
+        return earlier;
+    }
+
+    /** Widest sparkline bin in the group. Distinct rises are about a bin apart. */
+    private long groupSparklineBinUs(List<AEViewer> group) {
+        long bin = 1L;
+        for (AEViewer v : group) {
+            AEFileInputStreamInterface s = fileStream(v);
+            if (s == null) {
+                continue;
+            }
+            float[] rates = v.sparklineRates(s);
+            int n = rates == null ? 0 : rates.length;
+            long dur = s.getDurationUsLong();
+            if (n > 1 && dur > 0L) {
+                long b = dur / n;
+                if (b > bin) {
+                    bin = b;
+                }
+            }
+        }
+        return bin;
     }
 
     private Long nearestActivityLanding(List<AEViewer> group, long fromUs, float threshold, boolean forward,
@@ -1353,6 +1383,8 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
      */
     public void setTimeUs(long timeUs) {
         playheadUs = timeUs;
+        clearShownPlayhead();
+        noteShownPlayhead(playheadUs);
         try {
             for (AEViewer v : getPlayingViewers()) {
                 if (v.aePlayer.getAEInputStream() != null) {
@@ -1379,6 +1411,8 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
      */
     public void seekAllToTimestamp(long timeUs, AEViewer origin) {
         playheadUs = timeUs;
+        clearShownPlayhead();
+        noteShownPlayhead(playheadUs);
         noteOutLoopForSeek(timeUs);
         if (!playheadPastGroupEnd()) {
             sliceEndedPrematurely.set(false);
@@ -1714,18 +1748,22 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
     @Override
     public boolean toggleMarker() {
         long t = playheadUs;
-        int reactionMs = 0;
-        for (AEViewer v : markGroup()) {
-            if (v.aePlayer != null) {
-                reactionMs = v.aePlayer.getMarkerReactionTimeMs();
-                break;
-            }
-        }
-        if (!isPaused() && getTimesliceUs() > 0 && reactionMs > 0) {
-            t -= reactionMs * 1000L;
-            long start = groupStartUs();
-            if (t < start) {
-                t = start;
+        lastMarkerReactionOffsetMs = 0;
+        // Paused: the playhead on screen, with no reaction offset.
+        // Playing: where that shared playhead was one reaction time of wall clock ago.
+        if (!isPaused() && markerReactionTimeMs > 0) {
+            long[] sample = shownPlayheadAgo(markerReactionTimeMs * 1_000_000L);
+            if (sample != null) {
+                t = sample[1];
+                long start = groupStartUs();
+                if (t < start) {
+                    t = start;
+                }
+                long lagNs = System.nanoTime() - sample[0];
+                if (lagNs > 0) {
+                    long ms = lagNs / 1_000_000L;
+                    lastMarkerReactionOffsetMs = ms > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) ms;
+                }
             }
         }
         boolean added = false;

@@ -288,10 +288,34 @@ public abstract class AbstractAEPlayer {
      * reverse-read the file.
      */
     protected final PlaybackSliceHistory viewHistory = new PlaybackSliceHistory();
+    /**
+     * Playhead values actually shown, keyed by wall-clock time. {@code m} reads
+     * this so the marker lands where the playhead was one reaction time ago
+     * even when playback is faster or slower than realtime.
+     */
+    private final WallClockSamples shownPlayhead = new WallClockSamples(WallClockSamples.KEEP_NS);
 
     /** Seek / rewind / mode change: drop slice bookmarks. AEPlayer records a new origin. */
     protected void discardViewHistory() {
         viewHistory.clear();
+        clearShownPlayhead();
+    }
+
+    protected void noteShownPlayhead(long value) {
+        shownPlayhead.add(value);
+    }
+
+    protected void clearShownPlayhead() {
+        shownPlayhead.clear();
+    }
+
+    /**
+     * Playhead value about {@code delayNs} of wall-clock time ago.
+     * Newest sample at least that old, or the oldest if the log is shorter.
+     * Null when nothing has been shown. {@code [0]} is nanoTime, {@code [1]} the value.
+     */
+    protected long[] shownPlayheadAgo(long delayNs) {
+        return shownPlayhead.ago(delayNs);
     }
 
     abstract public void openAEInputFileDialog();
@@ -1348,24 +1372,35 @@ public abstract class AbstractAEPlayer {
         }
     }
 
+    /** Popup that contains this menu item, or null. The item's parent is not always the popup. */
+    private static javax.swing.JPopupMenu popupAncestor(Component c) {
+        for (Component p = c; p != null; p = p.getParent()) {
+            if (p instanceof javax.swing.JPopupMenu menu) {
+                return menu;
+            }
+        }
+        return null;
+    }
+
     final public class ToggleMarkAction extends MyAction {
 
         public ToggleMarkAction() {
             super("Toggle Jump Marker", "ToggleMarker16");
             putValue(Action.ACCELERATOR_KEY, KeyStroke.getKeyStroke("typed m"));
-            putValue(Action.SHORT_DESCRIPTION, "Add a jump marker, or remove the one under the pointer. The m key uses the playhead.");
+            putValue(Action.SHORT_DESCRIPTION, "Add a jump marker, or remove the one under the pointer. While playing, the m key marks where the playhead was one reaction time ago (wall clock). Paused: the current playhead.");
         }
 
         @Override
         public void actionPerformed(ActionEvent e) {
             if (e.getSource() instanceof javax.swing.JMenuItem item
-                    && item.getParent() instanceof javax.swing.JPopupMenu popup
-                    && popup.getInvoker() instanceof PlaybackPositionSlider
                     && viewer != null && viewer.getPlayerControls() != null) {
-                boolean added = viewer.getPlayerControls().toggleJumpMarkerAtPopup();
-                putValue(Action.SELECTED_KEY, true);
-                showAction(added ? "Added jump marker" : "Removed jump marker");
-                return;
+                javax.swing.JPopupMenu popup = popupAncestor(item);
+                if (popup != null && popup.getInvoker() instanceof PlaybackPositionSlider) {
+                    boolean added = viewer.getPlayerControls().toggleJumpMarkerAtPopup();
+                    putValue(Action.SELECTED_KEY, true);
+                    showAction(added ? "Added jump marker" : "Removed jump marker");
+                    return;
+                }
             }
             boolean addedMarker = toggleMarker();
             putValue(Action.SELECTED_KEY, true);
@@ -1961,14 +1996,34 @@ public abstract class AbstractAEPlayer {
     }
 
     /**
-     * Wall-clock lag for {@code m} while playing (0 = mark at the current slice).
+     * While playing, {@code m} marks where the playhead was this many milliseconds
+     * of wall-clock time ago. Paused playback always uses the current playhead.
+     * 0 marks the current playhead. The same value is kept on every viewer player
+     * and on {@link net.sf.jaer.SyncPlayer}, because the preferences dialog writes
+     * whichever player {@link net.sf.jaer.graphics.AEViewer#getAePlayer()} returns.
      */
     public void setMarkerReactionTimeMs(int markerReactionTimeMs) {
         if (markerReactionTimeMs < 0) {
             markerReactionTimeMs = 0;
         }
         this.markerReactionTimeMs = markerReactionTimeMs;
+        if (viewer == null) {
+            return;
+        }
         viewer.prefs.putInt("AbstractAEPlayer.markerReactionTimeMs", markerReactionTimeMs);
+        var host = viewer.getJaerViewer();
+        if (host == null) {
+            return;
+        }
+        var sync = host.getSyncPlayer();
+        if (sync != null && sync != this) {
+            sync.markerReactionTimeMs = markerReactionTimeMs;
+        }
+        for (var v : host.getViewers()) {
+            if (v != null && v.aePlayer != null && v.aePlayer != this) {
+                v.aePlayer.markerReactionTimeMs = markerReactionTimeMs;
+            }
+        }
     }
 
 }

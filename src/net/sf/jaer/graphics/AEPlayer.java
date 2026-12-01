@@ -941,6 +941,7 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
             }
             clearAreaEventLeftover();
             viewHistory.clear();
+            clearShownPlayhead();
         } catch (IOException ignore) {
             ignore.printStackTrace();
         }
@@ -983,6 +984,7 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
         AEFileInputStreamInterface s = aeInputStream;
         aeInputStream = null;
         viewHistory.clear();
+        clearShownPlayhead();
         setPaused(false);
         if (s != null) {
             try {
@@ -1000,6 +1002,7 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
                 // reader opened at the start of the cassette
             } else {
                 viewHistory.clear();
+                clearShownPlayhead();
                 return;
             }
         }
@@ -1144,6 +1147,7 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
                 }
                 finishJogIfComplete();
             }
+            noteShownPlayheadFromStream();
             return aeRaw;
         } catch (EOFException e) {
             if (aeInputStream instanceof Aedat4FileInputStream a4 && a4.isLiveTail()
@@ -1290,6 +1294,7 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
     }
 
     private void resetViewHistoryOrigin() {
+        clearShownPlayhead();
         if (aeInputStream == null) {
             viewHistory.clear();
             return;
@@ -1660,11 +1665,9 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
         if (aeInputStream != null) {
             SyncPlayer sync = activeSyncPlayer();
             if (sync != null) {
-                lastMarkerReactionOffsetMs = 0;
-                if (!sync.isPaused() && sync.getTimesliceUs() > 0 && markerReactionTimeMs > 0) {
-                    lastMarkerReactionOffsetMs = markerReactionTimeMs;
-                }
-                return sync.toggleMarker();
+                boolean added = sync.toggleMarker();
+                lastMarkerReactionOffsetMs = sync.getLastMarkerReactionOffsetMs();
+                return added;
             }
         }
         return toggleMarkerHere();
@@ -1725,13 +1728,13 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
             }
             return false;
         }
+        boolean paused = viewer != null ? viewer.isPaused() : isPaused();
         boolean added;
-        if (!isPaused() && isPlayingForwards() && markerReactionTimeMs > 0) {
-            PlaybackSliceHistory.Bookmark b = viewHistory.findRenderedAgo(markerReactionTimeMs * 1_000_000L);
-            if (b != null) {
-                long lagNs = System.nanoTime() - b.renderedAtNanos;
-                lastMarkerReactionOffsetMs = (int) Math.max(0L, lagNs / 1_000_000L);
-                added = aeInputStream.toggleMarkerAt(b.positionAfter);
+        if (!paused && markerReactionTimeMs > 0) {
+            long[] sample = shownPlayheadAgo(markerReactionTimeMs * 1_000_000L);
+            if (sample != null) {
+                lastMarkerReactionOffsetMs = reactionLagMs(sample[0]);
+                added = aeInputStream.toggleMarkerAtTimestampUs(sample[1]);
                 if (viewer != null) {
                     viewer.captureLiveRecordingMarks();
                 }
@@ -1743,6 +1746,26 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
             viewer.captureLiveRecordingMarks();
         }
         return added;
+    }
+
+    /** Record the playhead time of the slice just handed to ViewLoop. */
+    private void noteShownPlayheadFromStream() {
+        if (aeInputStream == null) {
+            return;
+        }
+        long ts = aeInputStream.getPositionTimestampUs();
+        if (ts >= 0) {
+            noteShownPlayhead(ts);
+        }
+    }
+
+    private static int reactionLagMs(long sampleNanos) {
+        long lagNs = System.nanoTime() - sampleNanos;
+        if (lagNs <= 0) {
+            return 0;
+        }
+        long ms = lagNs / 1_000_000L;
+        return ms > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) ms;
     }
 
     /**

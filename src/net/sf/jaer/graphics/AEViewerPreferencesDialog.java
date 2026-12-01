@@ -1468,7 +1468,7 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
         p.add(new JLabel("Marker reaction time (ms):"), gbcLabel(y));
         markerReactionTimeSpinner = new JSpinner(new SpinnerNumberModel(
                 AbstractAEPlayer.MARKER_REACTION_TIME_MS_DEFAULT, 0, 2000, 50));
-        markerReactionTimeSpinner.setToolTipText("While playing, m places the marker this many milliseconds earlier (typical human reaction ~400 ms). 0 = current slice. Paused playback always uses the current slice.");
+        markerReactionTimeSpinner.setToolTipText("While playing, m places the marker where the playhead was this many milliseconds of wall-clock time ago (typical human reaction ~400 ms). 0 = current playhead. Paused playback always uses the current playhead.");
         markerReactionTimeSpinner.addChangeListener(new ChangeListener() {
             @Override
             public void stateChanged(ChangeEvent e) {

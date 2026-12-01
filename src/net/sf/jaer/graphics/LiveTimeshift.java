@@ -55,6 +55,8 @@ final class LiveTimeshift {
     private long markOut = Long.MAX_VALUE;
     private boolean outFollowsEnd = true;
     private int lastMarkerOffsetMs;
+    /** Live-edge event index against wall clock, so m can mark where the edge was. */
+    private final WallClockSamples liveEdgeSamples = new WallClockSamples(WallClockSamples.KEEP_NS);
     private File markedFile;
 
     LiveTimeshift(AEViewer viewer) {
@@ -425,6 +427,7 @@ final class LiveTimeshift {
         }
         List<Aedat4FileOutputStream.LiveCatalogEntry> catalog = writer.copyLiveCatalog();
         histogram.addCatalog(catalog, writer.getBaseUnixUs());
+        liveEdgeSamples.add(liveEdgeIndex());
         SwingUtilities.invokeLater(() -> {
             if (!scrubberShowing || viewer.getPlayerControls() == null) {
                 return;
@@ -479,17 +482,22 @@ final class LiveTimeshift {
         long pos;
         int offsetMs = 0;
         synchronized (markLock) {
-            int reactionMs = viewer.aePlayer == null ? 0 : viewer.aePlayer.getMarkerReactionTimeMs();
-            if (reactionMs > 0) {
-                long latest = latestEventTimestampUs();
-                if (latest > Long.MIN_VALUE) {
-                    pos = eventIndexAtTime(latest - reactionMs * 1000L);
-                    offsetMs = reactionMs;
+            boolean paused = viewer.getAePlayer() != null && viewer.isPaused();
+            AbstractAEPlayer active = viewer.getAePlayer();
+            int reactionMs = active == null ? 0 : active.getMarkerReactionTimeMs();
+            long edge = liveEdgeIndex();
+            if (!paused && reactionMs > 0) {
+                liveEdgeSamples.add(edge);
+                long[] sample = liveEdgeSamples.ago(reactionMs * 1_000_000L);
+                if (sample != null) {
+                    pos = sample[1];
+                    long lagNs = System.nanoTime() - sample[0];
+                    offsetMs = lagNs <= 0 ? 0 : (int) Math.min(Integer.MAX_VALUE, lagNs / 1_000_000L);
                 } else {
-                    pos = liveEdgeIndex();
+                    pos = edge;
                 }
             } else {
-                pos = liveEdgeIndex();
+                pos = edge;
             }
             lastMarkerOffsetMs = offsetMs;
             if (pos < 0) {
@@ -542,6 +550,7 @@ final class LiveTimeshift {
             outFollowsEnd = true;
             markers.clear();
             lastMarkerOffsetMs = 0;
+            liveEdgeSamples.clear();
         }
     }
 
