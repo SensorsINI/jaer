@@ -302,6 +302,14 @@ public interface AEFileInputStreamInterface extends InputDataFileInterface {
         setPositionFromTimestamp((int) timestampUs);
     }
 
+    /**
+     * Ask an in-flight {@code readPacketByTime} to return so a seek can take
+     * the stream. Does not {@link Thread#interrupt() interrupt} the reader, so
+     * the file channel stays open. Default is a no-op.
+     */
+    default void abandonCurrentRead() {
+    }
+
     /** Adds or removes a marker at current position() of AEFileInputStream.
      * 
      * @return true if marker added, false if one is removed.

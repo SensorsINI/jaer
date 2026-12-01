@@ -42,6 +42,7 @@ import net.sf.jaer.eventio.AEFileInputStream;
 import net.sf.jaer.eventio.AEFileInputStream.Marks;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEInputStream;
+import net.sf.jaer.eventio.PlaybackSeekAbandoned;
 import net.sf.jaer.eventio.RecordingChipDetector;
 import net.sf.jaer.graphics.AEViewer;
 import net.sf.jaer.graphics.ActivityJump;
@@ -233,6 +234,11 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
     private int[] timelineTimestamps = new int[0];
 
     private long position;
+    /**
+     * Slider / jog wants the stream lock. Checked between packets so a long
+     * extract returns without {@code Thread.interrupt} (that closes the channel).
+     */
+    private volatile boolean abandonCurrentRead;
     private long markIn;
     private long markOut = Long.MAX_VALUE;
     /**
@@ -2597,6 +2603,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         int skipped = 0;
         long i = startIdx;
         while (i < endIdx) {
+            throwIfReadAbandoned();
             int pi = findEventPacket(i);
             PacketRef ref = eventRefs[pi];
             Aedat4PolaritySamples packet = polarityAt(pi);
@@ -2671,6 +2678,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         int kept = 0;
         int skipped = 0;
         for (int pi = 0; pi < eventRefs.length && packed < maxPacked; pi++) {
+            throwIfReadAbandoned();
             PacketRef ref = eventRefs[pi];
             if (ref.numElements <= 0) {
                 continue;
@@ -2740,6 +2748,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         int kept = 0;
         int skipped = 0;
         for (int pi = 0; pi < eventRefs.length; pi++) {
+            throwIfReadAbandoned();
             if (left.n >= maxPacked && right.n >= maxPacked) {
                 break;
             }
@@ -3980,6 +3989,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
     @Override
     public synchronized AEPacketRaw readPacketByTime(int dt) throws IOException {
         ensureChannelOpen();
+        throwIfReadAbandoned();
         if (dt == 0) {
             dt = 1;
         }
@@ -4269,8 +4279,12 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         int nEl = 0;
         PacketRef ref = null;
         while (i < limit) {
+            if ((i & 1023L) == 0L) {
+                throwIfReadAbandoned();
+            }
             int p = findEventPacket(i);
             if (p != pi) {
+                throwIfReadAbandoned();
                 pi = p;
                 ref = eventRefs[pi];
                 packet = polarityAt(pi);
@@ -4413,8 +4427,12 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         int nEl = 0;
         PacketRef ref = null;
         while (i >= limitIn) {
+            if ((i & 1023L) == 0L) {
+                throwIfReadAbandoned();
+            }
             int p = findEventPacket(i);
             if (p != pi) {
+                throwIfReadAbandoned();
                 pi = p;
                 ref = eventRefs[pi];
                 packet = polarityAt(pi);
@@ -4924,6 +4942,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
      */
     @Override
     public synchronized void setPositionFromTimestamp(int timestampUs) {
+        abandonCurrentRead = false;
         long t = timestampUs & 0xffffffffL;
         if (hasPolarity() && eventRefs.length > 0 && t > eventRefs[eventRefs.length - 1].unixEnd) {
             position(playableSize());
@@ -4943,7 +4962,20 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
      * Packet-table seek using unwrapped relative µs (not truncated to 32-bit).
      */
     public synchronized void setPositionFromTimestampUs(long timestampUs) {
+        abandonCurrentRead = false;
         position(eventIndexNearestTimestamp(timestampUs));
+    }
+
+    @Override
+    public void abandonCurrentRead() {
+        abandonCurrentRead = true;
+    }
+
+    /** Long extract should return so a seek can take this stream's lock. */
+    private void throwIfReadAbandoned() throws PlaybackSeekAbandoned {
+        if (abandonCurrentRead) {
+            throw new PlaybackSeekAbandoned();
+        }
     }
 
     /**

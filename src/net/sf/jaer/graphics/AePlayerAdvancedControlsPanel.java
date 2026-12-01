@@ -1483,8 +1483,10 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     }
 
     /**
-     * Restore the pause state from mouse-down. ViewLoop may already be parked from
-     * {@code doSingleStep}; interrupt so play resumes immediately.
+     * Restore the pause state from mouse-down. ViewLoop may already be parked in
+     * the pause wait from {@code doSingleStep}; {@code setPaused(false)} notifies
+     * that wait. Do not interrupt: interrupt closes the playback FileChannel and
+     * breaks the sync barrier.
      */
     private void endSliderSeekGesture() {
         if (!playerSliderGestureActive) {
@@ -1500,9 +1502,6 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
             aeViewer.setDoSingleStepEnabled(false);
         }
         aeViewer.setPaused(playerSliderWasPaused);
-        if (!playerSliderWasPaused) {
-            aeViewer.interruptViewloop();
-        }
     }
 
     private void playerSliderMousePressed (java.awt.event.MouseEvent evt) {//GEN-FIRST:event_playerSliderMousePressed

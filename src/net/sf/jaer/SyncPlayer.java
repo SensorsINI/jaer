@@ -16,6 +16,7 @@ import java.util.Map.Entry;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.prefs.Preferences;
@@ -106,6 +107,11 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
      * the other viewer is often paused or blocked and the wait never finishes.
      */
     private final AtomicBoolean playbackReadFailed = new AtomicBoolean();
+    /**
+     * Bumped when a seek drops the in-flight slice. ViewLoops that already
+     * read the old time see the new value and read again.
+     */
+    private final AtomicInteger seekEpoch = new AtomicInteger();
     private boolean applyingGroupRewind;
     static Preferences prefs;
 
@@ -184,7 +190,7 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
         if (existing != null && !existing.isBroken() && existing.getParties() == numPlayers) {
             return;
         }
-        log.info("making barrier for " + this);
+        log.fine("making barrier for " + this);
         barrier = new CyclicBarrier(numPlayers, new Runnable() {
 
             public void run() {
@@ -697,13 +703,73 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
             awaitSyncBarrier();
             return empty;
         }
-        player.seekPlayheadUs(playheadUs);
-        AEPacketRaw ae = player.getNextPacket(player);
-        if (playbackReadFailed.get()) {
-            return ae != null ? ae : new AEPacketRaw(0);
+        return readSyncedSlice(player);
+    }
+
+    /**
+     * One shared slice. A slider seek that lands during the read or the barrier
+     * wait discards that packet and reads {@link #playheadUs} again. The last
+     * attempt still awaits so the other viewer is not left alone in the barrier.
+     */
+    private AEPacketRaw readSyncedSlice(AbstractAEPlayer player) {
+        AEPacketRaw ae = new AEPacketRaw(0);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (playbackReadFailed.get()) {
+                return ae;
+            }
+            int epoch = seekEpoch.get();
+            player.seekPlayheadUs(playheadUs);
+            ae = player.getNextPacket(player);
+            if (ae == null) {
+                ae = new AEPacketRaw(0);
+            }
+            if (playbackReadFailed.get()) {
+                return ae;
+            }
+            if (seekEpoch.get() != epoch) {
+                continue;
+            }
+            awaitSyncBarrier();
+            if (seekEpoch.get() != epoch) {
+                continue;
+            }
+            return ae;
         }
         awaitSyncBarrier();
         return ae;
+    }
+
+    /**
+     * Drop the in-flight slice so both viewers read the playhead just stored.
+     * {@code CyclicBarrier.reset} wakes a thread blocked in {@code await}
+     * without {@link Thread#interrupt()}, which would close the file channel
+     * and break the barrier for the other viewer.
+     */
+    private void abandonInFlightSlice() {
+        CyclicBarrier existing = barrier;
+        if (existing != null && !isPaused() && existing.getNumberWaiting() > 0) {
+            // The next successful trip must not also step the playhead.
+            playheadPlaced.set(true);
+        }
+        seekEpoch.incrementAndGet();
+        for (AEViewer v : syncGroup()) {
+            AEFileInputStreamInterface s = fileStream(v);
+            if (s != null) {
+                s.abandonCurrentRead();
+            }
+        }
+        if (existing == null) {
+            return;
+        }
+        if (existing.getNumberWaiting() == 0 && !existing.isBroken()) {
+            return;
+        }
+        log.fine("releasing sync barrier for seek");
+        try {
+            existing.reset();
+        } catch (RuntimeException ex) {
+            log.fine("sync barrier reset: " + ex);
+        }
     }
 
     /**
@@ -969,6 +1035,12 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
         } catch (BrokenBarrierException e) {
             if (playbackReadFailed.get()) {
                 log.warning("sync barrier broken after a playback read failure");
+                return;
+            }
+            CyclicBarrier current = barrier;
+            if (current != null && !current.isBroken()) {
+                // reset() for a seek wakes waiters and leaves a usable barrier.
+                log.fine("sync barrier released for seek; next slice rejoins");
                 return;
             }
             log.warning("sync barrier broken; remaking so the next slice can join");
@@ -1311,6 +1383,9 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
         if (!playheadPastGroupEnd()) {
             sliceEndedPrematurely.set(false);
         }
+        // After playheadUs is published: waiters re-read this time, and a long
+        // extract returns so the seeks below can take the stream lock.
+        abandonInFlightSlice();
         List<AEViewer> group = getPlayingViewers().isEmpty() ? outer.getViewers() : getPlayingViewers();
         boolean resetFilters = origin == null || origin.getPlayerControls() == null
                 || !origin.getPlayerControls().isSliderBeingAdjusted();

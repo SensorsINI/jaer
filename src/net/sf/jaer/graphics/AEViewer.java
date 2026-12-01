@@ -10847,9 +10847,15 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     volatile boolean doSingleStepEnabled = false;
 
     synchronized public void doSingleStep() {
-        setPaused(true); // better to set paused before single colorContrastAdditiveStep starts
-        setDoSingleStepEnabled(true);
-        interruptViewloop();
+        setDoSingleStepEnabled(true); // before setPaused, so pause does not interrupt this step
+        setPaused(true);
+        if (getPlayMode() == PlayMode.PLAYBACK) {
+            // notify, not interrupt: interrupt closes the playback FileChannel and
+            // breaks the sync barrier while the other viewer is in await().
+            wakeViewLoopForPlayback();
+        } else {
+            interruptViewloop();
+        }
     }
 
     public void setDoSingleStepEnabled(boolean yes) {
@@ -15930,8 +15936,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
-     * Sets paused. If viewing is synchronized, then all viwewers will be
-     * paused. Fires PropertyChangeEvent "paused". Interrupts the ViewLoop.
+     * Sets paused. If viewing is synchronized, then all viewers will be paused.
+     * Fires PropertyChangeEvent "paused". Live multi-viewer pause interrupts
+     * ViewLoop; file playback only notifies it.
      *
      * @param paused true to pause
      */
@@ -15940,14 +15947,22 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         boolean old = isPaused();
         getAePlayer().setPaused(paused);
         pauseRenderingCheckBoxMenuItem.setSelected(paused);
-        // Do not interrupt during Save As: Thread.interrupt closes FileChannel and
-        // also makes pauseIdleWaitIfNeeded() skip its wait (interrupted()==true).
+        // Playback must not Thread.interrupt the ViewLoop: that closes FileChannel
+        // and breaks the sync barrier. notify wakes a pause wait; a seek resets
+        // the barrier itself.
         if (!viewLoopSuspendedForOfflineExport && !isSingleStep()
                 && (getJaerViewer().getNumViewers() > 1)) {
-            interruptViewloop();  // to break out of exchangeers that might be waiting, problem is that it also interrupts a singleStep ....
+            if (getPlayMode() == PlayMode.PLAYBACK) {
+                wakeViewLoopForPlayback();
+            } else {
+                interruptViewloop();
+            }
         }
         if (!paused) {
             clearPlaybackReadFailure();
+            if (getPlayMode() == PlayMode.PLAYBACK) {
+                wakeViewLoopForPlayback();
+            }
         }
         getSupport().firePropertyChange(EVENT_PAUSED, old, isPaused());
     }

@@ -36,6 +36,7 @@ import net.sf.jaer.eventio.AEFileInputStream;
 import net.sf.jaer.eventio.AEFileInputStream.Marks;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEInputStream;
+import net.sf.jaer.eventio.PlaybackSeekAbandoned;
 import net.sf.jaer.eventio.RecordingChipDetector;
 import net.sf.jaer.eventio.aedat4.Aedat4FileInputStream;
 import net.sf.jaer.eventio.aedat4.Aedat4Lz4Rerecorder;
@@ -1169,8 +1170,14 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
                 viewer.getAePlayer().rewind();
             }
             return aeRaw;
+        } catch (PlaybackSeekAbandoned e) {
+            // Slider moved the playhead. The channel is still open; SyncPlayer reads again.
+            log.fine("playback read abandoned for seek");
+            return new AEPacketRaw(0);
         } catch (java.nio.channels.ClosedChannelException e) {
-            // Thread.interrupt() closes FileChannel (incl. ClosedByInterruptException); do not printStackTrace every frame.
+            // A leftover interrupt status closes FileChannel on the next read. Clear it
+            // so ensureChannelOpen's reopen survives.
+            Thread.interrupted();
             long now = System.currentTimeMillis();
             if (now - lastClosedChannelWarnMs > 2000) {
                 lastClosedChannelWarnMs = now;
@@ -1424,7 +1431,8 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
      */
     static boolean isPlaybackStorageFailure(IOException e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t instanceof java.nio.channels.ClosedChannelException) {
+            if (t instanceof java.nio.channels.ClosedChannelException
+                    || t instanceof PlaybackSeekAbandoned) {
                 return false;
             }
             String m = t.getMessage();
