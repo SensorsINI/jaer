@@ -223,6 +223,7 @@ import net.sf.jaer.hardwareinterface.usb.SessionCameraOpenCoordinator;
 import net.sf.jaer.hardwareinterface.usb.UsbOpenTrace;
 import net.sf.jaer.hardwareinterface.usb.UsbTransferSubmit;
 import net.sf.jaer.hardwareinterface.usb.USBInterface;
+import net.sf.jaer.hardwareinterface.usb.WindowsDriverlessUsb;
 import net.sf.jaer.hardwareinterface.usb.WindowsUsbPollSchedule;
 import net.sf.jaer.hardwareinterface.usb.WinUsbDriverHelp;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.CypressFX2EEPROM;
@@ -1472,6 +1473,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             } catch (Throwable e) {
                 log.log(Level.WARNING, "Startup USB scan failed: " + e, e);
             }
+            // After factories have registered VID/PID. A camera with no driver
+            // is invisible to that libusb scan (Device Manager error 28).
+            WindowsDriverlessUsb.startOnce(AEViewer.this);
             SwingUtilities.invokeLater(() -> {
                 finishLivePath();
                 // USB scan may finish after a playback window already ran finishLivePath.

@@ -96,6 +96,18 @@ through `UsbHardwareRegistry.interfaceClassFor` /
 `HardwareInterfaceFactory.interfaceClassForUsb`. WinUSB-driver hints also use
 `UsbHardwareRegistry.isSupported`.
 
+**No driver at all (Windows error 28):** libusb's WinUSB backend does not list a
+device that has no driver, so the Interface menu stays empty and
+`WinUsbDriverHelp` (which runs on `LIBUSB_ERROR_NOT_SUPPORTED` during open)
+never runs. Device Manager shows the camera under Other devices — a DELTA10
+FX20 is **EZ-USB FX20**, instance `USB\VID_04B4&PID_00F0\...`,
+`ConfigManagerErrorCode` 28. After the startup USB scan,
+`WindowsDriverlessUsb` asks Windows PnP for present USB devices in that state
+whose VID/PID is already in the registry, then shows the Zadig WinUSB dialog
+once (`WinUsbDriverHelp.maybeShowDriverlessDialog`). The check repeats every
+20 s until that dialog is shown, so a camera plugged in after launch is still
+caught. Skip with `-Djaer.skip.winusb.probe=true`.
+
 **Who fills it:** each libusb factory constructor, via `addDeviceToMap(vid, pid,
 cls)`. That call also stores the pair in the factory’s private
 `vidPidToClassMap` (used to **construct** the wrapper during scan) and
