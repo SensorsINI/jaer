@@ -8,6 +8,7 @@ import java.net.URL;
 import java.util.List;
 import java.util.logging.Logger;
 import java.util.prefs.InvalidPreferencesFormatException;
+import java.util.prefs.Preferences;
 
 import javax.swing.JPanel;
 
@@ -141,6 +142,12 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
     /** Scan-rate slider range (vendor presets claim ~100–2000 fps; NRV marketing cites up to 2 kHz). */
     public static final int SCAN_RATE_HZ_MIN = 100;
     public static final int SCAN_RATE_HZ_MAX = 2000;
+    /**
+     * Timestamp resolutions NRV qualifies. Each step is a factory {@code TSTAMP_SUB} (0x32B2).
+     * 1000 and 2000 share {@code 0x7D}; 600 and other SUB values are not qualified.
+     */
+    public static final int[] QUALIFIED_TIMESTAMP_FPS = {100, 300, 1000, 2000};
+    private static final int[] QUALIFIED_TIMESTAMP_SUB = {0x0B, 0x21, 0x7D, 0x7D};
 
     /**
      * Registers in the settings-file “Scan Rate Setting” block that dominate column/frame timing.
@@ -205,6 +212,8 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
     private int baselineFrameMargin = 0x02;
     /** Target sensor scan / frame-end rate from the user slider (nominal Hz). */
     private int scanRateHz = 300;
+    /** Last qualified timestamp step chosen in the UI. 1000 and 2000 write the same 0x32B2. */
+    private int timestampResolutionFps = 300;
 
     public NRVConfig(Chip chip) {
         super(chip);
@@ -236,6 +245,11 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
     public void loadSettingsFile(File file) throws IOException, HardwareInterfaceException {
         parseSettingsFile(file);
         getChip().getPrefs().put(PREFS_LAST_SETTINGS_FILE, file.getAbsolutePath());
+        log.info(String.format("NRV settings %s: 0x0166=%02X 0x0167=%02X 0x0168=%02X",
+                file.getName(),
+                getRegisterValue(REG_BRIGHTNESS_THRESHOLD),
+                getRegisterValue(REG_ON_UNIT),
+                getRegisterValue(REG_OFF_UNIT)));
         applyLoadedSettingsToHardware();
         support.firePropertyChange(PROPERTY_CHANGE_PREFERENCES_LOADED, null, file);
         support.firePropertyChange(PROPERTY_THRESHOLD, null, thresholdTweak);
@@ -263,6 +277,26 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
             }
         }
         super.loadPreferences();
+    }
+
+    /**
+     * Writes the current in-memory registers (including a raised event threshold) to an NRV
+     * {@code .txt} script and remembers that file. Does not read the file back and does not
+     * push registers to the camera — the device already has these values.
+     */
+    public void saveSettingsFile(File file) throws IOException {
+        if (loadedSettings == null || loadedSettings.isEmpty()) {
+            throw new IOException("No NRV register settings loaded to save");
+        }
+        NRVSettingsParser.writeFile(file, loadedSettings, settingsDescription);
+        loadedFile = file;
+        getChip().getPrefs().put(PREFS_LAST_SETTINGS_FILE, file.getAbsolutePath());
+        adoptLiveRegistersAsBaseline();
+        log.info(String.format("Saved %d NRV registers to %s (0x0166=%02X 0x0167=%02X 0x0168=%02X, camera unchanged)",
+                loadedSettings.size(), file.getAbsolutePath(),
+                getRegisterValue(REG_BRIGHTNESS_THRESHOLD),
+                getRegisterValue(REG_ON_UNIT),
+                getRegisterValue(REG_OFF_UNIT)));
     }
 
     private void parseSettingsFile(File file) throws IOException {
@@ -482,6 +516,26 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
             return aeChip.getAeViewer().getBiasgenFrame().getLastFile();
         }
         return null;
+    }
+
+    /**
+     * After a save, the file values are the registers already on the camera. Center the
+     * threshold sliders on those values without writing I2C again.
+     */
+    private void adoptLiveRegistersAsBaseline() {
+        captureBaselinesFromSettings();
+        final float oldThreshold = thresholdTweak;
+        final float oldBalance = onOffBalanceTweak;
+        thresholdTweak = 0f;
+        onOffBalanceTweak = 0f;
+        if (oldThreshold != 0f) {
+            support.firePropertyChange(PROPERTY_THRESHOLD, oldThreshold, Float.valueOf(0f));
+            support.firePropertyChange(DVSTweaks.THRESHOLD, oldThreshold, Float.valueOf(0f));
+        }
+        if (oldBalance != 0f) {
+            support.firePropertyChange(PROPERTY_ON_OFF_BALANCE, oldBalance, Float.valueOf(0f));
+            support.firePropertyChange(DVSTweaks.ON_OFF_BALANCE, oldBalance, Float.valueOf(0f));
+        }
     }
 
     private void captureBaselinesFromSettings() {
@@ -742,29 +796,32 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
     }
 
     /**
-     * Sets the nominal sensor scan / frame-end rate by interpolating the full
-     * Scan Rate Setting register block between factory anchors (100 / 1000 / 2000 Hz).
-     * Also updates {@code TSTAMP_SUB} to the vendor pairing for that rate.
+     * Applies one NRV-qualified readout preset: 100, 300, 1000, or 2000 FPS.
+     * Other values snap to the nearest of those. 100 and 300 share the slow scan-rate
+     * block and differ only in {@code 0x32B2}. 1000 and 2000 change the scan block and
+     * share {@code 0x32B2=0x7D}.
      * <p>
      * True frame-end rate should be verified from USB {@code 0x0C} frame-end packets;
      * {@code DTAG_FRM_MARGIN × 2^12 × clk} alone cannot explain 1–2 kHz.
      */
     public void setScanRateHz(int hz) {
-        hz = clampScanRateHz(hz);
+        hz = snapTimestampFps(hz);
         final int old = scanRateHz;
         if (old == hz) {
             return;
         }
         scanRateHz = hz;
+        timestampResolutionFps = hz;
         try {
             applyingScanRateBatch = true;
             applyScanRateRegisters(hz);
-            final int sub = timestampSubForScanRateHz(hz);
+            final int sub = timestampSubForFps(hz);
             if (getTimestampSubUnit() != sub) {
                 applyTweakRegister(REG_TSTAMP_SUB_UNIT_LSB, sub);
             }
         } catch (HardwareInterfaceException e) {
             scanRateHz = old;
+            timestampResolutionFps = snapTimestampFps(old);
             log.warning("NRV scan-rate apply failed: " + e.getMessage());
             return;
         } finally {
@@ -776,18 +833,8 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
         support.firePropertyChange(PROPERTY_TIMESTAMP_SUB, null, getTimestampSubUnit());
     }
 
-    private static int clampScanRateHz(int hz) {
-        if (hz < SCAN_RATE_HZ_MIN) {
-            return SCAN_RATE_HZ_MIN;
-        }
-        if (hz > SCAN_RATE_HZ_MAX) {
-            return SCAN_RATE_HZ_MAX;
-        }
-        return hz;
-    }
-
     private void applyScanRateRegisters(int hz) throws HardwareInterfaceException {
-        final int[] values = interpolateScanRateRegs(hz);
+        final int[] values = scanRegsForQualifiedFps(hz);
         for (int i = 0; i < SCAN_RATE_REGS.length; i++) {
             if (values[i] < 0) {
                 continue;
@@ -796,44 +843,20 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
         }
     }
 
-    private static int[] interpolateScanRateRegs(int hz) {
-        hz = clampScanRateHz(hz);
-        int hi = SCAN_ANCHOR_HZ.length - 1;
-        int lo = 0;
-        for (int i = 0; i < SCAN_ANCHOR_HZ.length; i++) {
-            if (hz <= SCAN_ANCHOR_HZ[i]) {
-                hi = i;
-                lo = Math.max(0, i - 1);
-                break;
-            }
-        }
-        if (hz <= SCAN_ANCHOR_HZ[0]) {
+    /**
+     * Factory scan block for a qualified readout. 100 and 300 FPS are the slow block
+     * (CX3 files differ only in {@code TSTAMP_SUB}). 2000 fills registers the FX10 file omits
+     * from the 1000 block.
+     */
+    private static int[] scanRegsForQualifiedFps(int fps) {
+        fps = snapTimestampFps(fps);
+        if (fps <= 300) {
             return SCAN_ANCHOR_REGS[0].clone();
         }
-        if (hz >= SCAN_ANCHOR_HZ[SCAN_ANCHOR_HZ.length - 1]) {
-            return fillMissingFromLower(SCAN_ANCHOR_REGS[SCAN_ANCHOR_HZ.length - 1],
-                    SCAN_ANCHOR_REGS[SCAN_ANCHOR_HZ.length - 2]);
+        if (fps >= 2000) {
+            return fillMissingFromLower(SCAN_ANCHOR_REGS[2], SCAN_ANCHOR_REGS[1]);
         }
-        final int hzLo = SCAN_ANCHOR_HZ[lo];
-        final int hzHi = SCAN_ANCHOR_HZ[hi];
-        final float t = hzHi == hzLo ? 0f : (hz - hzLo) / (float) (hzHi - hzLo);
-        final int[] a = SCAN_ANCHOR_REGS[lo];
-        final int[] b = fillMissingFromLower(SCAN_ANCHOR_REGS[hi], a);
-        final int[] out = new int[SCAN_RATE_REGS.length];
-        for (int i = 0; i < out.length; i++) {
-            final int va = a[i];
-            final int vb = b[i];
-            if (va < 0 && vb < 0) {
-                out[i] = -1;
-            } else if (va < 0) {
-                out[i] = vb;
-            } else if (vb < 0) {
-                out[i] = va;
-            } else {
-                out[i] = Math.round(va + t * (vb - va));
-            }
-        }
-        return out;
+        return SCAN_ANCHOR_REGS[1].clone();
     }
 
     private static int[] fillMissingFromLower(int[] upper, int[] lower) {
@@ -846,22 +869,69 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
         return out;
     }
 
-    /** Vendor pairing of TSTAMP_SUB LSB with nominal scan-rate presets. */
-    public static int timestampSubForScanRateHz(int hz) {
-        hz = clampScanRateHz(hz);
-        // piecewise linear through 100→0x0B, 300→0x21, 600→0x42, 1000→0x7D
-        final int[] hzPts = {100, 300, 600, 1000, 2000};
-        final int[] subPts = {0x0B, 0x21, 0x42, 0x7D, 0x7D};
-        for (int i = 0; i < hzPts.length; i++) {
-            if (hz <= hzPts[i]) {
-                if (i == 0) {
-                    return subPts[0];
-                }
-                final float t = (hz - hzPts[i - 1]) / (float) (hzPts[i] - hzPts[i - 1]);
-                return Math.round(subPts[i - 1] + t * (subPts[i] - subPts[i - 1]));
+    /** Nearest NRV-qualified timestamp step (100, 300, 1000, 2000). Ties keep the lower step. */
+    public static int snapTimestampFps(int hz) {
+        int best = QUALIFIED_TIMESTAMP_FPS[0];
+        int bestDist = Integer.MAX_VALUE;
+        for (int fps : QUALIFIED_TIMESTAMP_FPS) {
+            final int dist = Math.abs(fps - hz);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = fps;
             }
         }
-        return subPts[subPts.length - 1];
+        return best;
+    }
+
+    /** Factory {@code 0x32B2} for a qualified FPS step. Other rates snap first. */
+    public static int timestampSubForFps(int fps) {
+        final int snapped = snapTimestampFps(fps);
+        for (int i = 0; i < QUALIFIED_TIMESTAMP_FPS.length; i++) {
+            if (QUALIFIED_TIMESTAMP_FPS[i] == snapped) {
+                return QUALIFIED_TIMESTAMP_SUB[i];
+            }
+        }
+        return QUALIFIED_TIMESTAMP_SUB[0];
+    }
+
+    /** Nearest qualified {@code 0x32B2}. 600's {@code 0x42} snaps to 300 FPS ({@code 0x21}). */
+    public static int nearestQualifiedTimestampSub(int subUnit) {
+        int best = QUALIFIED_TIMESTAMP_SUB[0];
+        int bestDist = Integer.MAX_VALUE;
+        for (int sub : QUALIFIED_TIMESTAMP_SUB) {
+            final int dist = Math.abs(sub - (subUnit & 0xff));
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = sub;
+            }
+        }
+        return best;
+    }
+
+    /** Qualified {@code 0x32B2} for a scan rate. Intermediate Hz snap; they are not written. */
+    public static int timestampSubForScanRateHz(int hz) {
+        return timestampSubForFps(hz);
+    }
+
+    /**
+     * FPS shown for the current {@code 0x32B2}. 1000 and 2000 share {@code 0x7D};
+     * {@code preferFps} picks which label to keep when the register cannot tell them apart.
+     */
+    public static int fpsForTimestampSub(int subUnit, int preferFps) {
+        final int sub = nearestQualifiedTimestampSub(subUnit);
+        if (sub == 0x7D) {
+            final int prefer = snapTimestampFps(preferFps);
+            if (prefer == 1000 || prefer == 2000) {
+                return prefer;
+            }
+            return 1000;
+        }
+        for (int i = 0; i < QUALIFIED_TIMESTAMP_SUB.length; i++) {
+            if (QUALIFIED_TIMESTAMP_SUB[i] == sub) {
+                return QUALIFIED_TIMESTAMP_FPS[i];
+            }
+        }
+        return QUALIFIED_TIMESTAMP_FPS[0];
     }
 
     private int estimateNominalScanRateHzFromFile() {
@@ -925,12 +995,48 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
     }
 
     /**
-     * Sets TSTAMP_SUB_UNIT LSB ({@code 0x32B2}); MSB {@code 0x32B1} is left as loaded (usually 0).
-     * Lower values increase sub-timestamp USB packet rate within each ref ms.
-     * Factory presets: 100→0x0B, 300→0x21, 600→0x42, 1000→0x7D.
+     * Same as {@link #setScanRateHz(int)}: one qualified readout preset sets the scan block
+     * and the paired sub-timestamp.
+     */
+    public void setTimestampResolutionFps(int fps) {
+        setScanRateHz(fps);
+    }
+
+    /** Qualified step last chosen, or the step implied by {@code 0x32B2} if the UI has not set one. */
+    public int getTimestampResolutionFps() {
+        final int sub = getTimestampSubUnit();
+        if (nearestQualifiedTimestampSub(sub) == 0x7D
+                && (timestampResolutionFps == 1000 || timestampResolutionFps == 2000)) {
+            return timestampResolutionFps;
+        }
+        final int prefer = nearestQualifiedTimestampSub(sub) == 0x7D ? scanRateHz : timestampResolutionFps;
+        return fpsForTimestampSub(sub, prefer);
+    }
+
+    /** True when {@code 0x32B2} is exactly a qualified step (100, 300, or 1000/2000). */
+    public boolean isTimestampSubQualified() {
+        final int sub = getTimestampSubUnit() & 0xff;
+        for (int qualified : QUALIFIED_TIMESTAMP_SUB) {
+            if (sub == qualified) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Sets TSTAMP_SUB_UNIT LSB ({@code 0x32B2}) to the nearest qualified step.
+     * MSB {@code 0x32B1} is left as loaded (usually 0). Unqualified values such as
+     * 600 FPS {@code 0x42} are not written.
      */
     public void setTimestampSubUnit(int value) {
-        applyDirectRegisterValue(REG_TSTAMP_SUB_UNIT_LSB, clampTimestampSub(value), PROPERTY_TIMESTAMP_SUB);
+        final int snapped = nearestQualifiedTimestampSub(value);
+        if (snapped != 0x7D) {
+            timestampResolutionFps = fpsForTimestampSub(snapped, 0);
+        } else if (timestampResolutionFps != 1000 && timestampResolutionFps != 2000) {
+            timestampResolutionFps = scanRateHz >= 1500 ? 2000 : 1000;
+        }
+        applyDirectRegisterValue(REG_TSTAMP_SUB_UNIT_LSB, snapped, PROPERTY_TIMESTAMP_SUB);
     }
 
     /** Returns whether external trigger input is enabled through {@code 0x3A00}. */
@@ -1041,16 +1147,6 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
             return;
         }
         support.firePropertyChange(PROPERTY_FRAME_MARGIN, old, combined);
-    }
-
-    private static int clampTimestampSub(int value) {
-        if (value < 1) {
-            return 1;
-        }
-        if (value > 0xFF) {
-            return 0xFF;
-        }
-        return value;
     }
 
     private static int clampFrameMarginCombined(int value) {
@@ -1525,10 +1621,23 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
         this.gamma = gamma;
     }
 
+    /**
+     * XML preference files do not contain NRV I2C registers. Importing one must not reload the
+     * {@code .txt} script: that push is what put the factory event threshold back on the camera
+     * after a Save of {@code Delta10.xml}.
+     */
     @Override
     public void importPreferences(InputStream is) throws IOException, InvalidPreferencesFormatException,
             HardwareInterfaceException {
-        super.importPreferences(VendorPrefsMigration.rewriteLegacyPreferencesXml(is));
+        final String scriptPath = loadedFile != null
+                ? loadedFile.getAbsolutePath()
+                : getChip().getPrefs().get(PREFS_LAST_SETTINGS_FILE, "");
+        Preferences.importPreferences(VendorPrefsMigration.rewriteLegacyPreferencesXml(is));
+        if (scriptPath != null && !scriptPath.isEmpty()) {
+            getChip().getPrefs().put(PREFS_LAST_SETTINGS_FILE, scriptPath);
+        }
+        log.info("Imported NRV viewer preferences; left the register script on the camera unchanged"
+                + (scriptPath == null || scriptPath.isEmpty() ? "" : " (" + scriptPath + ")"));
     }
 
     @Override

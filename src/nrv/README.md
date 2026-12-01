@@ -45,7 +45,7 @@ Notes learned in practice:
 
 - Reference ms wraps about every **70 minutes**; internal math must use `long` (`refMs * 1000` overflows `int` after ~35 minutes).
 - jAER relative timestamps are signed 32-bit µs. After ~2147 s of session span they **big-wrap** through about −2147 s and continue (same convention as DAVIS/DVX). Press **`0`** to re-zero at the current device time (`resetTimestampOrigin()` — software only; no DAVIS-style hardware reset on NRV). USB buffers are flushed on zero so pre-zero events are not recorded.
-- Timestamp cadence in the USB stream is set by I2C **`TSTAMP_SUB_UNIT_VAL`** (`0x32B1:32B2`, LSB exposed in UI as `0x32B2`) and **`TSTAMP_REF_UNIT_VAL`** (`0x32B3:32B4`). Factory presets scale SUB with nominal output rate (e.g. 100 fps → `0x0B`, 1000 fps → `0x7D`); **lower SUB → more frequent sub-timestamp packets**. Those registers are packet cadence, not a host-side multiplier (NRV `PacketParser.cpp` never scales by them).
+- Timestamp cadence in the USB stream is set by I2C **`TSTAMP_SUB_UNIT_VAL`** (`0x32B1:32B2`) and **`TSTAMP_REF_UNIT_VAL`** (`0x32B3:32B4`). The bias panel offers only the qualified steps: **100 FPS → `0x0B`**, **300 → `0x21`**, **1000 and 2000 → `0x7D`**. Other SUB values (including the 600 FPS file’s `0x42`) are not qualified. **Lower SUB → more frequent sub-timestamp packets**. Those registers are packet cadence, not a host-side multiplier (NRV `PacketParser.cpp` never scales by them).
 
 **Sub-timestamp decode** matches NRV SDK `PacketParser.cpp` (`S5KRC1SDataProcess`): dedicated ref/sub packets (`header==0x08`, `P=0`) update `fullTimeStampUs` as **microseconds** (`refMs×1000 + sub`). Column address packets (`0x04`) set `posX` only — the embedded 10-bit sub field is **not** applied. Many events in one column share the same output timestamp until the next ref/sub packet. See [`S5KRC1SParser.java`](usb/S5KRC1SParser.java).
 
@@ -142,13 +142,16 @@ Frame timing:
 frm_margin_padding_us = DTAG_FRM_MARGIN(0x321D:321E) × 2^12 × event_clock_period_us
 
 # Full scan / frame-end rate is set by the whole Scan Rate Setting block
-# (0x320C, 0x3210–0x321E). jAER’s scan-rate slider (100–2000 Hz) interpolates
-# that block between factory anchors from S5KRC1S_100 / _1000 / _2000 presets.
+# (0x320C, 0x3210–0x321E). The readout control snaps to 100, 300, 1000, or 2000 FPS.
+# 100 and 300 share the slow scan block (only TSTAMP_SUB differs). 1000 and 2000
+# use their own scan blocks and share TSTAMP_SUB 0x7D. Values in between are not written.
 
 sub_interval_us = (TSTAMP_REF_UNIT + 1) / TSTAMP_SUB_UNIT
 ```
 
 `event_clock_period_us` is derived from OUTIF `0x3911` (factory `0x7C` → 1 µs).
+
+The bias-panel **Readout** control is the scan of the array. It snaps to the four presets NRV qualifies: 100, 300, 1000, and 2000 FPS. 100 and 300 write the same scan registers and differ only in the timestamp step (about 91 µs vs 30 µs). 1000 and 2000 change the scan registers and share an 8 µs step. A sub-timestamp is not a second scan. It is a time marker in the USB event stream, so events that share a column can carry a time finer than 1 ms. Until the next marker, those events keep the same timestamp.
 
 **Why “1000 fps” ≠ 244 Hz:** Interpreting `DTAG_FRM_MARGIN × 4096 × 1 µs` as the *full* frame period gives ~244 Hz at margin=`0x0001` and ~122 Hz at the 1000-preset margin=`0x0002`. That cannot be the vendor’s 1000/2000 fps claim (NRV marketing: up to 2 kHz imaging). Those presets change **SELX / SENSE / AY / APS_RST / MODE / FRM_MARGIN together**. CX3 files named 100/300/600 share the *same* scan-rate registers and differ mainly in `TSTAMP_SUB`. Measure true rate from USB frame-end packets (`header==0x0C`).
 
@@ -175,9 +178,9 @@ Beyond the full register table (`NRVControlPanel`), the user panel maps sliders 
 | `0x0166` | `EVTH_REF_LSB_r` / `REG_DIV_BCM_BOT_UNIT_AMP` | *(from file / table)* | `K_REF` — not on sliders |
 | `0x0167` | `EVTH_ON_LSB_r` / `REG_DIV_BCM_BOT_UNIT_ON` | Event threshold + balance | `K_ON` |
 | `0x0168` | `EVTH_OFF_LSB_r` / `REG_DIV_BCM_BOT_UNIT_nOFF` | Event threshold + balance | `K_OFF` |
-| `0x320C`, `0x3210`–`0x321E` | Scan Rate Setting block | **Scan rate (100–2000 Hz)** | Interpolated from factory 100/1000/2000 anchors |
+| `0x320C`, `0x3210`–`0x321E` | Scan Rate Setting block | **Readout** 100 / 300 / 1000 / 2000 FPS | 100 and 300 share the slow block; 1000 and 2000 use their own |
 | `0x321D:321E` | `DTAG_FRM_MARGIN_r` MSB:LSB | *(part of scan-rate block)* | Padding term (×2^12×clk); not full period alone |
-| `0x32B1:32B2` | `TSTAMP_SUB_UNIT_VAL` MSB:LSB | Sub-timestamp + auto with scan rate | Lower LSB → denser sub-timestamp packets |
+| `0x32B1:32B2` | `TSTAMP_SUB_UNIT_VAL` MSB:LSB | Set with the readout preset | Time marker in the event stream, not a second scan. 0x0B / 0x21 / 0x7D / 0x7D |
 | `0x32B3:32B4` | `TSTAMP_REF_UNIT_VAL` | *(from file)* | Sub-µs field span within each ref ms |
 
 **Pixel Biases tab** — experimental sliders for unlabeled registers in the contiguous `0x0160`–`0x016B` block from NRV’s partial sheet (`NRV Pixel bias registers.xlsx`). Factory presets only write `0x0166`–`0x0168`; the rest are seeded at sheet defaults and written live when you move a slider. Slider moves support **Undo/Redo** (Biases toolbar; one undo unit per drag). **Revert** reloads the last settings `.txt` and restores these registers to sheet defaults.

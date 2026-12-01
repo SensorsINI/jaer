@@ -1,8 +1,10 @@
 package nrv.usb;
 
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileReader;
+import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,6 +18,11 @@ public class NRVSettingsParser {
 
     public static final String VERSION_HEADER = "//@ DVS_VERSION S5KRC1S";
     public static final String DESCRIPTION_PREFIX = "//@ Description ";
+    /**
+     * Marker written by jAER when File → Save stores the live registers.
+     * Shipped presets do not have it, so Save will not overwrite them in place.
+     */
+    public static final String JAER_SAVED_HEADER = "//@ jAER-saved";
 
     public static class ParseResult {
         private final List<NRVRegisterSetting> settings;
@@ -91,6 +98,72 @@ public class NRVSettingsParser {
     }
 
     /**
+     * Writes the live register list in the SDK text format. Does not touch the camera.
+     * Includes {@link #JAER_SAVED_HEADER} so a later Save can update this file in place.
+     */
+    public static void writeFile(File file, List<NRVRegisterSetting> settings, String description) throws IOException {
+        if (file == null) {
+            throw new IOException("No file to write NRV settings to");
+        }
+        if (settings == null || settings.isEmpty()) {
+            throw new IOException("No NRV register settings to save");
+        }
+        String desc = description == null ? "" : description.replace('\r', ' ').replace('\n', ' ').trim();
+        if (desc.isEmpty()) {
+            desc = "jAER saved NRV settings";
+        }
+        try (BufferedWriter writer = new BufferedWriter(new FileWriter(file))) {
+            writer.write(VERSION_HEADER);
+            writer.newLine();
+            writer.write(DESCRIPTION_PREFIX);
+            writer.write(desc);
+            writer.newLine();
+            writer.write(JAER_SAVED_HEADER);
+            writer.newLine();
+            writer.newLine();
+            for (NRVRegisterSetting setting : settings) {
+                if (setting == null) {
+                    continue;
+                }
+                if (setting.isWait()) {
+                    writer.write("wait ");
+                    writer.write(Integer.toString(setting.getValue()));
+                } else {
+                    writer.write(String.format("%02X:%04X=%02X",
+                            setting.getSlaveAddr() & 0xff,
+                            setting.getRegAddr() & 0xffff,
+                            setting.getValue() & 0xff));
+                }
+                final String comment = setting.getComment();
+                if (comment != null && !comment.isEmpty()) {
+                    writer.write(" // ");
+                    writer.write(comment.replace('\r', ' ').replace('\n', ' '));
+                }
+                writer.newLine();
+            }
+        }
+    }
+
+    /** True when {@code file} was written by {@link #writeFile} (safe to overwrite on Save). */
+    public static boolean isJaerSavedFile(File file) {
+        if (file == null || !file.isFile()) {
+            return false;
+        }
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String line;
+            int lines = 0;
+            while ((line = reader.readLine()) != null && lines++ < 40) {
+                if (JAER_SAVED_HEADER.equals(trim(line))) {
+                    return true;
+                }
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        return false;
+    }
+
+    /**
      * Port of Utils.cpp parseString. Returns parse mode:
      * 1 = I2C write complete, 2 = wait, -1 = invalid/comment.
      */
@@ -121,6 +194,10 @@ public class NRVSettingsParser {
                     i += 3;
                     mode = 2;
                     int[] pos = new int[]{i + 1};
+                    while (pos[0] < s.length()
+                            && (s.charAt(pos[0]) == ' ' || s.charAt(pos[0]) == '\t')) {
+                        pos[0]++;
+                    }
                     val = atoi(s, pos);
                     i = pos[0];
                     continue;
