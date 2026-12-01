@@ -29,6 +29,7 @@ public final class ActivityJump {
     /**
      * Backward search still counts a landing this close after the playhead.
      * A seek often stops a few microseconds short of the target.
+     * A repeat jump must start before this slop or it finds the same landing.
      */
     static final long BACK_SLOP_US = 2_000L;
 
@@ -221,6 +222,51 @@ public final class ActivityJump {
             return hit.coarseUs;
         }
         return refiner.refine(hit.riseBin, hit.coarseUs);
+    }
+
+    /**
+     * Playhead from which a backward seek will not accept {@code landingUs} again.
+     * {@link #BACK_SLOP_US} would otherwise treat that landing as still ahead.
+     */
+    public static long beforeLandingUs(long landingUs) {
+        return landingUs - BACK_SLOP_US - 1L;
+    }
+
+    /**
+     * How close another camera's landing must be to count as the same sparkline
+     * rise. Half a bin, and always less than the closest distinct rise
+     * (about one bin minus the onset lead).
+     */
+    public static long sameRiseWindowUs(long binUs, long leadUs) {
+        long bin = Math.max(1L, binUs);
+        long lead = leadUs > 0L ? leadUs : 0L;
+        long minGap = bin - lead;
+        if (minGap < 2L) {
+            return 1L;
+        }
+        long halfBin = Math.max(1L, bin / 2L);
+        return Math.min(halfBin, minGap - 1L);
+    }
+
+    /**
+     * The rise before {@code nearest}, skipping landings within {@code windowUs}
+     * (the same rise on another camera). {@code nextEarlier} is one backward
+     * step from a playhead. Returns {@code nearest} when nothing older exists.
+     */
+    public static long previousDistinctUs(long nearest, long windowUs, java.util.function.LongFunction<Long> nextEarlier) {
+        long window = windowUs > 0L ? windowUs : 0L;
+        long cursor = nearest;
+        for (int guard = 0; guard < 16; guard++) {
+            Long candidate = nextEarlier.apply(beforeLandingUs(cursor));
+            if (candidate == null || candidate >= cursor) {
+                return nearest;
+            }
+            if (nearest - candidate > window) {
+                return candidate;
+            }
+            cursor = candidate;
+        }
+        return nearest;
     }
 
     /** True when another Shift+J within {@link #JUMP_BACK_REPEAT_MS} should skip one rise. */

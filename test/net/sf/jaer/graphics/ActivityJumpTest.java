@@ -108,6 +108,45 @@ public class ActivityJumpTest {
     }
 
     @Test
+    public void slopKeepsTheRefinedLandingUntilTheCursorStepsBeforeIt() {
+        float[] rates = flat(0.1f);
+        rates[10] = 0.9f;
+        rates[20] = 0.9f;
+        long onset = START + 20L * DUR / N + 400_000L;
+        long earlier = START + 10L * DUR / N + 400_000L;
+        ActivityJump.Refiner refiner = (bin, coarse) -> bin >= 20 ? onset : earlier;
+        Long same = ActivityJump.seekUs(rates, START, DUR, onset, 0.20f, false, 1, refiner);
+        assertEquals(Long.valueOf(onset), same);
+        Long prev = ActivityJump.seekUs(rates, START, DUR, ActivityJump.beforeLandingUs(onset), 0.20f, false, 1, refiner);
+        assertEquals(Long.valueOf(earlier), prev);
+    }
+
+    @Test
+    public void repeatSkipsAnotherCameraOfTheSameRise() {
+        long nearest = 10_000_000L;
+        long otherCamera = nearest - 200_000L;
+        long previous = nearest - 20_000_000L;
+        long window = ActivityJump.sameRiseWindowUs(10_000_000L, 168_000L);
+        long got = ActivityJump.previousDistinctUs(nearest, window, from -> {
+            if (from > otherCamera) {
+                return otherCamera;
+            }
+            if (from > previous) {
+                return previous;
+            }
+            return null;
+        });
+        assertEquals(previous, got);
+    }
+
+    @Test
+    public void repeatStaysOnTheOnlyRise() {
+        long nearest = 10_000_000L;
+        long got = ActivityJump.previousDistinctUs(nearest, 500_000L, from -> null);
+        assertEquals(nearest, got);
+    }
+
+    @Test
     public void forwardFromInsideTheQuietBinUsesTheRefinedOnset() {
         float[] rates = flat(0.1f);
         rates[10] = 0.9f;
