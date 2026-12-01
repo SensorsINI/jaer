@@ -1,6 +1,6 @@
 # Azure Artifact Signing (Windows)
 
-Public Trust identity **Tobias Delbruck** (Completed). Certificate profile **`jaer-public`** (Active). Artifact Signing account **`jAER`**, West US 2, Account URI `https://wus2.codesigning.azure.net/`. Basic SKU.
+Public Trust identity **Tobias Delbruck** (Completed). Certificate profile **`jaer-public`** (Active). Artifact Signing account **`jAER`**, West US 2, Account URI `https://wus2.codesigning.azure.net/`. Basic SKU. Portal sign-in is the Microsoft account **tobidelbruck@gmail.com**.
 
 Leaf certificates rotate every few days; that is expected. Identity expires **2027-09-13** — renew in the portal before then. Publisher on signed exes is **Tobias Delbruck** (not Sensors Group, not SignPath Foundation).
 
@@ -8,7 +8,7 @@ GitHub workflow: `.github/workflows/build-win-sign.yml` (**Build Windows (sign)*
 
 ## One-time: Entra app + GitHub OIDC
 
-Do this in [Azure portal](https://portal.azure.com) with the same account that owns subscription **Azure subscription 1**. Do not put client secrets in git.
+Do this in [Azure portal](https://portal.azure.com) signed in as **tobidelbruck@gmail.com**, the account that owns subscription **Azure subscription 1**. Do not put client secrets in git.
 
 1. **Microsoft Entra ID** → **App registrations** → **New registration**.
    - Name: `jaer-github-signing`
