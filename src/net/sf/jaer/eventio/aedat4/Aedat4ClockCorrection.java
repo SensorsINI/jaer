@@ -661,9 +661,9 @@ public final class Aedat4ClockCorrection {
             }
             writeSample(src, base);
             CameraFit ref = new CameraFit("ref", 0, true, 2, 1, base + 100L, base + 200L,
-                    1.0, 0.0, 0.0, Double.NaN, 0, 0, 0.0, 0.0, false, new double[0]);
+                    1.0, 0.0, 0.0, Double.NaN, 0, 0, 0.0, 0.0, false, new double[0], 0, 0L, 0L);
             CameraFit cam = new CameraFit("cam", 3, false, 4, 2, base + 1000L, base + 1_000_000L,
-                    2.0, 1000.0, 0.0, Double.NaN, 3, 3, 0.9, 0.99, false, new double[0]);
+                    2.0, 1000.0, 0.0, Double.NaN, 3, 3, 0.9, 0.99, false, new double[0], 0, 0L, 0L);
             Result result = new Result(src, "ref", 0L, "", List.of(ref, cam), "");
             writeCorrectedCopy(src, dest, result, null);
             assertSample(src, dest, base);

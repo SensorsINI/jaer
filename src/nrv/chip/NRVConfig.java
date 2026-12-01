@@ -119,7 +119,8 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
      */
     public static final PixelBiasSpec[] PIXEL_BIAS_BLOCK = {
             new PixelBiasSpec(0x0160, 0x07, 0x00, 0x07, null, null),
-            new PixelBiasSpec(0x0161, 0x1F, 0x00, 0x1F, null, "more OFF events at low value"),
+            new PixelBiasSpec(0x0161, 0x1F, 0x00, 0x1F, null,
+                    "sheet note: more OFF events at a low value. Not EVTH_OFF (0x0168)"),
             new PixelBiasSpec(0x0162, 0x0F, 0x00, 0x3F, null, null),
             new PixelBiasSpec(0x0163, 0x0F, 0x00, 0x3F, null, null),
             new PixelBiasSpec(0x0164, 0x07, 0x00, 0x3F, null, null),
@@ -128,7 +129,8 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
             new PixelBiasSpec(0x0167, 0x3F, 0x00, 0x3F, "EVTH_ON_LSB / REG_DIV_BCM_BOT_UNIT_ON", null),
             new PixelBiasSpec(0x0168, 0x0F, 0x00, 0x3F, "EVTH_OFF_LSB / REG_DIV_BCM_BOT_UNIT_OFF", null),
             new PixelBiasSpec(0x0169, 0x0F, 0x00, 0x3F, null, null),
-            new PixelBiasSpec(0x016A, 0x1D, 0x00, 0x3F, null, "more ON events at low value"),
+            new PixelBiasSpec(0x016A, 0x1D, 0x00, 0x3F, null,
+                    "sheet note: more ON events at a low value. Not EVTH_ON (0x0167)"),
             new PixelBiasSpec(0x016B, 0x03, 0x00, 0x07, null, null),
     };
 
@@ -361,10 +363,8 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
             final StringBuilder sb = new StringBuilder(String.format("0x%04X", address));
             if (knownName != null) {
                 sb.append(" — ").append(knownName);
-            } else if (differenceNote != null) {
-                sb.append(" — ").append(differenceNote);
             } else {
-                sb.append(" — unlabeled pixel bias");
+                sb.append(" — unlabeled");
             }
             return sb.toString();
         }
@@ -378,6 +378,21 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
             }
             return value;
         }
+    }
+
+    /**
+     * Silicon name for a register whose factory {@code .txt} comment uses the SDK label
+     * ({@code CRGS Setting}, {@code REG_DIV_BCM_BOT_UNIT_*}). Null when this map has no name.
+     */
+    public static String knownRegisterComment(int regAddr) {
+        if (regAddr == REG_EVTH_MSB) {
+            return "EVTH_MSB REF[4] ON[3] OFF[2] / CRGS Setting";
+        }
+        final PixelBiasSpec spec = findPixelBiasSpec(regAddr);
+        if (spec != null && spec.knownName != null) {
+            return spec.knownName;
+        }
+        return null;
     }
 
     public static PixelBiasSpec findPixelBiasSpec(int regAddr) {

@@ -16,6 +16,8 @@ import java.util.logging.Logger;
  * <li>{@code -Djaer.nrv.trace.clockDrift=false} — disable host vs device clock log</li>
  * <li>{@code -Djaer.nrv.hostTimeStretch=false} — leave USB timestamps as device µs (default stretches onto nanoTime)</li>
  * </ul>
+ * A backward 22-bit reference of at least {@link #BACKWARD_REF_LOG_MIN_DROP_MS} is always
+ * logged at INFO ({@code NRV backward ref}). No {@code -D} flag. Output timestamps stay clamped.
  *
  * @see https://nrv.kr/
  */
@@ -33,8 +35,24 @@ final class NRVTrace {
     private static final long CLOCK_DRIFT_FAST_INTERVAL_MS = 5_000L;
     private static final long CLOCK_DRIFT_SLOW_INTERVAL_MS = 60_000L;
 
+    /** Backward reference drops smaller than this are the +1 ms repair, not the rewind. */
+    static final long BACKWARD_REF_LOG_MIN_DROP_MS = 1000L;
+    private static final long BACKWARD_LOG_REPEAT_MS = 1000L;
+
     private static long lastTimingLogMs;
     private static long lastClockDriftLogMs;
+    private static long lastBackwardRefLogMs;
+    private static long lastBackwardDropMs = Long.MIN_VALUE;
+    private static int lastBackwardSensor = -1;
+    private static boolean lastBackwardWrap;
+    private static int suppressedBackwardRefs;
+    private static long lastBackwardFullLogMs;
+    private static long lastBackwardFullDropUs = Long.MIN_VALUE;
+    private static int suppressedBackwardFulls;
+    private static long lastForwardRefLogMs;
+    private static long lastForwardJumpMs = Long.MIN_VALUE;
+    private static int lastForwardSensor = -1;
+    private static int suppressedForwardRefs;
 
     private NRVTrace() {
     }
@@ -101,6 +119,88 @@ final class NRVTrace {
                 d.deviceElapsedUs * 1e-6, d.hostElapsedUs * 1e-6, d.driftUs / 1000.0, pct,
                 d.extraMsBumps, d.hostElapsedUs > 0 ? 1e6 * d.extraMsBumps / d.hostElapsedUs : 0,
                 d.stretchEnabled ? "on" : "off", d.hostScale, stretchedDriftUs / 1000.0));
+    }
+
+    /**
+     * One USB reference stepped backward by at least {@link #BACKWARD_REF_LOG_MIN_DROP_MS}.
+     * {@code refWrapUs} is the cycle accumulator after this packet. A similar drop on the
+     * same sensor within {@link #BACKWARD_LOG_REPEAT_MS} is counted instead of logged.
+     */
+    static void logBackwardRef(int sensorID, long prevRefMs, long newRefMs, long dropMs,
+            boolean wrapAdded, long refWrapUs) {
+        final long now = System.currentTimeMillis();
+        final boolean same = sensorID == lastBackwardSensor
+                && wrapAdded == lastBackwardWrap
+                && Math.abs(dropMs - lastBackwardDropMs) <= 2
+                && now - lastBackwardRefLogMs < BACKWARD_LOG_REPEAT_MS;
+        if (same) {
+            suppressedBackwardRefs++;
+            return;
+        }
+        final int suppressed = suppressedBackwardRefs;
+        suppressedBackwardRefs = 0;
+        lastBackwardRefLogMs = now;
+        lastBackwardDropMs = dropMs;
+        lastBackwardSensor = sensorID;
+        lastBackwardWrap = wrapAdded;
+        LOG.info(String.format(
+                "NRV backward ref: sensor=%d prevRefMs=%d (0x%X) newRefMs=%d (0x%X) dropMs=%d (%.3fs)"
+                        + " wrapAdded=%s refWrapUs=%d%s",
+                sensorID, prevRefMs, prevRefMs, newRefMs, newRefMs, dropMs, dropMs / 1000.0,
+                wrapAdded, refWrapUs,
+                suppressed > 0 ? " earlierSimilarNotLogged=" + suppressed : ""));
+    }
+
+    /**
+     * Sub-timestamp packet stored a full timestamp at least 1 s behind the previous one.
+     * {@code bumped} means the +1 ms repair ran and did not close the gap.
+     */
+    static void logBackwardFull(int sensorID, long prevFullUs, long newFullUs, long dropUs, boolean bumped) {
+        final long now = System.currentTimeMillis();
+        if (Math.abs(dropUs - lastBackwardFullDropUs) <= 2000L
+                && now - lastBackwardFullLogMs < BACKWARD_LOG_REPEAT_MS) {
+            suppressedBackwardFulls++;
+            return;
+        }
+        final int suppressed = suppressedBackwardFulls;
+        suppressedBackwardFulls = 0;
+        lastBackwardFullLogMs = now;
+        lastBackwardFullDropUs = dropUs;
+        LOG.info(String.format(
+                "NRV backward full time: sensor=%d prevFullUs=%d newFullUs=%d dropUs=%d (%.3fs) bumped=%s%s",
+                sensorID, prevFullUs, newFullUs, dropUs, dropUs / 1e6, bumped,
+                suppressed > 0 ? " earlierSimilarNotLogged=" + suppressed : ""));
+    }
+
+    /**
+     * One USB reference stepped forward by at least {@link #BACKWARD_REF_LOG_MIN_DROP_MS}.
+     * A similar jump on the same sensor within {@link #BACKWARD_LOG_REPEAT_MS} is counted.
+     */
+    static void logForwardRef(int sensorID, long prevRefMs, long newRefMs, long jumpMs, long refWrapUs) {
+        final long now = System.currentTimeMillis();
+        final boolean same = sensorID == lastForwardSensor
+                && Math.abs(jumpMs - lastForwardJumpMs) <= 2
+                && now - lastForwardRefLogMs < BACKWARD_LOG_REPEAT_MS;
+        if (same) {
+            suppressedForwardRefs++;
+            return;
+        }
+        final int suppressed = suppressedForwardRefs;
+        suppressedForwardRefs = 0;
+        lastForwardRefLogMs = now;
+        lastForwardJumpMs = jumpMs;
+        lastForwardSensor = sensorID;
+        LOG.info(String.format(
+                "NRV forward ref: sensor=%d prevRefMs=%d (0x%X) newRefMs=%d (0x%X) jumpMs=%d (%.3fs) refWrapUs=%d%s",
+                sensorID, prevRefMs, prevRefMs, newRefMs, newRefMs, jumpMs, jumpMs / 1000.0, refWrapUs,
+                suppressed > 0 ? " earlierSimilarNotLogged=" + suppressed : ""));
+    }
+
+    /** Host +1 ms repair crossed the 22-bit mask and added one reference cycle. */
+    static void logRefWrappedOnSubBump(int sensorID, long refWrapUs) {
+        LOG.info(String.format(
+                "NRV ref wrapped on sub bump: sensor=%d refMs=0 refWrapUs=%d",
+                sensorID, refWrapUs));
     }
 
     static void logTimingRefSub(int sensorID, boolean sub, long refMs, int subUs, long fullUs) {

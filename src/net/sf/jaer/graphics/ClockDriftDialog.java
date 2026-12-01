@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JLabel;
@@ -39,6 +40,7 @@ public final class ClockDriftDialog extends JDialog {
     private final JSpinner stepMin = spinner(5, 1, 60, 1);
     private final JSpinner maxLagS = spinner(120, 1, 3600, 1);
     private final JSpinner minCorr = new JSpinner(new SpinnerNumberModel(0.20, 0.0, 0.99, 0.05));
+    private final JCheckBox ignoreLongPackets = new JCheckBox("Ignore long packets", true);
     private final JProgressBar progress = new JProgressBar(0, 100);
     private final JTextArea report = new JTextArea(18, 72);
     private final JButton measureButton = new JButton("Measure");
@@ -53,6 +55,7 @@ public final class ClockDriftDialog extends JDialog {
 
     private static final String INTRO = """
             Packet activity from each camera is cross-correlated.
+            Windows stay inside the time both cameras have events.
             The original file is not modified.
             After a fit, Save corrected copy writes a new file.
             """;
@@ -73,6 +76,8 @@ public final class ClockDriftDialog extends JDialog {
         options.add(labeled("Step (min)", stepMin));
         options.add(labeled("Max lag (s)", maxLagS));
         options.add(labeled("Min correlation", minCorr));
+        ignoreLongPackets.setToolTipText("Skip packets whose timestamp span is more than 50 times the median packet and at least 1 s. A short sync burst can be stored with a span of a minute or more.");
+        options.add(ignoreLongPackets);
 
         JPanel north = new JPanel(new BorderLayout(0, 6));
         north.setBorder(BorderFactory.createEmptyBorder(8, 8, 0, 8));
@@ -155,6 +160,7 @@ public final class ClockDriftDialog extends JDialog {
         options.stepUs = ((Number) stepMin.getValue()).longValue() * 60L * 1_000_000L;
         options.maxLagUs = ((Number) maxLagS.getValue()).longValue() * 1_000_000L;
         options.minCorrelation = ((Number) minCorr.getValue()).doubleValue();
+        options.ignoreOutlierPackets = ignoreLongPackets.isSelected();
         cancel.set(false);
         lastResult = null;
         correctedFile = null;
@@ -223,6 +229,7 @@ public final class ClockDriftDialog extends JDialog {
         stepMin.setEnabled(!running);
         maxLagS.setEnabled(!running);
         minCorr.setEnabled(!running);
+        ignoreLongPackets.setEnabled(!running);
         saveButton.setEnabled(false);
         showFolderButton.setEnabled(false);
         if (running) {

@@ -224,10 +224,30 @@ public class NRVControlPanel extends JPanel {
                 String.format("0x%02X", setting.getSlaveAddr()),
                 String.format("0x%04X", setting.getRegAddr()),
                 String.format("0x%02X", setting.getValue() & 0xff),
-                setting.getComment(),
+                displayComment(setting),
                 setting.isApplied()
             });
         }
+    }
+
+    /**
+     * Comment shown in the table. Known EVTH registers keep the file's SDK label and add the
+     * silicon name, so a Comment sort finds {@code EVTH_ON_LSB} rather than only
+     * {@code REG_DIV_BCM_BOT_UNIT_ON}.
+     */
+    static String displayComment(NRVRegisterSetting setting) {
+        final String file = setting.getComment() == null ? "" : setting.getComment();
+        if (setting.isWait()) {
+            return file;
+        }
+        final String known = NRVConfig.knownRegisterComment(setting.getRegAddr());
+        if (known == null) {
+            return file;
+        }
+        if (file.isEmpty() || known.contains(file)) {
+            return known;
+        }
+        return known + " / " + file;
     }
 
     /** Refresh one table row after a register write from sliders or undo. */

@@ -378,9 +378,24 @@ public class DVSUserControlPanel extends JPanel implements PropertyChangeListene
             addComponentListener(new ComponentAdapter() {
                 @Override
                 public void componentResized(ComponentEvent e) {
-                    applyWrap(getWidth() - 4, true);
+                    applyWrap(getWidth() - 16, true);
                 }
             });
+        }
+
+        @Override
+        public Dimension getMinimumSize() {
+            Dimension d = super.getPreferredSize();
+            return new Dimension(0, d == null ? 1 : d.height);
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension d = super.getPreferredSize();
+            if (wrapWidth > 0) {
+                d.width = wrapWidth;
+            }
+            return d;
         }
 
         private void applyWrap(int widthPx, boolean revalidateIfChanged) {

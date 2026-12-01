@@ -55,7 +55,9 @@ public class NRVPixelBiasPanel extends JPanel implements PropertyChangeListener 
             + "Known EVTH LSBs <code>0x0166</code>–<code>0x0168</code> stay on the User-Friendly tab.<br>"
             + "<b>Undo/Redo</b> in the Biases toolbar; <b>File→Revert</b> reloads the .txt "
             + "and restores sheet defaults.<br>"
-            + "Notes: <code>0x0161</code> → more OFF at low; <code>0x016A</code> → more ON at low.";
+            + "The Event threshold slider writes <code>0x0167</code> and <code>0x0168</code>, which are not on this tab.<br>"
+            + "<code>0x0161</code> and <code>0x016A</code> only carry a sheet note about OFF and ON. "
+            + "They are not those threshold registers.";
 
     private final NRVConfig config;
     private final Map<Integer, JSlider> sliders = new LinkedHashMap<>();
@@ -73,7 +75,7 @@ public class NRVPixelBiasPanel extends JPanel implements PropertyChangeListener 
         content.setBorder(new EmptyBorder(8, 10, 8, 10));
 
         final JLabel intro = new JLabel("<html><b>Pixel biases (experimental)</b> — unlabeled "
-                + "<code>0x0160</code>–<code>0x0165</code>, <code>0x0169</code>–<code>0x016B</code>");
+                + "0x0160–0x0165 and 0x0169–0x016B");
         intro.setAlignmentX(Component.LEFT_ALIGNMENT);
         intro.setToolTipText(SECTION_TOOLTIP);
         content.add(intro);

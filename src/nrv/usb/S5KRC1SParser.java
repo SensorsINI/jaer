@@ -433,8 +433,21 @@ public class S5KRC1SParser {
     private void applyReferenceTimestamp(int sensorID, long newRefMs) {
         newRefMs &= REF_MS_MASK;
         final long prevRefMs = refTimeStampMs[sensorID];
+        boolean wrapAdded = false;
         if (prevRefMs != 0 && newRefMs < prevRefMs && (prevRefMs - newRefMs) > (REF_MS_MASK >> 1)) {
             refWrapUs[sensorID] += REF_WRAP_US;
+            wrapAdded = true;
+        }
+        if (prevRefMs != 0 && newRefMs < prevRefMs) {
+            final long dropMs = prevRefMs - newRefMs;
+            if (dropMs >= NRVTrace.BACKWARD_REF_LOG_MIN_DROP_MS) {
+                NRVTrace.logBackwardRef(sensorID, prevRefMs, newRefMs, dropMs, wrapAdded, refWrapUs[sensorID]);
+            }
+        } else if (prevRefMs != 0 && newRefMs > prevRefMs) {
+            final long jumpMs = newRefMs - prevRefMs;
+            if (jumpMs >= NRVTrace.BACKWARD_REF_LOG_MIN_DROP_MS) {
+                NRVTrace.logForwardRef(sensorID, prevRefMs, newRefMs, jumpMs, refWrapUs[sensorID]);
+            }
         }
         refTimeStampMs[sensorID] = newRefMs;
         if (frameStartTimeMs == 0) {
@@ -464,16 +477,24 @@ public class S5KRC1SParser {
         // Match NRV SDK PacketParser::S5KRC1SDataProcess: 10-bit sub field is µs within ref ms.
         long newTs = absoluteRefUs(sensorID) + subTs;
         if (newTs <= fullTimeStampUs[sensorID]) {
-            final long prevRefMs = fullTimeStampUs[sensorID] / 1000L;
+            final long prevFullUs = fullTimeStampUs[sensorID];
+            final long prevRefMs = prevFullUs / 1000L;
             final long currentRefBucketMs = absoluteRefUs(sensorID) / 1000L;
+            boolean bumped = false;
             if (prevRefMs == currentRefBucketMs) {
                 refTimeStampMs[sensorID]++;
                 extraMsBumps++;
+                bumped = true;
                 if (refTimeStampMs[sensorID] > REF_MS_MASK) {
                     refTimeStampMs[sensorID] = 0;
                     refWrapUs[sensorID] += REF_WRAP_US;
+                    NRVTrace.logRefWrappedOnSubBump(sensorID, refWrapUs[sensorID]);
                 }
                 newTs = absoluteRefUs(sensorID) + subTs;
+            }
+            final long dropUs = prevFullUs - newTs;
+            if (dropUs >= NRVTrace.BACKWARD_REF_LOG_MIN_DROP_MS * 1000L) {
+                NRVTrace.logBackwardFull(sensorID, prevFullUs, newTs, dropUs, bumped);
             }
         }
         fullTimeStampUs[sensorID] = newTs;

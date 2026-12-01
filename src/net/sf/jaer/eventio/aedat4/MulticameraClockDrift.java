@@ -30,6 +30,10 @@ import net.sf.jaer.eventio.aedat4.dv.IOHeader;
  * share activity bursts. Those bursts are taken from the packet index (event
  * counts over each packet's timestamp span). Sliding-window cross-correlation
  * measures how the lag between cameras grows, which is their clock scale.
+ * Windows stay inside the time both cameras have events. Packets whose
+ * timestamp span is far longer than the median packet are left out when
+ * {@link Options#ignoreOutlierPackets} is set: a short sync burst is sometimes
+ * stored with a span of a minute or more.
  *
  * <p>The computer-clock span is the filename start through the file's
  * modification time. Dividing a camera's timestamp span by that duration is
@@ -47,6 +51,15 @@ public final class MulticameraClockDrift {
     private static final Logger log = Logger.getLogger("net.sf.jaer");
     /** Activity histograms longer than this are refused; widen the bin. */
     static final int MAX_BINS = 2_000_000;
+    /**
+     * A packet longer than this many times the median packet span is a timestamp
+     * span, not a visual burst. NRV sync bursts land near 87 s and 28 min.
+     */
+    static final double OUTLIER_SPAN_FACTOR = 50.0;
+    /** Spans at or below this are kept even when the median packet is tiny. */
+    static final long OUTLIER_MIN_SPAN_US = 1_000_000L;
+    /** A window with fewer occupied bins than this on either camera is skipped. */
+    static final int MIN_ACTIVE_BINS = 8;
     /** Report lines fit the measurement dialog's monospaced text area. */
     public static final int REPORT_WIDTH = 72;
     private static final DateTimeFormatter INSTANT_FORMAT
@@ -68,6 +81,11 @@ public final class MulticameraClockDrift {
         public long stepUs = 5L * 60L * 1_000_000L;
         public long maxLagUs = 120L * 1_000_000L;
         public double minCorrelation = 0.2;
+        /**
+         * Drop packets whose timestamp span exceeds {@link #OUTLIER_SPAN_FACTOR}
+         * times the median span of that camera, and {@link #OUTLIER_MIN_SPAN_US}.
+         */
+        public boolean ignoreOutlierPackets = true;
 
         void validate() {
             if (binUs < 1_000L) {
@@ -105,7 +123,7 @@ public final class MulticameraClockDrift {
         public final double scaleVsReference;
         /** Lag (this camera minus reference) at the reference's first timestamp, microseconds. */
         public final double offsetAtStartUs;
-        /** Predicted lag at the reference's last timestamp, microseconds. */
+        /** Predicted lag at the end of the overlap, microseconds. */
         public final double lagAtEndUs;
         /** Timestamp span divided by the computer-clock span. NaN when that span is unknown. */
         public final double endpointScaleVsComputer;
@@ -116,11 +134,17 @@ public final class MulticameraClockDrift {
         public final boolean lagSearchSaturated;
         /** First, middle, and last accepted lags, microseconds. Empty when none were accepted. */
         public final double[] sampleLagsUs;
+        /** Packets left out of the activity histogram. 0 when the filter is off or none matched. */
+        public final int packetsIgnored;
+        public final long eventsIgnored;
+        /** Span above which a packet was ignored, microseconds. 0 when the filter did not run. */
+        public final long outlierLimitUs;
 
         CameraFit(String label, int streamId, boolean reference, long events, long packets,
                 long firstUs, long lastUs, double scaleVsReference, double offsetAtStartUs,
                 double lagAtEndUs, double endpointScaleVsComputer, int windowsUsed, int windowsTried,
-                double medianCorrelation, double fitR2, boolean lagSearchSaturated, double[] sampleLagsUs) {
+                double medianCorrelation, double fitR2, boolean lagSearchSaturated, double[] sampleLagsUs,
+                int packetsIgnored, long eventsIgnored, long outlierLimitUs) {
             this.label = label;
             this.streamId = streamId;
             this.reference = reference;
@@ -138,6 +162,9 @@ public final class MulticameraClockDrift {
             this.fitR2 = fitR2;
             this.lagSearchSaturated = lagSearchSaturated;
             this.sampleLagsUs = sampleLagsUs;
+            this.packetsIgnored = packetsIgnored;
+            this.eventsIgnored = eventsIgnored;
+            this.outlierLimitUs = outlierLimitUs;
         }
 
         public boolean rateWasFit() {
@@ -188,7 +215,7 @@ public final class MulticameraClockDrift {
         }
         options.validate();
         report(progress, "Reading packet index", 1);
-        List<Activity> activities = readActivities(file, options.binUs, progress);
+        List<Activity> activities = readActivities(file, options.binUs, options.ignoreOutlierPackets, progress);
         if (activities.size() < 2) {
             throw new IOException("Need event streams from at least two cameras. Found " + activities.size() + ".");
         }
@@ -312,12 +339,86 @@ public final class MulticameraClockDrift {
         }
         assertWrapped(offsetResult.report);
         assertWrapped(scaleResult.report);
+        assertOverlapIgnoresTail();
+        assertLongPacketsDropped();
         String wrappedPath = wrapReport("/Volumes/" + "n".repeat(80) + " dr mel.aedat4\n");
         if (!wrappedPath.contains("\n  ")) {
             throw new AssertionError("wrapped path was not indented:\n" + wrappedPath);
         }
         assertWrapped(wrappedPath);
         Aedat4ClockCorrection.selfCheck();
+    }
+
+    /**
+     * The reference keeps pulsing after the other camera stops. Those minutes
+     * must not enter the fit, or a negative lag onto the other's last events
+     * tilts the scale.
+     */
+    private static void assertOverlapIgnoresTail() {
+        Options opt = new Options();
+        opt.binUs = 50_000L;
+        opt.windowUs = 2L * 60L * 1_000_000L;
+        opt.stepUs = 60L * 1_000_000L;
+        opt.maxLagUs = 90L * 1_000_000L;
+        opt.minCorrelation = 0.3;
+        long twelveMin = 12L * 60L * 1_000_000L;
+        long twentyMin = 20L * 60L * 1_000_000L;
+        Activity ref = pulses("ref", 0, twentyMin, opt.binUs, 1.0, 0.0, 2_000_000L, 500_000L, 8000);
+        Activity early = pulses("early", 3, twelveMin, opt.binUs, 1.0, 40_000.0, 2_000_000L, 500_000L, 8000);
+        Result result = measureActivities(new File("overlap-self-check"),
+                List.of(ref, early), 0L, "", opt, null);
+        CameraFit fit = nonReference(result);
+        if (!fit.rateWasFit()) {
+            throw new AssertionError("overlap fit failed\n" + result.report);
+        }
+        if (fit.windowsTried > 12) {
+            throw new AssertionError("tail windows were tried: " + fit.windowsTried + "\n" + result.report);
+        }
+        if (Math.abs(fit.scaleVsReference - 1.0) > 5e-5) {
+            throw new AssertionError("overlap scale " + fit.scaleVsReference + "\n" + result.report);
+        }
+        if (Math.abs(fit.offsetAtStartUs - 40_000.0) > 80_000.0) {
+            throw new AssertionError("overlap offset " + fit.offsetAtStartUs + "\n" + result.report);
+        }
+        if (fit.sampleLagsUs.length != 3 || Math.abs(fit.sampleLagsUs[2] - 40_000.0) > 200_000.0) {
+            throw new AssertionError("last lag left the overlap\n" + result.report);
+        }
+        if (!result.report.contains("after the overlap")) {
+            throw new AssertionError(result.report);
+        }
+        assertWrapped(result.report);
+    }
+
+    private static void assertLongPacketsDropped() {
+        int n = 9;
+        long[] start = new long[n];
+        long[] end = new long[n];
+        for (int i = 0; i < n; i++) {
+            start[i] = i * 100_000L;
+            end[i] = start[i] + 100_000L;
+        }
+        end[8] = start[8] + 87_000_000L;
+        boolean[] drop = longPacketMask(start, end, n, OUTLIER_SPAN_FACTOR, OUTLIER_MIN_SPAN_US);
+        if (!drop[8]) {
+            throw new AssertionError("87 s packet was kept");
+        }
+        for (int i = 0; i < 8; i++) {
+            if (drop[i]) {
+                throw new AssertionError("normal packet " + i + " was dropped");
+            }
+        }
+        long[] longStart = new long[4];
+        long[] longEnd = new long[4];
+        for (int i = 0; i < 4; i++) {
+            longStart[i] = i * 10_000_000L;
+            longEnd[i] = longStart[i] + 10_000_000L;
+        }
+        boolean[] keep = longPacketMask(longStart, longEnd, 4, OUTLIER_SPAN_FACTOR, OUTLIER_MIN_SPAN_US);
+        for (boolean dropped : keep) {
+            if (dropped) {
+                throw new AssertionError("uniform 10 s packets were dropped");
+            }
+        }
     }
 
     private static void assertWrapped(String text) {
@@ -355,6 +456,8 @@ public final class MulticameraClockDrift {
                 options.maxLagUs = Long.parseLong(req(args, ++i, arg)) * 1_000_000L;
             } else if ("--min-corr".equals(arg)) {
                 options.minCorrelation = Double.parseDouble(req(args, ++i, arg));
+            } else if ("--keep-outlier-packets".equals(arg)) {
+                options.ignoreOutlierPackets = false;
             } else if (arg.startsWith("-")) {
                 System.err.println("Unknown option " + arg);
                 usage();
@@ -396,6 +499,8 @@ public final class MulticameraClockDrift {
                   --step-min N     window step (default 5)
                   --max-lag-s N    lag search, either side (default 120)
                   --min-corr X     drop windows below this correlation (default 0.2)
+                  --keep-outlier-packets
+                                   keep packets whose span is far above the median
                   --write FILE     after measuring, write a corrected AEDAT-4 copy
                   --self-check     run the built-in numeric check""");
     }
@@ -426,9 +531,13 @@ public final class MulticameraClockDrift {
         final long lastUs;
         final long events;
         final long packets;
+        final int packetsIgnored;
+        final long eventsIgnored;
+        final long outlierLimitUs;
 
         Activity(String label, int streamId, long originUs, long binUs, double[] counts,
-                long firstUs, long lastUs, long events, long packets) {
+                long firstUs, long lastUs, long events, long packets,
+                int packetsIgnored, long eventsIgnored, long outlierLimitUs) {
             this.label = label;
             this.streamId = streamId;
             this.originUs = originUs;
@@ -438,6 +547,9 @@ public final class MulticameraClockDrift {
             this.lastUs = lastUs;
             this.events = events;
             this.packets = packets;
+            this.packetsIgnored = packetsIgnored;
+            this.eventsIgnored = eventsIgnored;
+            this.outlierLimitUs = outlierLimitUs;
         }
     }
 
@@ -465,10 +577,11 @@ public final class MulticameraClockDrift {
                 last = cam1;
             }
         }
-        return new Activity(label, streamId, 0L, binUs, counts, first, last, events, events);
+        return new Activity(label, streamId, 0L, binUs, counts, first, last, events, events, 0, 0L, 0L);
     }
 
-    private static List<Activity> readActivities(File file, long binUs, Progress progress) throws IOException {
+    private static List<Activity> readActivities(File file, long binUs, boolean ignoreOutlierPackets,
+            Progress progress) throws IOException {
         Map<Integer, String> labels = new LinkedHashMap<>();
         java.util.Set<Integer> eventIds = new java.util.HashSet<>();
         int compression;
@@ -548,6 +661,11 @@ public final class MulticameraClockDrift {
             if (!report(progress, "Binning activity", 68)) {
                 throw new Cancelled();
             }
+            if (ignoreOutlierPackets) {
+                for (Acc acc : accs.values()) {
+                    acc.dropLongPackets(OUTLIER_SPAN_FACTOR, OUTLIER_MIN_SPAN_US);
+                }
+            }
             long min = Long.MAX_VALUE;
             long max = Long.MIN_VALUE;
             for (Acc acc : accs.values()) {
@@ -573,13 +691,15 @@ public final class MulticameraClockDrift {
             int nBins = (int) (span / binUs) + 1;
             List<Activity> out = new ArrayList<>();
             for (Acc acc : accs.values()) {
-                if (acc.packets == 0) {
+                if (acc.events <= 0L) {
                     continue;
                 }
                 double[] counts = new double[nBins];
                 addSpans(counts, min, binUs, acc.startUs.a, acc.endUs.a, acc.counts.a, acc.packets);
+                int shownPackets = acc.outliersFiltered ? acc.keptPackets : acc.packets;
                 out.add(new Activity(acc.label, acc.streamId, min, binUs, counts,
-                        acc.firstUs, acc.lastUs, acc.events, acc.packets));
+                        acc.firstUs, acc.lastUs, acc.events, shownPackets,
+                        acc.ignoredPackets, acc.ignoredEvents, acc.outlierLimitUs));
             }
             return out;
         }
@@ -597,6 +717,11 @@ public final class MulticameraClockDrift {
         long lastUs = Long.MIN_VALUE;
         long events;
         int packets;
+        boolean outliersFiltered;
+        int keptPackets;
+        int ignoredPackets;
+        long ignoredEvents;
+        long outlierLimitUs;
 
         Acc(int streamId, String label) {
             this.streamId = streamId;
@@ -634,6 +759,81 @@ public final class MulticameraClockDrift {
             }
             lastEnd = end;
         }
+
+        /** Zero packets whose span is far above the median, and rebuild the kept span. */
+        void dropLongPackets(double factor, long minSpanUs) {
+            outliersFiltered = true;
+            if (packets == 0) {
+                return;
+            }
+            boolean[] drop = longPacketMask(startUs.a, endUs.a, packets, factor, minSpanUs);
+            long[] dur = new long[packets];
+            for (int i = 0; i < packets; i++) {
+                long d = endUs.a[i] - startUs.a[i];
+                dur[i] = d > 0L ? d : 0L;
+            }
+            long[] sorted = Arrays.copyOf(dur, packets);
+            Arrays.sort(sorted);
+            outlierLimitUs = spanLimit(sorted[(packets - 1) / 2], factor, minSpanUs);
+            long first = Long.MAX_VALUE;
+            long last = Long.MIN_VALUE;
+            long keptEvents = 0L;
+            int kept = 0;
+            for (int i = 0; i < packets; i++) {
+                if (drop[i]) {
+                    ignoredPackets++;
+                    ignoredEvents += counts.a[i];
+                    counts.a[i] = 0L;
+                    continue;
+                }
+                kept++;
+                keptEvents += counts.a[i];
+                if (startUs.a[i] < first) {
+                    first = startUs.a[i];
+                }
+                if (endUs.a[i] > last) {
+                    last = endUs.a[i];
+                }
+            }
+            keptPackets = kept;
+            events = keptEvents;
+            if (kept > 0) {
+                firstUs = first;
+                lastUs = last;
+            }
+        }
+    }
+
+    /**
+     * True where {@code end - start} exceeds {@code factor} times the median span
+     * and {@code minSpanUs}. A camera whose packets are all long keeps them.
+     */
+    static boolean[] longPacketMask(long[] start, long[] end, int n, double factor, long minSpanUs) {
+        boolean[] drop = new boolean[Math.max(0, n)];
+        if (n <= 0) {
+            return drop;
+        }
+        long[] dur = new long[n];
+        for (int i = 0; i < n; i++) {
+            long d = end[i] - start[i];
+            dur[i] = d > 0L ? d : 0L;
+        }
+        long[] sorted = Arrays.copyOf(dur, n);
+        Arrays.sort(sorted);
+        long limit = spanLimit(sorted[(n - 1) / 2], factor, minSpanUs);
+        for (int i = 0; i < n; i++) {
+            drop[i] = dur[i] > limit;
+        }
+        return drop;
+    }
+
+    private static long spanLimit(long medianUs, double factor, long minSpanUs) {
+        double scaled = medianUs * factor;
+        long limit = scaled >= Long.MAX_VALUE ? Long.MAX_VALUE : (long) Math.ceil(scaled);
+        if (limit < minSpanUs) {
+            limit = minSpanUs;
+        }
+        return limit;
     }
 
     private static final class LongList {
@@ -711,7 +911,8 @@ public final class MulticameraClockDrift {
     private static CameraFit fitReference(Activity reference, double endpointScale) {
         return new CameraFit(reference.label, reference.streamId, true, reference.events, reference.packets,
                 reference.firstUs, reference.lastUs, 1.0, 0.0, 0.0, endpointScale,
-                0, 0, Double.NaN, Double.NaN, false, new double[0]);
+                0, 0, Double.NaN, Double.NaN, false, new double[0],
+                reference.packetsIgnored, reference.eventsIgnored, reference.outlierLimitUs);
     }
 
     private static CameraFit fitOther(Activity reference, Activity other, Options options, long computerSpanUs,
@@ -722,28 +923,30 @@ public final class MulticameraClockDrift {
         if (maxLagBins < 1) {
             maxLagBins = 1;
         }
-        long span = reference.lastUs - reference.firstUs;
+        long overlap0 = Math.max(reference.firstUs, other.firstUs);
+        long overlap1 = Math.min(reference.lastUs, other.lastUs);
+        long overlap = overlap1 - overlap0;
         long windowUs = options.windowUs;
-        // The window has to move. One window covering the whole file cannot
-        // separate a fixed offset from a clock scale.
-        if (span < windowUs + 2L * Math.max(binUs, options.stepUs)) {
+        // The window has to move, and it has to sit where both cameras have events.
+        // One window covering the whole overlap cannot separate a fixed offset from a clock scale.
+        if (overlap < windowUs + 2L * Math.max(binUs, options.stepUs)) {
             return unfinished(other, endpoint, 0, 0, false);
         }
         int windowBins = (int) Math.min(Integer.MAX_VALUE, windowUs / binUs);
-        if (windowBins < 8) {
+        if (windowBins < MIN_ACTIVE_BINS) {
             return unfinished(other, endpoint, 0, 0, false);
         }
-        int minOverlap = Math.max(8, windowBins / 2);
+        int minOverlap = Math.max(MIN_ACTIVE_BINS, windowBins / 2);
         List<LagSample> samples = new ArrayList<>();
         int tried = 0;
         int saturated = 0;
         double expectedLagUs = 0.0;
         long step = Math.max(binUs, options.stepUs);
-        long center = reference.firstUs + windowUs / 2L;
+        long w0 = overlap0;
         long guard = 0L;
-        while (center - windowUs / 2L < reference.lastUs && guard++ < 1_000_000L) {
-            long w0 = center - windowUs / 2L;
+        while (w0 + windowUs <= overlap1 && guard++ < 1_000_000L) {
             long w1 = w0 + windowUs;
+            long center = w0 + windowUs / 2L;
             tried++;
             if ((tried & 7) == 0 && !report(progress, "Correlating " + other.label, percent)) {
                 throw new Cancelled();
@@ -757,25 +960,22 @@ public final class MulticameraClockDrift {
                 samples.add(new LagSample(center, peak.lagUs, peak.correlation));
                 expectedLagUs = peak.lagUs;
             }
-            if (center > Long.MAX_VALUE - step) {
+            if (w0 > Long.MAX_VALUE - step) {
                 break;
             }
-            long next = center + step;
-            if (next <= center) {
+            long next = w0 + step;
+            if (next <= w0) {
                 break;
             }
-            center = next;
-            if (w0 >= reference.lastUs) {
-                break;
-            }
+            w0 = next;
         }
         if (samples.size() < 3) {
             return unfinished(other, endpoint, samples.size(), tried, saturated > 0);
         }
         samples.sort((a, b) -> Long.compare(a.timeUs, b.timeUs));
         Line line = fitLag(samples, reference.firstUs);
-        double spanSec = (reference.lastUs - reference.firstUs) / 1e6;
-        double lagAtEnd = line.interceptUs + line.slopeUsPerSec * spanSec;
+        double overlapSec = Math.max(0.0, (overlap1 - reference.firstUs) / 1e6);
+        double lagAtEnd = line.interceptUs + line.slopeUsPerSec * overlapSec;
         double scale = 1.0 + line.slopeUsPerSec / 1e6;
         double[] shown = new double[]{
             samples.get(0).lagUs,
@@ -784,13 +984,15 @@ public final class MulticameraClockDrift {
         };
         return new CameraFit(other.label, other.streamId, false, other.events, other.packets,
                 other.firstUs, other.lastUs, scale, line.interceptUs, lagAtEnd, endpoint,
-                samples.size(), tried, medianCorrelation(samples), line.r2, saturated > 0, shown);
+                samples.size(), tried, medianCorrelation(samples), line.r2, saturated > 0, shown,
+                other.packetsIgnored, other.eventsIgnored, other.outlierLimitUs);
     }
 
     private static CameraFit unfinished(Activity other, double endpoint, int used, int tried, boolean saturated) {
         return new CameraFit(other.label, other.streamId, false, other.events, other.packets,
                 other.firstUs, other.lastUs, Double.NaN, Double.NaN, Double.NaN, endpoint,
-                used, tried, Double.NaN, Double.NaN, saturated, new double[0]);
+                used, tried, Double.NaN, Double.NaN, saturated, new double[0],
+                other.packetsIgnored, other.eventsIgnored, other.outlierLimitUs);
     }
 
     private static final class LagSample {
@@ -847,7 +1049,15 @@ public final class MulticameraClockDrift {
         if (i1 > reference.counts.length) {
             i1 = reference.counts.length;
         }
-        if (i1 - i0 < minOverlap) {
+        int[] aRange = validRange(reference);
+        int[] bRange = validRange(other);
+        if (i0 < aRange[0]) {
+            i0 = aRange[0];
+        }
+        if (i1 > aRange[1]) {
+            i1 = aRange[1];
+        }
+        if (i1 - i0 < minOverlap || occupied(reference.counts, i0, i1) < MIN_ACTIVE_BINS) {
             return null;
         }
         int originDelta = 0;
@@ -858,12 +1068,24 @@ public final class MulticameraClockDrift {
             }
             originDelta = (int) (delta / binUs);
         }
+        int j0 = i0 + originDelta;
+        int j1 = i1 + originDelta;
+        if (j0 < bRange[0]) {
+            j0 = bRange[0];
+        }
+        if (j1 > bRange[1]) {
+            j1 = bRange[1];
+        }
+        if (j1 - j0 < MIN_ACTIVE_BINS || occupied(other.counts, j0, j1) < MIN_ACTIVE_BINS) {
+            return null;
+        }
         int bestLag = 0;
         double best = Double.NEGATIVE_INFINITY;
         boolean any = false;
         double[] corr = new double[maxLagBins * 2 + 1];
         for (int lag = -maxLagBins; lag <= maxLagBins; lag++) {
-            double c = correlate(reference.counts, i0, i1, other.counts, lag + originDelta, minOverlap);
+            double c = correlate(reference.counts, i0, i1, aRange[0], aRange[1],
+                    other.counts, bRange[0], bRange[1], lag + originDelta, minOverlap);
             corr[lag + maxLagBins] = c;
             if (!Double.isNaN(c) && c > best) {
                 best = c;
@@ -931,6 +1153,43 @@ public final class MulticameraClockDrift {
         return true;
     }
 
+    /** Bins that overlap this camera's own first and last timestamp. Padding stays outside. */
+    private static int[] validRange(Activity activity) {
+        int n = activity.counts.length;
+        if (n == 0 || activity.firstUs == Long.MAX_VALUE) {
+            return new int[]{0, 0};
+        }
+        int lo = binIndex(activity.originUs, activity.binUs, activity.firstUs);
+        long endSample = activity.lastUs > activity.firstUs ? activity.lastUs - 1L : activity.firstUs;
+        int hi = binIndex(activity.originUs, activity.binUs, endSample) + 1;
+        if (lo < 0) {
+            lo = 0;
+        }
+        if (hi > n) {
+            hi = n;
+        }
+        if (hi < lo) {
+            hi = lo;
+        }
+        return new int[]{lo, hi};
+    }
+
+    private static int occupied(double[] bins, int i0, int i1) {
+        if (i0 < 0) {
+            i0 = 0;
+        }
+        if (i1 > bins.length) {
+            i1 = bins.length;
+        }
+        int n = 0;
+        for (int i = i0; i < i1; i++) {
+            if (bins[i] > 0.0) {
+                n++;
+            }
+        }
+        return n;
+    }
+
     private static int binIndex(long originUs, long binUs, long timeUs) {
         long rel = timeUs - originUs;
         if (rel <= 0L) {
@@ -939,20 +1198,30 @@ public final class MulticameraClockDrift {
         return (int) (rel / binUs);
     }
 
-    static double correlate(double[] a, int i0, int i1, double[] b, int lag, int minOverlap) {
+    static double correlate(double[] a, int i0, int i1, int aLo, int aHi,
+            double[] b, int bLo, int bHi, int lag, int minOverlap) {
         int start = i0;
         int end = i1;
-        if (start + lag < 0) {
-            start = -lag;
+        if (start < aLo) {
+            start = aLo;
         }
-        if (end + lag > b.length) {
-            end = b.length - lag;
+        if (end > aHi) {
+            end = aHi;
+        }
+        if (start + lag < bLo) {
+            start = bLo - lag;
+        }
+        if (end + lag > bHi) {
+            end = bHi - lag;
         }
         if (start < 0) {
             start = 0;
         }
         if (end > a.length) {
             end = a.length;
+        }
+        if (start + lag < 0 || end + lag > b.length) {
+            return Double.NaN;
         }
         int n = end - start;
         if (n < minOverlap) {
@@ -1060,6 +1329,37 @@ public final class MulticameraClockDrift {
         return span / (double) computerSpanUs;
     }
 
+    private static void appendOverlapNote(StringBuilder sb, CameraFit reference, CameraFit other) {
+        if (reference == null || other == null || other.reference) {
+            return;
+        }
+        long start = Math.max(reference.firstUs, other.firstUs);
+        long end = Math.min(reference.lastUs, other.lastUs);
+        if (end <= start) {
+            sb.append("  no overlapping timestamps\n");
+            return;
+        }
+        long refAfter = reference.lastUs - end;
+        long otherAfter = other.lastUs - end;
+        long refBefore = start - reference.firstUs;
+        long otherBefore = start - other.firstUs;
+        if (refAfter < 1_000_000L && otherAfter < 1_000_000L
+                && refBefore < 1_000_000L && otherBefore < 1_000_000L) {
+            return;
+        }
+        sb.append(String.format(Locale.ROOT, "  overlap used: %s\n", formatDuration(end - start)));
+        if (refAfter >= 1_000_000L) {
+            sb.append(String.format(Locale.ROOT,
+                    "  reference continues %s after the overlap; that part is not correlated\n",
+                    formatDuration(refAfter)));
+        }
+        if (otherAfter >= 1_000_000L) {
+            sb.append(String.format(Locale.ROOT,
+                    "  this camera continues %s after the overlap; that part is not correlated\n",
+                    formatDuration(otherAfter)));
+        }
+    }
+
     private static String formatReport(File file, String referenceLabel, long computerSpanUs, String computerNote,
             List<CameraFit> fits, Options options) {
         StringBuilder sb = new StringBuilder(2048);
@@ -1077,14 +1377,29 @@ public final class MulticameraClockDrift {
                 .append(", lag search ±")
                 .append(String.format(Locale.ROOT, "%.1f s", options.maxLagUs / 1e6))
                 .append(".\n");
+        sb.append("Each window lies entirely inside the time both cameras have events.\n");
+        if (options.ignoreOutlierPackets) {
+            sb.append(String.format(Locale.ROOT,
+                    "Packets longer than %.0f times the median packet span, and at least %s, are left out.\n",
+                    OUTLIER_SPAN_FACTOR, formatDuration(OUTLIER_MIN_SPAN_US)));
+        }
         sb.append("Reference camera (most events): ").append(referenceLabel).append('\n');
         sb.append(computerNote).append('\n');
         sb.append('\n');
         boolean anyFit = false;
+        CameraFit referenceFit = null;
         for (CameraFit c : fits) {
+            if (c.reference) {
+                referenceFit = c;
+            }
             sb.append(c.label).append('\n');
             sb.append(String.format(Locale.ROOT, "  events %,d in %,d packets, span %s\n",
                     c.events, c.packets, formatDuration(c.lastUs - c.firstUs)));
+            if (c.packetsIgnored > 0) {
+                sb.append(String.format(Locale.ROOT,
+                        "  left out %,d packets (%,d events) longer than %s\n",
+                        c.packetsIgnored, c.eventsIgnored, formatDuration(c.outlierLimitUs)));
+            }
             if (c.reference) {
                 sb.append("  cross-correlation reference (scale 1)\n");
             } else if (c.rateWasFit()) {
@@ -1095,7 +1410,7 @@ public final class MulticameraClockDrift {
                 sb.append(String.format(Locale.ROOT,
                         "  offset at start: %s\n", formatSignedUs(c.offsetAtStartUs)));
                 sb.append(String.format(Locale.ROOT,
-                        "  lag at end of reference: %s\n", formatSignedUs(c.lagAtEndUs)));
+                        "  lag at end of overlap: %s\n", formatSignedUs(c.lagAtEndUs)));
                 sb.append(String.format(Locale.ROOT,
                         "  windows %d of %d, median correlation %.3f, R2 %.3f\n",
                         c.windowsUsed, c.windowsTried, c.medianCorrelation, c.fitR2));
@@ -1110,7 +1425,7 @@ public final class MulticameraClockDrift {
                     sb.append("  The lag is not a straight line, so one scale is only an average.\n");
                 }
             } else if (c.windowsTried == 0) {
-                sb.append("  The recording is shorter than one window plus two steps. Shorten the window and the step.\n");
+                sb.append("  The overlap is shorter than one window plus two steps. Shorten the window and the step.\n");
             } else {
                 sb.append(String.format(Locale.ROOT,
                         "  cross-correlation did not fit a rate (%d of %d windows).\n",
@@ -1120,6 +1435,7 @@ public final class MulticameraClockDrift {
             if (c.lagSearchSaturated) {
                 sb.append("  Some windows sat on the lag limit. Raise Max lag and measure again.\n");
             }
+            appendOverlapNote(sb, referenceFit, c);
             if (!Double.isNaN(c.endpointScaleVsComputer)) {
                 double gapUs = computerSpanUs - (double) (c.lastUs - c.firstUs);
                 sb.append(String.format(Locale.ROOT,
@@ -1145,7 +1461,7 @@ public final class MulticameraClockDrift {
                     .append(ppm(c.scaleVsReference)).append(' ').append(direction)
                     .append(" versus ").append(referenceName)
                     .append(" and starts ").append(formatAbsUs(c.offsetAtStartUs)).append(' ').append(start)
-                    .append(" it. At the end its timestamps are ")
+                    .append(" it. At the end of the overlap its timestamps are ")
                     .append(formatAbsUs(c.lagAtEndUs)).append(' ').append(end).append(".\n");
         }
         sb.append("  corrected = referenceFirst + (timestamp - referenceFirst - offset) / scale\n\n");
@@ -1244,7 +1560,7 @@ public final class MulticameraClockDrift {
         for (CameraFit c : result.cameras) {
             if (!c.reference && c.rateWasFit()) {
                 sb.append("; ").append(c.label).append(' ').append(ppm(c.scaleVsReference));
-                sb.append(" (").append(formatSignedUs(c.lagAtEndUs)).append(" at end)");
+                sb.append(" (").append(formatSignedUs(c.lagAtEndUs)).append(" at overlap end)");
             }
         }
         return sb.toString();
@@ -1271,10 +1587,11 @@ public final class MulticameraClockDrift {
         if (us < 0L) {
             us = 0L;
         }
-        long totalMs = us / 1000L;
-        long hours = totalMs / 3_600_000L;
-        long minutes = (totalMs / 60_000L) % 60L;
-        double seconds = (totalMs % 60_000L) / 1e3;
+        // Nearest 0.1 s, so 59.96 s does not print as 60.0 s inside the previous minute.
+        long tenths = (us + 50_000L) / 100_000L;
+        long hours = tenths / 36_000L;
+        long minutes = (tenths / 600L) % 60L;
+        double seconds = (tenths % 600L) / 10.0;
         if (hours > 0L) {
             return String.format(Locale.ROOT, "%dh %dm %.1fs", hours, minutes, seconds);
         }
