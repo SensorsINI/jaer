@@ -13,6 +13,7 @@ import java.awt.AlphaComposite;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Desktop;
+import java.awt.Dialog;
 import java.awt.Dimension;
 import java.awt.EventQueue;
 import java.awt.Graphics2D;
@@ -20,6 +21,8 @@ import java.awt.SplashScreen;
 import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.net.URI;
 import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
@@ -45,6 +48,7 @@ import java.util.prefs.Preferences;
 import javax.swing.AbstractAction;
 import javax.swing.AbstractButton;
 import javax.swing.Action;
+import javax.swing.JDialog;
 import javax.swing.JMenu;
 import javax.swing.JOptionPane;
 import javax.swing.KeyStroke;
@@ -414,9 +418,17 @@ public class JAERViewer {
 
     /**
      * On the first run of a new release, inform the user and offer to open
-     * {@link JaerConstants#JAER_RELEASES}. Stores
-     * {@link #LAST_RELEASE_RUN_KEY} after the dialog so the offer appears once
-     * per version.
+     * {@link JaerConstants#JAER_RELEASES}. The dialog is modeless and this
+     * method returns immediately. {@link #LAST_RELEASE_RUN_KEY} is stored when
+     * the user dismisses the dialog, so the offer appears once per version.
+     * <p>
+     * Startup can already be showing another dialog (fresh install, device
+     * open, restored session). {@link JOptionPane#showOptionDialog} is
+     * application-modal, so this prompt sat in front of that dialog. Closing
+     * either one on X11 throws
+     * {@code IllegalStateException: Trying to unblock window blocked by another dialog}
+     * from {@code XWindowPeer.setModalBlocked}. A modeless dialog is not a
+     * modal blocker, so the other dialog stays usable.
      *
      * @param parent dialog parent, typically the first {@link AEViewer}
      */
@@ -436,9 +448,51 @@ public class JAERViewer {
                 + previousNote
                 + "<br><br>Open the release notes on GitHub?</html>";
         Object[] options = {"Open release notes", "Not now"};
-        int choice = JOptionPane.showOptionDialog(parent, msg, "New jAER release " + current,
-                JOptionPane.YES_NO_OPTION, JOptionPane.INFORMATION_MESSAGE, null, options, options[0]);
-        if (choice == 0) {
+        JOptionPane pane = new JOptionPane(msg, JOptionPane.INFORMATION_MESSAGE,
+                JOptionPane.YES_NO_OPTION, null, options, options[0]);
+        JDialog dialog = pane.createDialog(parent, "New jAER release " + current);
+        dialog.setModalityType(Dialog.ModalityType.MODELESS);
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        final boolean[] noted = {false};
+        pane.addPropertyChangeListener(evt -> {
+            if (!JOptionPane.VALUE_PROPERTY.equals(evt.getPropertyName())) {
+                return;
+            }
+            Object value = evt.getNewValue();
+            if (value == null || value == JOptionPane.UNINITIALIZED_VALUE) {
+                return;
+            }
+            noteReleaseNotesChoice(noted, dialog, value, options[0], current, parent, logger);
+        });
+        dialog.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                noteReleaseNotesChoice(noted, dialog, null, options[0], current, parent, logger);
+            }
+        });
+        dialog.setVisible(true);
+    }
+
+    /**
+     * Records the one-shot release-notes offer. Safe to call from both the
+     * option-pane value listener and {@code windowClosing}; only the first
+     * call is kept. Closing the viewer without answering does not call this,
+     * so the offer is shown again next launch.
+     */
+    private static void noteReleaseNotesChoice(boolean[] noted, JDialog dialog, Object value,
+            Object openOption, String current, Component parent, Logger logger) {
+        if (noted[0]) {
+            return;
+        }
+        noted[0] = true;
+        // Dispose after this listener returns. Disposing a dialog from its own
+        // windowClosing or from the option pane's propertyChange re-enters AWT.
+        SwingUtilities.invokeLater(() -> {
+            if (dialog.isDisplayable()) {
+                dialog.dispose();
+            }
+        });
+        if (openOption.equals(value)) {
             logger.info("Opening release notes for new release " + current);
             openUrlInBrowser(JaerConstants.JAER_RELEASES, parent);
         } else {
@@ -1455,6 +1509,9 @@ public class JAERViewer {
     public static void main(String[] args) {
         StartupProfiler.mark("main");
         final String[] fileArgs = applyLauncherArgsAsSystemProperties(args);
+        // Before Toolkit: JDK 17+ on X11 otherwise stays at scale 1 when GNOME
+        // does not export GDK_SCALE, and menus stay unreadably small on HiDPI.
+        net.sf.jaer.util.LinuxUiScale.applyIfUnset();
         // Before first Logger (and FileHandler): ensure ${java.io.tmpdir}/jaer exists.
         net.sf.jaer.util.JaerTmpdir.get();
         StartupProfiler.mark("after JaerTmpdir");
@@ -1480,6 +1537,7 @@ public class JAERViewer {
 
         //init static fields
         log = Logger.getLogger("net.sf.jaer");
+        net.sf.jaer.util.LinuxUiScale.logResult(log);
 
         final java.awt.SplashScreen splash = java.awt.SplashScreen.getSplashScreen();
         if (splash != null && SplashStartupAbort.isLogOverlayEnabled()) {
