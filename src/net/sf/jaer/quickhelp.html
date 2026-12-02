@@ -26,7 +26,7 @@ Menu names match the AEViewer menus. Chip classes that add a menu
   <tr><td>Shift + mouse wheel</td><td><b>Jog</b> through a recording (or step if paused). Wheel up = forward.</td></tr>
   <tr><td>Shift+Alt + mouse wheel</td><td>Change playback <b>accumulation</b> (time slice or event count).</td></tr>
 </table>
-<p>Ctrl+<b>=</b> / Ctrl+<b>-</b> zoom; Ctrl+<b>0</b> unzoom. Up/Down arrows also change contrast.</p>
+<p>Ctrl+<b>=</b> / Ctrl+<b>-</b> zoom; Ctrl+<b>0</b> unzoom; Ctrl+Shift+<b>0</b> zoom so each chip pixel is one display pixel. Up/Down arrows also change contrast.</p>
 
 <h2>Keyboard — Live (and always available)</h2>
 <p>These work with a camera (or whenever the viewer has focus). Sorted A–Z within each group.</p>
@@ -54,6 +54,7 @@ Menu names match the AEViewer menus. Chip classes that add a menu
   <tr><td>Ctrl+F</td><td>Show <b>filters</b> window</td></tr>
   <tr><td>Ctrl+Shift+A</td><td>Toggle <b>adaptive render skipping</b> (View menu). Live: skip pixmap packets under load. Forward AEDAT-4 playback: pack every (skip+1)th event. Reverse uses every event. Hover the menu item and use the mouse wheel or Up/Down to change the maximum skip. Status bar shows ARS level and loop load (ld).</td></tr>
   <tr><td>Ctrl+= / Ctrl+- / Ctrl+0</td><td>Zoom in / zoom out / unzoom</td></tr>
+  <tr><td>Ctrl+Shift+0</td><td><b>Zoom to pixels</b> (View menu). Each chip pixel maps to one display pixel. The view stays centered where it is.</td></tr>
   <tr><td>Down / Up</td><td>Decrease / increase contrast</td></tr>
   <tr><td>Left / Right</td><td>Decrease / increase target rendering frame rate</td></tr>
   <tr><td>P</td><td>Toggle event <b>accumulation</b> (persist events)</td></tr>
@@ -143,9 +144,10 @@ these accelerators. Open that menu to see what it offers.</p>
   <tr><td>K</td><td>Jump to next marker</td></tr>
   <tr><td>Shift+J</td><td>Jump to the previous sparkline activity increase. CountDuration lands about 10 slices before the rise. ConstantCount and AreaEventCount land about 100 ms before. A second Shift+J within 1 s skips the rise just landed on. Off while playing backwards. Threshold is File → Preferences → Playback.</td></tr>
   <tr><td>Shift+K</td><td>Jump to the next sparkline activity increase (same rules as Shift+J). Synchronized playback seeks every viewer to that time.</td></tr>
-  <tr><td>M</td><td>Toggle a marker at the current time</td></tr>
+  <tr><td>M</td><td>Toggle a jump marker at the current time</td></tr>
   <tr><td>O</td><td>Mark OUT (loop end)</td></tr>
-  <tr><td>Ctrl+M</td><td>Clear all marks</td></tr>
+  <tr><td>Ctrl+M</td><td><b>Clear jump markers</b>. IN and OUT stay.</td></tr>
+  <tr><td>Ctrl+Shift+M</td><td><b>Clear all markers</b> (IN, OUT, and jump markers)</td></tr>
 </table>
 
 <p>Filters window: <b>F1</b> or <b>?</b> opens help for the selected filter when that window is focused.

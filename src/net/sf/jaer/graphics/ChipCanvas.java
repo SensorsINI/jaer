@@ -2185,6 +2185,15 @@ public class ChipCanvas implements GLEventListener, Observer {
     }
 
     /**
+     * Zoom so each chip pixel maps to one display pixel.
+     * The current view center is kept.
+     */
+    public void zoomToPixels() {
+        getZoom().zoomToPixels();
+        repaint(100);
+    }
+
+    /**
      * Returns true if the view has been changed from default view
      * magnification.
      *
@@ -2894,6 +2903,69 @@ public class ChipCanvas implements GLEventListener, Observer {
             clipArea.setDirty();
             clipArea.computeBounds();
 //            zoomedClipArea.computeBounds();
+        }
+
+        /**
+         * Magnify so one chip pixel covers one display pixel.
+         * Display pixels are the GL surface size when the canvas is realized,
+         * otherwise AWT canvas pixels. The view center is kept.
+         */
+        private void zoomToPixels() {
+            if (glCanvas == null || chip == null || chip.getNumPixels() == 0) {
+                return;
+            }
+            final int canw = glCanvas.getWidth();
+            final int canh = glCanvas.getHeight();
+            if (canw <= 0 || canh <= 0) {
+                return;
+            }
+            if (getClipArea().isDirty() || getClipArea().getWidth() <= 0f || getClipArea().getHeight() <= 0f) {
+                getClipArea().computeBounds();
+            }
+            if (getClipArea().getWidth() <= 0f || getClipArea().getHeight() <= 0f) {
+                return;
+            }
+            final float cx = (getClipArea().getLeft() + getClipArea().getRight()) * 0.5f;
+            final float cy = (getClipArea().getBottom() + getClipArea().getTop()) * 0.5f;
+
+            int displayW = glCanvas.getSurfaceWidth();
+            int displayH = glCanvas.getSurfaceHeight();
+            if (displayW <= 0 || displayH <= 0) {
+                displayW = canw;
+                displayH = canh;
+            }
+            // Framebuffer pixels per AWT pixel. 1 on a 100% display.
+            final float devicePerLogical = 0.5f * ((float) displayW / canw + (float) displayH / canh);
+            if (devicePerLogical < 1e-6f) {
+                return;
+            }
+            // Clip size in chip pixels equals the framebuffer size, so GL maps
+            // one chip pixel onto one display pixel. Aspect matches the canvas.
+            final float clipW = canw * devicePerLogical;
+            final float clipH = canh * devicePerLogical;
+
+            // Refresh the bordered-view scale, then replace that clip with 1:1.
+            getClipArea().computeUnzoomedBounds();
+            final float unzoomedScale = getClipArea().unzoomedScreenPixelsPerChipPixelScale;
+            getClipArea().set(cx - clipW * 0.5f, cx + clipW * 0.5f, cy - clipH * 0.5f, cy + clipH * 0.5f);
+
+            final float logicalScale = 1f / devicePerLogical;
+            getClipArea().zoomedScreenPixelsPerChipPixelScale = logicalScale;
+
+            float z = unzoomedScale > 1e-6f ? logicalScale / unzoomedScale : 1f;
+            // setZoomFactor snaps |z-1|<1e-3 to 1, and isZoomed() then rebuilds the
+            // bordered view on the next paint. Stay just off 1 so this clip is kept.
+            if (Math.abs(z - 1f) <= 1e-3f) {
+                z = z >= 1f ? 1.002f : 0.998f;
+            }
+            zoomFactor = z;
+            previousZoomFactor = z;
+            clearPan();
+            currentZoomChipPixel = new Point(Math.round(cx), Math.round(cy));
+            getClipArea().computeCenterPixel();
+            getClipArea().clearDirty();
+            log.fine(String.format("zoom to pixels: 1 display px/chip px (%.3f canvas px), zoomFactor=%.3f",
+                    logicalScale, z));
         }
 
         /**

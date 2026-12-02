@@ -994,6 +994,40 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 return true;
             }
         });
+        // Ctrl+Shift+0: View → Zoom to pixels. The GL canvas often has focus, and
+        // on Windows this chord has no KEY_PRESSED (only KEY_RELEASED, char ')'),
+        // so a pressed-only menu accelerator never runs. Where KEY_PRESSED does
+        // arrive, ignore the matching release so the action runs once.
+        final boolean[] zoomToPixelsChordPressed = new boolean[1];
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(new KeyEventDispatcher() {
+            @Override
+            public boolean dispatchKeyEvent(KeyEvent e) {
+                int id = e.getID();
+                if ((id != KeyEvent.KEY_PRESSED && id != KeyEvent.KEY_RELEASED)
+                        || e.getKeyCode() != KeyEvent.VK_0
+                        || !e.isControlDown() || !e.isShiftDown() || e.isAltDown()) {
+                    return false;
+                }
+                Window active = KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+                if (active != AEViewer.this) {
+                    return false;
+                }
+                if (id == KeyEvent.KEY_PRESSED) {
+                    zoomToPixelsChordPressed[0] = true;
+                    if (zoomToPixelsMenuItem != null) {
+                        zoomToPixelsMenuItem.doClick();
+                    }
+                } else if (!zoomToPixelsChordPressed[0]) {
+                    if (zoomToPixelsMenuItem != null) {
+                        zoomToPixelsMenuItem.doClick();
+                    }
+                } else {
+                    zoomToPixelsChordPressed[0] = false;
+                }
+                e.consume();
+                return true;
+            }
+        });
         // Ctrl+Alt+P: View → Sliding window (moved off Ctrl+Shift+P).
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(new KeyEventDispatcher() {
             @Override
@@ -9487,6 +9521,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         zoomInMenuItem = new javax.swing.JMenuItem();
         zoomOutMenuItem = new javax.swing.JMenuItem();
         unzoomMenuItem = new javax.swing.JMenuItem();
+        zoomToPixelsMenuItem = new javax.swing.JMenuItem();
         jSeparator29 = new javax.swing.JPopupMenu.Separator();
         skipPacketsRenderingCheckBoxMenuItem = new ScrollWheelTunableCheckBoxMenuItem();
         graphicsSubMenu = new javax.swing.JMenu();
@@ -10053,6 +10088,16 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             }
         });
         viewMenu.add(unzoomMenuItem);
+
+        zoomToPixelsMenuItem.setAccelerator(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_0, java.awt.event.InputEvent.SHIFT_DOWN_MASK | java.awt.event.InputEvent.CTRL_DOWN_MASK));
+        zoomToPixelsMenuItem.setText("Zoom to pixels");
+        zoomToPixelsMenuItem.setToolTipText("Each chip pixel maps to one display pixel. The view stays centered where it is.");
+        zoomToPixelsMenuItem.addActionListener(new java.awt.event.ActionListener() {
+            public void actionPerformed(java.awt.event.ActionEvent evt) {
+                zoomToPixelsMenuItemActionPerformed(evt);
+            }
+        });
+        viewMenu.add(zoomToPixelsMenuItem);
         viewMenu.add(jSeparator29);
 
         skipPacketsRenderingCheckBoxMenuItem.setAccelerator(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_A, java.awt.event.InputEvent.SHIFT_DOWN_MASK | java.awt.event.InputEvent.CTRL_DOWN_MASK));
@@ -10827,6 +10872,12 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
 	private void unzoomMenuItemActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_unzoomMenuItemActionPerformed
             chipCanvas.unzoom();
 	}//GEN-LAST:event_unzoomMenuItemActionPerformed
+
+	private void zoomToPixelsMenuItemActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_zoomToPixelsMenuItemActionPerformed
+            if (chipCanvas != null) {
+                chipCanvas.zoomToPixels();
+            }
+	}//GEN-LAST:event_zoomToPixelsMenuItemActionPerformed
 
 	private void viewIgnorePolarityCheckBoxMenuItemActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_viewIgnorePolarityCheckBoxMenuItemActionPerformed
             chip.getRenderer().setIgnorePolarityEnabled(viewIgnorePolarityCheckBoxMenuItem.isSelected());
@@ -17388,6 +17439,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     private javax.swing.JMenuItem togglePlaybackDirectionMenuItem;
     private javax.swing.JCheckBoxMenuItem unicastOutputEnabledCheckBoxMenuItem;
     private javax.swing.JMenuItem unzoomMenuItem;
+    private javax.swing.JMenuItem zoomToPixelsMenuItem;
     private javax.swing.JCheckBoxMenuItem viewActiveRenderingEnabledMenuItem;
     private javax.swing.JMenuItem viewBiasesMenuItem;
     private javax.swing.JMenuItem viewFiltersMenuItem;
