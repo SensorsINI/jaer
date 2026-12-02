@@ -134,6 +134,13 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
      */
     private static final long TIMESLICE_SCAN_MIN_PACKET_SPAN_US = 500_000L;
     /**
+     * A packet end this far past the next same-stream packet's start is a
+     * timestamp reset recorded inside one EVTS row (min/max span). The sparkline
+     * and the playback thumb interpolate that whole span. One second ignores
+     * packet-boundary jitter.
+     */
+    static final long PACKET_END_OVERLAP_CLAMP_US = 1_000_000L;
+    /**
      * A tail packet that starts this far before the previous packet's end is
      * dropped. The light-table concat's last EVTS packet held 114 million events
      * and a start 237 s before the previous end, so ConstantCount decompressed
@@ -578,6 +585,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
             }
         }
         long oldPlayable = playableSize();
+        int repairFrom = replace ? 1 : (eventRefs == null ? 1 : eventRefs.length);
         PacketRef[] addedEvents = null;
         if (replace) {
             eventCount = 0;
@@ -610,6 +618,9 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
             liveMarkOutFollowsEnd = true;
         }
         clearEventPacketCache();
+        if (eventRefs != null && eventRefs.length > repairFrom) {
+            repairDiscontinuousEventSpans(repairFrom);
+        }
         noteTimeslicePackets(addedEvents);
         return from < snap.size();
     }
@@ -2018,6 +2029,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         // int. The event cursor is already a long when the total passes 2^31.
         eventRefs = toPlaybackRefs(events, progressMonitor, lastPercent, 55, 88);
         dropBackwardJumpTail();
+        repairDiscontinuousEventSpans(1);
         frameRefs = toPlaybackRefs(frames, null, null, 0, 0);
         imuRefs = toPlaybackRefs(imus, null, null, 0, 0);
         timelineTimestamps = new int[0];
@@ -2113,6 +2125,64 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
             eventCount += r.numElements;
         }
         durationUsCache = Long.MIN_VALUE;
+    }
+
+    /**
+     * Pull a packet end back to the next same-stream packet when the table end
+     * runs past that start. One EVTS row that contains a timestamp reset stores
+     * min at the new clock and max at the old clock; interpolating that span
+     * races the thumb and paints a false quiet region on the sparkline.
+     *
+     * @param fromPacket first packet index whose preceding same-stream row may
+     *        need the clamp (1 repairs the whole table)
+     */
+    private void repairDiscontinuousEventSpans(int fromPacket) {
+        if (eventRefs == null || eventRefs.length < 2) {
+            return;
+        }
+        int repaired = 0;
+        int start = Math.max(1, fromPacket);
+        for (int i = start; i < eventRefs.length; i++) {
+            if (repairSpanBefore(i)) {
+                repaired++;
+            }
+        }
+        if (repaired > 0) {
+            durationUsCache = Long.MIN_VALUE;
+            log.info(String.format(
+                    "AEDAT-4 clamped %d EVTS packet end(s) that ran past the next packet (timestamp reset inside the row)",
+                    repaired));
+        }
+    }
+
+    /**
+     * End to use for interpolation when {@code nextStartUs} falls inside
+     * {@code [startUs, endUs)}.
+     */
+    static long clampedPacketEndUs(long startUs, long endUs, long nextStartUs) {
+        if (nextStartUs > startUs && endUs - nextStartUs > PACKET_END_OVERLAP_CLAMP_US) {
+            return nextStartUs;
+        }
+        return endUs;
+    }
+
+    /** @return true when packet {@code packetIndex - same stream} had its end clamped */
+    private boolean repairSpanBefore(int packetIndex) {
+        PacketRef cur = eventRefs[packetIndex];
+        for (int j = packetIndex - 1; j >= 0; j--) {
+            PacketRef prev = eventRefs[j];
+            if (prev.streamId != cur.streamId) {
+                continue;
+            }
+            long end = clampedPacketEndUs(prev.unixStart, prev.unixEnd, cur.unixStart);
+            if (end == prev.unixEnd) {
+                return false;
+            }
+            eventRefs[j] = new PacketRef(prev.payloadOffset, prev.payloadSize, prev.unixStart, end,
+                    prev.numElements, prev.firstEventIndex, prev.wrapOffset, prev.streamId);
+            return true;
+        }
+        return false;
     }
 
     private boolean eventRangeNeedsTimesliceScan(long start, long exclusiveEnd) {
@@ -3774,6 +3844,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
             }
             eventRefs = readEventRefs(in, progressMonitor);
             dropBackwardJumpTail();
+            repairDiscontinuousEventSpans(1);
             frameRefs = readRefs(in);
             imuRefs = readRefs(in);
             markOut = playableSize();

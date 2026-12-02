@@ -56,6 +56,14 @@ public class Aedat4FileOutputStream implements Closeable {
      */
     static final long EVENT_PACKET_INTERVAL_US = 100_000L;
     /**
+     * Backward step that ends the open event row. A timestamp reset (key {@code 0},
+     * or the clock zeroed just as recording starts) must not share a packet with
+     * the previous clock: FileDataTable min/max would smear those events across
+     * the gap and the playback thumb would race through it.
+     * 32-bit wraps are already unwrapped in {@link #toUnixUs(int)} before this.
+     */
+    static final long TIMESTAMP_BACKWARD_BREAK_US = 1_000L;
+    /**
      * One polarity row is closed early at this many events so a bright 100 ms
      * slice cannot grow a single FlatBuffer without bound. Playback reads at
      * most this many events from one packet.
@@ -98,6 +106,10 @@ public class Aedat4FileOutputStream implements Closeable {
     private boolean[] evPolarities;
     /** Per-track start of the open 100 ms polarity row, or {@link Long#MIN_VALUE}. */
     private long[] eventWindowStartUs = new long[0];
+    /** Last Unix µs accepted into the open lossy row, or {@link Long#MIN_VALUE}. */
+    private long[] lossyLastUs = new long[0];
+    /** True after this track has committed at least one EVTS packet. */
+    private boolean[] eventPacketCommitted = new boolean[0];
     private int[] pendingCount = new int[0];
     private long[][] pendingTs = new long[0][];
     private short[][] pendingX = new short[0][];
@@ -306,6 +318,9 @@ public class Aedat4FileOutputStream implements Closeable {
             int nTracks = initializedTracks.size();
             this.eventWindowStartUs = new long[nTracks];
             Arrays.fill(this.eventWindowStartUs, Long.MIN_VALUE);
+            this.lossyLastUs = new long[nTracks];
+            Arrays.fill(this.lossyLastUs, Long.MIN_VALUE);
+            this.eventPacketCommitted = new boolean[nTracks];
             this.pendingCount = new int[nTracks];
             this.pendingTs = new long[nTracks][];
             this.pendingX = new short[nTracks][];
@@ -530,10 +545,14 @@ public class Aedat4FileOutputStream implements Closeable {
 
     /**
      * Hold events until {@link #EVENT_PACKET_INTERVAL_US} of event time has passed
-     * since the first event in the open row.
+     * since the first event in the open row, or the clock steps backward.
      */
     private void appendRaw(int trackPos, long timestampUs, short x, short y, boolean on) throws IOException {
         int held = pendingCount[trackPos];
+        if (held > 0 && isBackwardTimestampBreak(pendingTs[trackPos][held - 1], timestampUs)) {
+            breakOpenEventRow(trackPos, held, pendingTs[trackPos][held - 1], timestampUs);
+            held = 0;
+        }
         long start = eventWindowStartUs[trackPos];
         if (held > 0 && (timestampUs - start >= EVENT_PACKET_INTERVAL_US || held >= EVENT_PACKET_EVENT_CAP)) {
             flushRaw(trackPos);
@@ -628,6 +647,36 @@ public class Aedat4FileOutputStream implements Closeable {
         writePacket(tracks.get(trackPos).eventsStreamId(), payload, n, tMin, tMax);
         pendingCount[trackPos] = 0;
         eventWindowStartUs[trackPos] = Long.MIN_VALUE;
+        eventPacketCommitted[trackPos] = true;
+    }
+
+    /** True when {@code timestampUs} is a reset, not the next sample on {@code lastUs}. */
+    static boolean isBackwardTimestampBreak(long lastUs, long timestampUs) {
+        return lastUs - timestampUs > TIMESTAMP_BACKWARD_BREAK_US;
+    }
+
+    /**
+     * A backward step before the first committed packet is the pre-zero tail
+     * (recording started, then the clock was zeroed within the same 100 ms row).
+     * Drop it so the file starts on the new clock. After a packet is on disk,
+     * close that packet so its FileDataTable span stays on one clock.
+     */
+    private void breakOpenEventRow(int trackPos, int held, long lastUs, long timestampUs) throws IOException {
+        long jumpUs = lastUs - timestampUs;
+        if (!eventPacketCommitted[trackPos]) {
+            long rowUs = eventWindowStartUs[trackPos] == Long.MIN_VALUE
+                    ? 0L : lastUs - eventWindowStartUs[trackPos];
+            log.warning(String.format(
+                    "AEDAT-4 dropped %,d buffered events (%.3f ms) at a timestamp reset of %.3f s; file starts on the new clock",
+                    held, rowUs / 1e3, jumpUs / 1e6));
+            pendingCount[trackPos] = 0;
+            eventWindowStartUs[trackPos] = Long.MIN_VALUE;
+            return;
+        }
+        log.warning(String.format(
+                "AEDAT-4 timestamp went backward %.3f s; closing the open packet before the reset",
+                jumpUs / 1e6));
+        flushRaw(trackPos);
     }
 
     private void writeLossyEvents(int n) throws IOException {
@@ -637,11 +686,18 @@ public class Aedat4FileOutputStream implements Closeable {
         long notedHi = Long.MIN_VALUE;
         for (int i = 0; i < n; i++) {
             long q = Aedat4LossyTimeBins.quantizeUnixUs(evTimestamps[i], lossyTimeShift);
+            long last = lossyLastUs[trackPos];
+            if (last != Long.MIN_VALUE && isBackwardTimestampBreak(last, q)) {
+                breakOpenLossyRow(trackPos, last, q);
+                acc = lossyAcc[trackPos];
+            }
             long start = eventWindowStartUs[trackPos];
             if (start != Long.MIN_VALUE && q - start >= EVENT_PACKET_INTERVAL_US) {
                 flushLossy(trackPos);
+                acc = lossyAcc[trackPos];
             }
             acc.add(evTimestamps[i], evXs[i], evYs[i], evPolarities[i]);
+            lossyLastUs[trackPos] = q;
             if (eventWindowStartUs[trackPos] == Long.MIN_VALUE) {
                 eventWindowStartUs[trackPos] = q;
             }
@@ -665,6 +721,26 @@ public class Aedat4FileOutputStream implements Closeable {
         }
         writePacket(tracks.get(trackPos).eventsStreamId(), encoded.payload, encoded.expanded,
                 encoded.tMin, encoded.tMax);
+        eventPacketCommitted[trackPos] = true;
+        lossyLastUs[trackPos] = Long.MIN_VALUE;
+    }
+
+    /** Same split as {@link #breakOpenEventRow} for an open lossy time-bin row. */
+    private void breakOpenLossyRow(int trackPos, long lastUs, long timestampUs) throws IOException {
+        long jumpUs = lastUs - timestampUs;
+        if (!eventPacketCommitted[trackPos]) {
+            log.warning(String.format(
+                    "AEDAT-4 dropped the open lossy event row at a timestamp reset of %.3f s; file starts on the new clock",
+                    jumpUs / 1e6));
+            lossyAcc[trackPos] = new Aedat4LossyTimeBins.Accumulator(lossyTimeShift, lossyCollapsePolarities);
+            eventWindowStartUs[trackPos] = Long.MIN_VALUE;
+            lossyLastUs[trackPos] = Long.MIN_VALUE;
+            return;
+        }
+        log.warning(String.format(
+                "AEDAT-4 timestamp went backward %.3f s; closing the open lossy packet before the reset",
+                jumpUs / 1e6));
+        flushLossy(trackPos);
     }
 
     private int trackIndex() {
