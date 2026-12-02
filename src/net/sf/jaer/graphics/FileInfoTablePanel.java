@@ -37,7 +37,8 @@ import net.sf.jaer.eventio.aedat4.Aedat4FileInfo;
 /**
  * File → Show file info body: one property/value table per recording, plus Copy.
  * Path cells show the start and end of the path; the tooltip and the clipboard
- * keep the full path.
+ * keep the full path. The Copy button copies every section. Ctrl+C or Command+C
+ * copies only the selected cells.
  */
 public final class FileInfoTablePanel extends JPanel {
 
@@ -67,7 +68,8 @@ public final class FileInfoTablePanel extends JPanel {
         add(scroll, BorderLayout.CENTER);
 
         copyButton.setMnemonic(KeyEvent.VK_C);
-        copyButton.setToolTipText("Copy the table as tab-separated text (full paths) to paste into a spreadsheet or a paper");
+        copyButton.setToolTipText("Copy the whole table as tab-separated text (full paths). "
+                + "Select cells and press Ctrl+C or Command+C to copy just those cells.");
         closeButton.setToolTipText("Hide this window");
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         buttons.setOpaque(false);
@@ -75,23 +77,14 @@ public final class FileInfoTablePanel extends JPanel {
         buttons.add(closeButton);
         add(buttons, BorderLayout.SOUTH);
 
-        AbstractAction copyAction = new AbstractAction("Copy") {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                copyToClipboard();
-            }
-        };
-        copyButton.addActionListener(copyAction);
+        copyButton.addActionListener(e -> copyToClipboard());
         closeButton.addActionListener(e -> {
             if (onClose != null) {
                 onClose.run();
             }
         });
-        KeyStroke copyKey = KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.CTRL_DOWN_MASK);
         KeyStroke escape = KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0);
-        getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(copyKey, "copy-file-info");
         getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(escape, "close-file-info");
-        getActionMap().put("copy-file-info", copyAction);
         getActionMap().put("close-file-info", new AbstractAction() {
             @Override
             public void actionPerformed(ActionEvent e) {
@@ -165,6 +158,7 @@ public final class FileInfoTablePanel extends JPanel {
         table.setSelectionForeground(Color.BLACK);
         table.setFillsViewportHeight(false);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
+        table.setCellSelectionEnabled(true);
         table.getTableHeader().setReorderingAllowed(false);
         table.getTableHeader().setFont(table.getFont().deriveFont(Font.BOLD));
         table.setDefaultRenderer(Object.class, new InfoRenderer(model));
@@ -174,9 +168,17 @@ public final class FileInfoTablePanel extends JPanel {
         table.getColumnModel().getColumn(1).setMinWidth(240);
         table.getColumnModel().getColumn(1).setPreferredWidth(VALUE_COLUMN_WIDTH);
         table.getColumnModel().getColumn(1).setWidth(VALUE_COLUMN_WIDTH);
-        KeyStroke copyKey = KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.CTRL_DOWN_MASK);
-        table.getInputMap(JComponent.WHEN_FOCUSED).put(copyKey, "copy-file-info");
-        table.getActionMap().put("copy-file-info", getActionMap().get("copy-file-info"));
+        int[] copyMasks = {InputEvent.CTRL_DOWN_MASK, InputEvent.META_DOWN_MASK};
+        for (int mask : copyMasks) {
+            table.getInputMap(JComponent.WHEN_FOCUSED).put(
+                    KeyStroke.getKeyStroke(KeyEvent.VK_C, mask), "copy-selected-cells");
+        }
+        table.getActionMap().put("copy-selected-cells", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                copySelectionToClipboard(table);
+            }
+        });
 
         int header = table.getTableHeader().getPreferredSize().height;
         if (header < 18) {
@@ -210,6 +212,73 @@ public final class FileInfoTablePanel extends JPanel {
             copiedTimer.setRepeats(false);
         }
         copiedTimer.restart();
+    }
+
+    /** Copy the focused table's selected cells. One cell is the raw value (full path). */
+    private void copySelectionToClipboard(JTable table) {
+        int r0 = table.getSelectionModel().getMinSelectionIndex();
+        int r1 = table.getSelectionModel().getMaxSelectionIndex();
+        int c0 = table.getColumnModel().getSelectionModel().getMinSelectionIndex();
+        int c1 = table.getColumnModel().getSelectionModel().getMaxSelectionIndex();
+        if (r0 < 0 || c0 < 0) {
+            return;
+        }
+        StringBuilder tsv = new StringBuilder();
+        StringBuilder html = new StringBuilder();
+        html.append("<html><body><table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">");
+        int cells = 0;
+        String only = "";
+        for (int r = r0; r <= r1; r++) {
+            boolean rowAny = false;
+            for (int c = c0; c <= c1; c++) {
+                if (table.isCellSelected(r, c)) {
+                    rowAny = true;
+                    break;
+                }
+            }
+            if (!rowAny) {
+                continue;
+            }
+            if (tsv.length() > 0) {
+                tsv.append('\n');
+            }
+            html.append("<tr>");
+            boolean firstCol = true;
+            for (int c = c0; c <= c1; c++) {
+                String text = "";
+                if (table.isCellSelected(r, c)) {
+                    Object value = table.getValueAt(r, c);
+                    text = value == null ? "" : value.toString();
+                    cells++;
+                    only = text;
+                }
+                if (!firstCol) {
+                    tsv.append('\t');
+                }
+                firstCol = false;
+                tsv.append(text.replace('\t', ' ').replace('\r', ' ').replace('\n', ' '));
+                html.append("<td>").append(Aedat4FileInfo.escapeHtml(text)).append("</td>");
+            }
+            html.append("</tr>");
+        }
+        html.append("</table></body></html>");
+        if (cells == 0) {
+            return;
+        }
+        String plain = cells == 1 ? only : tsv.toString();
+        String rich = cells == 1
+                ? "<html><body>" + Aedat4FileInfo.escapeHtml(only) + "</body></html>"
+                : html.toString();
+        try {
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new HtmlAndText(plain, rich), null);
+        } catch (IllegalStateException ex) {
+            copyButton.setText("Copy failed");
+            if (copiedTimer == null) {
+                copiedTimer = new Timer(1400, e -> copyButton.setText("Copy"));
+                copiedTimer.setRepeats(false);
+            }
+            copiedTimer.restart();
+        }
     }
 
     private static String htmlTip(String text) {
