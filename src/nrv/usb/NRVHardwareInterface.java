@@ -138,6 +138,11 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
     /** True after {@code MODE_SELECT=1} (settings file or resume). */
     private volatile boolean sensorStreaming = false;
     /**
+     * True only after this session writes {@code MODE_SELECT=0}. A fresh open leaves it false, so a
+     * settings script that never mentions {@code MODE_SELECT} does not get a standby pulse.
+     */
+    private volatile boolean sensorHeldInStandby = false;
+    /**
      * ViewLoop acquire and {@code resumeSiblingEventAcquisition} both call
      * {@link #setEventAcquisitionEnabled(boolean)} after an exclusive open.
      * The second must not write {@code MODE_SELECT} until the first has queued URBs.
@@ -223,6 +228,8 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
         if (i2cTransport == null) {
             throw new HardwareInterfaceException("I2C transport not initialized");
         }
+        final boolean readerLive = eventAcquisitionEnabled
+                && aeReader != null && aeReader.isTransferThreadAlive();
         for (NRVRegisterSetting setting : settings) {
             setting.setApplied(false);
             if (setting.isWait()) {
@@ -238,14 +245,26 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
                 setting.setApplied(true);
                 if (setting.getSlaveAddr() == NRVConfig.I2C_SLAVE
                         && setting.getRegAddr() == REG_MODE_SELECT) {
-                    sensorStreaming = (setting.getValue() & 0xff) != MODE_SELECT_STANDBY;
+                    final boolean streaming = (setting.getValue() & 0xff) != MODE_SELECT_STANDBY;
+                    sensorStreaming = streaming;
+                    sensorHeldInStandby = !streaming;
                 }
             }
         }
         loadedSettings = settings;
         settingsApplied = true;
+        // A repeated MODE_SELECT=1 does not restart a scan that the new registers stopped.
+        // Pulse 0 then 1 while the USB reader is already queued.
+        if (readerLive) {
+            log.info("NRV settings applied during live streaming; pulsing MODE_SELECT so the new registers start");
+            resumeStreamingAfterUsbRestart(true);
+            syncParserTimestampScale();
+            if (aeReader != null) {
+                aeReader.getParser().releaseTimestampHoldAfterSettings();
+            }
+        }
         support.firePropertyChange("settingsApplied", false, true);
-        log.info("Applied " + settings.size() + " NRV register settings");
+        log.info("Wrote " + settings.size() + " registers from the settings file to the NRV camera");
     }
 
     /**
@@ -330,6 +349,7 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
             usbTransferFailed = false;
             closing = false;
             sensorStreaming = false;
+            sensorHeldInStandby = false;
             isOpened = true;
             LibUsbLinkInfo.logOnOpen(log, "NRV", device, deviceDescriptor, deviceHandle);
             logUsbEndpoints();
@@ -417,11 +437,11 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
 
     /**
      * Restore streaming after URBs are queued (FIFO replace or playback→LIVE).
-     * A restart after the pipe was idle pulses {@code MODE_SELECT} 0 then 1.
-     * The first start, when settings already left the sensor streaming, only writes 1.
+     * Pulses {@code MODE_SELECT} 0 then 1 only when this session already wrote standby.
+     * A settings script that omits {@code MODE_SELECT}, and a first start after open, only write 1.
      */
     void resumeStreamingAfterUsbRestart() {
-        resumeStreamingAfterUsbRestart(!sensorStreaming);
+        resumeStreamingAfterUsbRestart(sensorHeldInStandby);
     }
 
     /**
@@ -488,6 +508,7 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
         try {
             i2c.writeReg(NRVConfig.I2C_SLAVE, REG_MODE_SELECT, value);
             sensorStreaming = value != MODE_SELECT_STANDBY;
+            sensorHeldInStandby = !sensorStreaming;
             log.info("NRV MODE_SELECT=" + value + " (" + reason + ")");
             if (drainAfterStandby && value == MODE_SELECT_STANDBY) {
                 Thread.sleep(STREAM_OFF_DRAIN_MS);
@@ -656,6 +677,7 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
                 i2cTransport = null;
                 settingsApplied = false;
                 sensorStreaming = false;
+                sensorHeldInStandby = false;
                 usbTransferFailed = false;
                 aePacketRawPool.reset();
             }

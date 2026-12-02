@@ -247,18 +247,44 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
     public void loadSettingsFile(File file) throws IOException, HardwareInterfaceException {
         parseSettingsFile(file);
         getChip().getPrefs().put(PREFS_LAST_SETTINGS_FILE, file.getAbsolutePath());
-        log.info(String.format("NRV settings %s: 0x0166=%02X 0x0167=%02X 0x0168=%02X",
-                file.getName(),
+        final int registerCount = loadedSettings == null ? 0 : loadedSettings.size();
+        final String description = settingsDescription == null || settingsDescription.isEmpty()
+                ? ""
+                : " (" + settingsDescription + ")";
+        log.info(String.format(
+                "Imported %d NRV registers from %s%s into the Biases window. "
+                        + "Event threshold reference 0x0166=0x%02X, ON 0x0167=0x%02X, OFF 0x0168=0x%02X.",
+                registerCount, file.getAbsolutePath(), description,
                 getRegisterValue(REG_BRIGHTNESS_THRESHOLD),
                 getRegisterValue(REG_ON_UNIT),
                 getRegisterValue(REG_OFF_UNIT)));
-        applyLoadedSettingsToHardware();
-        support.firePropertyChange(PROPERTY_CHANGE_PREFERENCES_LOADED, null, file);
-        support.firePropertyChange(PROPERTY_THRESHOLD, null, thresholdTweak);
-        support.firePropertyChange(DVSTweaks.THRESHOLD, null, thresholdTweak);
-        support.firePropertyChange(PROPERTY_ON_OFF_BALANCE, null, onOffBalanceTweak);
-        support.firePropertyChange(DVSTweaks.ON_OFF_BALANCE, null, onOffBalanceTweak);
-        support.firePropertyChange(PROPERTY_SCAN_RATE_HZ, null, scanRateHz);
+        try {
+            applyLoadedSettingsToHardware();
+            if (!(getHardwareInterface() instanceof NRVHardwareInterface)) {
+                log.info("No NRV camera is open, so " + file.getName()
+                        + " was not written to a device. It will be written when the camera connects.");
+            }
+        } catch (HardwareInterfaceException | IllegalStateException e) {
+            log.warning("Imported " + file.getName()
+                    + " into the Biases window, but did not write it to the camera: "
+                    + cameraWriteFailure(e));
+        } finally {
+            support.firePropertyChange(PROPERTY_CHANGE_PREFERENCES_LOADED, null, file);
+            support.firePropertyChange(PROPERTY_THRESHOLD, null, thresholdTweak);
+            support.firePropertyChange(DVSTweaks.THRESHOLD, null, thresholdTweak);
+            support.firePropertyChange(PROPERTY_ON_OFF_BALANCE, null, onOffBalanceTweak);
+            support.firePropertyChange(DVSTweaks.ON_OFF_BALANCE, null, onOffBalanceTweak);
+            support.firePropertyChange(PROPERTY_SCAN_RATE_HZ, null, scanRateHz);
+        }
+    }
+
+    /** Plain reason for a failed settings write. A closed libusb device throws IllegalStateException. */
+    private static String cameraWriteFailure(Exception e) {
+        final String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+        if (msg.contains("devicePointer") || msg.contains("NO_DEVICE") || msg.contains("not initialized")) {
+            return "the camera is unplugged.";
+        }
+        return msg;
     }
 
     /**
@@ -517,7 +543,6 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
         }
         try {
             loadSettingsFile(settingsFile);
-            log.info("Auto-loaded NRV settings from " + settingsFile);
             return true;
         } catch (IOException | HardwareInterfaceException e) {
             log.warning("Could not auto-load NRV settings from " + settingsFile + ": " + e.getMessage());
@@ -1429,7 +1454,6 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
         }
         try {
             loadSettingsFile(settingsFile);
-            log.info("Auto-loaded NRV settings from " + settingsFile);
             return true;
         } catch (IOException | HardwareInterfaceException e) {
             log.warning("Could not auto-load NRV settings from " + settingsFile + ": " + e.getMessage());

@@ -18,6 +18,8 @@ import java.util.logging.Logger;
  * </ul>
  * A backward 22-bit reference of at least {@link #BACKWARD_REF_LOG_MIN_DROP_MS} is always
  * logged at INFO ({@code NRV backward ref}). No {@code -D} flag. Output timestamps stay clamped.
+ * USB data with no reference or sub-timestamp packet for a second is a WARNING
+ * ({@code NRV: no timestamp packets}), repeated at most every 5 s.
  *
  * @see https://nrv.kr/
  */
@@ -38,6 +40,8 @@ final class NRVTrace {
     /** Backward reference drops smaller than this are the +1 ms repair, not the rewind. */
     static final long BACKWARD_REF_LOG_MIN_DROP_MS = 1000L;
     private static final long BACKWARD_LOG_REPEAT_MS = 1000L;
+    /** Repeat interval for the missing-timestamp-packet warning. */
+    private static final long TIMESTAMP_MISSING_REPEAT_MS = 5_000L;
 
     private static long lastTimingLogMs;
     private static long lastClockDriftLogMs;
@@ -53,6 +57,10 @@ final class NRVTrace {
     private static long lastForwardJumpMs = Long.MIN_VALUE;
     private static int lastForwardSensor = -1;
     private static int suppressedForwardRefs;
+    private static long lastOutputClampLogMs;
+    private static int suppressedOutputClamps;
+    private static long lastFullStallLogMs;
+    private static long lastTimestampMissingWarnMs;
 
     private NRVTrace() {
     }
@@ -84,6 +92,88 @@ final class NRVTrace {
 
     static void onClockDriftOriginReset() {
         lastClockDriftLogMs = 0L;
+    }
+
+    /**
+     * Software Zero ({@code 0}). {@code liveFullUs} is the reconstructed device time the origin was set to.
+     * {@code previousHoldUs} is the monotonic watermark before this zero. A sensor-clock restart leaves
+     * the hold ahead of {@code liveFullUs}; zero drops that hold. No sensor timestamp register is written.
+     */
+    static void logSoftwareTimestampZero(long liveFullUs, long previousHoldUs, long originUs) {
+        final long releasedUs = previousHoldUs > liveFullUs ? previousHoldUs - liveFullUs : 0L;
+        LOG.info(String.format(
+                "NRV software timestamp zero: liveFullUs=%d previousHoldUs=%d originUs=%d"
+                        + " (no hardware timestamp reset%s)",
+                liveFullUs, previousHoldUs, originUs,
+                releasedUs > 0L ? "; released " + releasedUs + " us hold" : ""));
+    }
+
+    /**
+     * A live settings apply restarted the sensor clock. Output time continues at {@code continuedOutUs}
+     * instead of waiting for the new clock to catch {@code previousHoldUs}.
+     */
+    static void logTimestampHoldReleased(long liveUs, long previousHoldUs, long continuedOutUs) {
+        LOG.info(String.format(
+                "NRV settings restarted the sensor clock; released %d us timestamp hold"
+                        + " (liveUs=%d, output continues at %d)",
+                previousHoldUs - liveUs, liveUs, continuedOutUs));
+    }
+
+    /** Output time was held because the reconstructed device time stepped backward. FINE, at most once a second. */
+    static void logOutputClamped(long rawDeviceUs, long heldDeviceUs) {
+        if (!LOG.isLoggable(Level.FINE)) {
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        if (now - lastOutputClampLogMs < BACKWARD_LOG_REPEAT_MS) {
+            suppressedOutputClamps++;
+            return;
+        }
+        final int suppressed = suppressedOutputClamps;
+        suppressedOutputClamps = 0;
+        lastOutputClampLogMs = now;
+        LOG.fine(String.format(
+                "NRV output clamped: deviceUs=%d held at %d (behind %d us)%s",
+                rawDeviceUs, heldDeviceUs, heldDeviceUs - rawDeviceUs,
+                suppressed > 0 ? " earlierNotLogged=" + suppressed : ""));
+    }
+
+    /**
+     * Events are being emitted but the reconstructed device time has not increased for at least a second.
+     * FINE, at most once a second. {@code refMs} is the last 22-bit reference field, or 0 if none has arrived.
+     */
+    /** A new stream should warn on the first gap, not sit out the previous session's throttle. */
+    static void resetTimestampPacketWarning() {
+        lastTimestampMissingWarnMs = 0L;
+    }
+
+    /**
+     * USB payloads are still arriving and no reference or sub-timestamp packet has been seen
+     * for {@code silentMs}. WARNING, at most every {@link #TIMESTAMP_MISSING_REPEAT_MS}.
+     */
+    static void logTimestampPacketsMissing(long silentMs, long refMs, long fullUs) {
+        final long now = System.currentTimeMillis();
+        if (now - lastTimestampMissingWarnMs < TIMESTAMP_MISSING_REPEAT_MS) {
+            return;
+        }
+        lastTimestampMissingWarnMs = now;
+        LOG.warning(String.format(
+                "NRV: no timestamp packets for %d ms (last refMs=%d, fullUs=%d)",
+                silentMs, refMs, fullUs));
+    }
+
+    static void logFullTimestampStalled(long fullUs, long refMs, long stalledMs) {
+        if (!LOG.isLoggable(Level.FINE)) {
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        if (now - lastFullStallLogMs < BACKWARD_LOG_REPEAT_MS) {
+            return;
+        }
+        lastFullStallLogMs = now;
+        LOG.fine(String.format(
+                "NRV full timestamp stalled %d ms: fullUs=%d refMs=%d (0x%X)",
+                stalledMs, fullUs, refMs, refMs));
     }
 
     /**

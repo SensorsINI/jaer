@@ -177,7 +177,8 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
                     try {
                         importPreferencesFromFile(f);
                     } catch (Exception fnf) {
-                        log.warning(fnf.toString());
+                        log.warning("Could not import " + f.getName() + ": "
+                                + (fnf.getMessage() == null ? fnf.toString() : fnf.getMessage()));
                         recentFiles.removeFile(f);
                     }
                 } else if ((f != null) && f.isDirectory()) {

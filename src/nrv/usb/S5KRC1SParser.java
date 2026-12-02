@@ -89,10 +89,29 @@ public class S5KRC1SParser {
     private int tstampRefUnitVal = 999;
     /** {@code TSTAMP_SUB_UNIT_VAL} LSB (0x32B2); scales 10-bit sub fields to µs within each ref ms. */
     private int tstampSubUnitVal = 0x7D;
-    /** Absolute device time (µs) subtracted from output; jAER time 0 = this value. */
+    /**
+     * Absolute device time (µs) subtracted from output; jAER time 0 = this value.
+     * Negative after a sensor-clock restart that keeps output continuous, so unset is
+     * {@link #timestampOriginSet}, not {@code timestampOriginUs < 0}.
+     */
     private long timestampOriginUs = -1;
+    private boolean timestampOriginSet;
     /** Last emitted device-domain absolute timestamp (µs), for monotonic device time. */
     private long lastDeviceAbsoluteUs = -1;
+    /** Latest reconstructed device time (µs) from a sub-timestamp packet, before the output clamp. */
+    private long lastReconstructedUs = -1;
+    /**
+     * {@link System#nanoTime()} deadline for accepting a sensor-clock restart after a live settings apply.
+     * {@code -1} when no apply is in progress. A restart of a few seconds is not a 22-bit wrap, so the
+     * output hold would otherwise keep event time at the pre-restart value until that clock caught up.
+     */
+    private long releaseHoldUntilNanos = -1;
+    /** {@link System#nanoTime()} when {@link #lastDeviceAbsoluteUs} last increased. */
+    private long lastDeviceAdvanceNanos = -1;
+    /** {@link System#nanoTime()} of the last reference or sub-timestamp packet; {@code -1} until one arrives. */
+    private long lastTimestampPacketNanos = -1;
+    /** {@link System#nanoTime()} of the first USB payload after {@link #reset()}; {@code -1} until then. */
+    private long firstUsbPayloadNanos = -1;
     /** Last emitted host-stretched relative µs (before signed-int wrap). */
     private long lastStretchedRelUs = -1;
     /** {@link System#nanoTime()} when {@link #timestampOriginUs} was set. */
@@ -110,6 +129,12 @@ public class S5KRC1SParser {
     /** Wall time when {@link #resetTimestampOrigin()} armed clock-drift FINE logs; {@code -1} until then. */
     private long clockDriftLogArmMs = -1;
 
+    /** USB data with no reference or sub-timestamp packet for this long raises a throttled warning. */
+    private static final long TIMESTAMP_PACKET_GAP_WARN_MS = 1000L;
+    /** How long after a live settings apply a backward sensor clock may replace the output hold. */
+    private static final long SETTINGS_HOLD_RELEASE_WINDOW_NS = 2_000_000_000L;
+    /** Drops smaller than this are timestamp jitter, not a settings-triggered clock restart. */
+    private static final long SETTINGS_HOLD_RELEASE_MIN_DROP_US = 1_000_000L;
     private static final long HOST_SCALE_WARMUP_US = 500_000L;
     private static final double HOST_SCALE_MIN = 0.90;
     private static final double HOST_SCALE_MAX = 1.20;
@@ -183,8 +208,15 @@ public class S5KRC1SParser {
         mirrorFlag = false;
         droppedEventsBeforeColumnAddress = false;
         timestampOriginUs = -1;
+        timestampOriginSet = false;
         lastDeviceAbsoluteUs = -1;
+        lastReconstructedUs = -1;
+        releaseHoldUntilNanos = -1;
+        lastDeviceAdvanceNanos = -1;
+        lastTimestampPacketNanos = -1;
+        firstUsbPayloadNanos = -1;
         lastStretchedRelUs = -1;
+        NRVTrace.resetTimestampPacketWarning();
         hostOriginNanos = -1;
         extraMsBumps = 0;
         bigWrapCount = 0;
@@ -200,21 +232,48 @@ public class S5KRC1SParser {
     }
 
     /**
-     * Re-zero jAER output timestamps at the current device time without clearing
+     * Re-zero jAER output timestamps at the reconstructed device time without clearing
      * column position or reference-timestamp tracking. Used when the user presses '0'.
      * NRV CX3/FX20 firmware exposes no DAVIS-style hardware timestamp-reset command.
+     * <p>A settings reload can restart the sensor clock near 0 while {@link #lastDeviceAbsoluteUs}
+     * still holds the pre-restart time. Output stays at that hold until the new clock catches it.
+     * Zero anchors to {@link #lastReconstructedUs} and drops the hold, including a stale second-sensor
+     * copy that {@link #syncFullTimestampToOtherSensors} never pulls downward.
      */
     public synchronized void resetTimestampOrigin() {
-        long anchorUs = lastDeviceAbsoluteUs;
+        final long previousHoldUs = lastDeviceAbsoluteUs;
+        final long oldOriginUs = timestampOriginUs;
+        long anchorUs = lastReconstructedUs;
+        if (anchorUs < 0) {
+            anchorUs = previousHoldUs;
+        }
         if (anchorUs < 0) {
             anchorUs = Math.max(fullTimeStampUs[0], fullTimeStampUs[1]);
         }
+        NRVTrace.logSoftwareTimestampZero(anchorUs, previousHoldUs, oldOriginUs);
         timestampOriginUs = anchorUs;
+        timestampOriginSet = true;
         lastDeviceAbsoluteUs = anchorUs;
         lastStretchedRelUs = 0;
+        lastDeviceAdvanceNanos = System.nanoTime();
+        for (int i = 0; i < SENSOR_COUNT; i++) {
+            if (fullTimeStampUs[i] > anchorUs) {
+                fullTimeStampUs[i] = anchorUs;
+            }
+        }
         markHostOrigin();
         clockDriftLogArmMs = System.currentTimeMillis();
         NRVTrace.onClockDriftOriginReset();
+    }
+
+    /**
+     * A live settings apply can restart the sensor timestamp counter near 0.
+     * For the next {@link #SETTINGS_HOLD_RELEASE_WINDOW_NS}, a reconstructed time at least
+     * {@link #SETTINGS_HOLD_RELEASE_MIN_DROP_US} behind the output hold replaces that hold
+     * and keeps jAER output time continuous. Column position and reference wrap state stay.
+     */
+    public synchronized void releaseTimestampHoldAfterSettings() {
+        releaseHoldUntilNanos = System.nanoTime() + SETTINGS_HOLD_RELEASE_WINDOW_NS;
     }
 
     /** {@code -1} until {@link #resetTimestampOrigin()} (press {@code 0} or mux record). */
@@ -237,7 +296,7 @@ public class S5KRC1SParser {
      * still shows the raw CX3 rate error after stretch is applied to output.
      */
     synchronized ClockDrift sampleClockDrift() {
-        if (timestampOriginUs < 0 || hostOriginNanos < 0 || lastDeviceAbsoluteUs < 0) {
+        if (!timestampOriginSet || hostOriginNanos < 0 || lastDeviceAbsoluteUs < 0) {
             return null;
         }
         long hostUs = (System.nanoTime() - hostOriginNanos) / 1000L;
@@ -334,6 +393,7 @@ public class S5KRC1SParser {
             final int sensorID = (b0 & 0x02) >> 1;
 
             if ((b0 & 0x80) == 0 && header == 0x08) {
+                lastTimestampPacketNanos = System.nanoTime();
                 if ((pkt[i + 1] & 0x80) != 0) {
                     final int subTs = ((pkt[i + 2] & 0x03) << 8) | (pkt[i + 3] & 0xFF);
                     applySubTimestamp(sensorID, subTs);
@@ -423,7 +483,28 @@ public class S5KRC1SParser {
             timingStats.posX0 = posX[0];
             NRVTrace.logTimingSummary(timingStats);
         }
+        if (len >= 4) {
+            warnIfTimestampPacketsMissing();
+        }
         return new ParseResult(eventCount - eventOffset, overflowed);
+    }
+
+    /**
+     * USB bytes are still arriving. Warn when no reference or sub-timestamp packet
+     * (header {@code 0x08}) has been seen for {@link #TIMESTAMP_PACKET_GAP_WARN_MS}.
+     */
+    private void warnIfTimestampPacketsMissing() {
+        final long now = System.nanoTime();
+        if (firstUsbPayloadNanos < 0) {
+            firstUsbPayloadNanos = now;
+        }
+        final long sinceNanos = lastTimestampPacketNanos > 0
+                ? now - lastTimestampPacketNanos
+                : now - firstUsbPayloadNanos;
+        final long silentMs = sinceNanos / 1_000_000L;
+        if (silentMs >= TIMESTAMP_PACKET_GAP_WARN_MS) {
+            NRVTrace.logTimestampPacketsMissing(silentMs, refTimeStampMs[0], fullTimeStampUs[0]);
+        }
     }
 
     private long absoluteRefUs(int sensorID) {
@@ -498,11 +579,49 @@ public class S5KRC1SParser {
             }
         }
         fullTimeStampUs[sensorID] = newTs;
+        lastReconstructedUs = newTs;
+        maybeReleaseTimestampHold(newTs);
         syncFullTimestampToOtherSensors(sensorID, newTs);
     }
 
+    /**
+     * Settings reload restarted the sensor clock. Move the output origin so the new device
+     * time continues from the last emitted jAER timestamp instead of sitting on the old hold.
+     */
+    private void maybeReleaseTimestampHold(long liveUs) {
+        if (releaseHoldUntilNanos < 0) {
+            return;
+        }
+        if (System.nanoTime() > releaseHoldUntilNanos) {
+            releaseHoldUntilNanos = -1;
+            return;
+        }
+        if (lastDeviceAbsoluteUs < 0 || lastDeviceAbsoluteUs - liveUs < SETTINGS_HOLD_RELEASE_MIN_DROP_US) {
+            return;
+        }
+        final long previousHoldUs = lastDeviceAbsoluteUs;
+        final long continuedOutUs = lastStretchedRelUs >= 0 ? lastStretchedRelUs : 0L;
+        if (!timestampOriginSet || lastStretchedRelUs < 0) {
+            timestampOriginUs = liveUs;
+            lastStretchedRelUs = 0L;
+        } else if (hostTimeStretchEnabled && hostScale > 0.0) {
+            timestampOriginUs = liveUs - Math.round(continuedOutUs * hostScale);
+        } else {
+            timestampOriginUs = liveUs - continuedOutUs;
+        }
+        timestampOriginSet = true;
+        lastDeviceAbsoluteUs = liveUs;
+        lastDeviceAdvanceNanos = System.nanoTime();
+        for (int i = 0; i < SENSOR_COUNT; i++) {
+            if (fullTimeStampUs[i] > liveUs) {
+                fullTimeStampUs[i] = liveUs;
+            }
+        }
+        NRVTrace.logTimestampHoldReleased(liveUs, previousHoldUs, continuedOutUs);
+    }
+
     private void updateHostScale() {
-        if (!hostTimeStretchEnabled || timestampOriginUs < 0 || hostOriginNanos < 0
+        if (!hostTimeStretchEnabled || !timestampOriginSet || hostOriginNanos < 0
                 || lastDeviceAbsoluteUs < 0) {
             return;
         }
@@ -537,14 +656,25 @@ public class S5KRC1SParser {
 
     private int toOutputTimestamp(long absoluteUs) {
         // Allow equal timestamps for events in the same hardware time bucket (like EVT3).
-        // Only clamp backward jumps so device time stays weakly monotonic.
+        // A backward reconstruction is held so a recording does not step backward.
+        // This is not the 22-bit reference wrap; that adds a cycle only for a drop past half of 2^22 ms.
+        final long rawUs = absoluteUs;
         if (lastDeviceAbsoluteUs >= 0 && absoluteUs < lastDeviceAbsoluteUs) {
+            NRVTrace.logOutputClamped(rawUs, lastDeviceAbsoluteUs);
             absoluteUs = lastDeviceAbsoluteUs;
         } else if (absoluteUs > lastDeviceAbsoluteUs) {
             lastDeviceAbsoluteUs = absoluteUs;
+            lastDeviceAdvanceNanos = System.nanoTime();
         }
-        if (timestampOriginUs < 0) {
+        if (lastDeviceAdvanceNanos > 0) {
+            final long stalledMs = (System.nanoTime() - lastDeviceAdvanceNanos) / 1_000_000L;
+            if (stalledMs >= 1000L) {
+                NRVTrace.logFullTimestampStalled(rawUs, refTimeStampMs[0], stalledMs);
+            }
+        }
+        if (!timestampOriginSet) {
             timestampOriginUs = absoluteUs;
+            timestampOriginSet = true;
             lastDeviceAbsoluteUs = absoluteUs;
             markHostOrigin();
         }
