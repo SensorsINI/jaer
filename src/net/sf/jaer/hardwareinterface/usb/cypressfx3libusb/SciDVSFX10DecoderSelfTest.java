@@ -1,344 +1,367 @@
 /*
  * SciDVSFX10DecoderSelfTest.java
  *
- * Offline, hardware-free harness for the SciDVS-FX10 event decoder. Builds a
- * synthetic EP1 byte stream (padding words + DVS events + one complete APS
- * frame with interleaved DVS events), feeds it through the same static
- * translation core used by the live AE reader
- * (SciDVSFX10HardwareInterface.translateWordToRawEvents), then re-applies the
- * DavisBaseCamera extractor conventions to verify the decode end to end:
- * event counts per type, DVS coordinates/polarity, APS frame SOF/EOF markers
- * and the CDS-reconstructed pixel values.
+ * Offline, hardware-free test of the SciDVS-FX10 stream path:
+ * raw READOUT_V2 wide-link words -> SciDVSFX10WordConverter -> libcaer words
+ * -> SciDVSFX10LibcaerDecoder -> jAER raw addresses.
  *
- * Run with:
- *   java -cp jars/jAER.jar net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10DecoderSelfTest
- * (only this class and DavisChip/ApsDvsEvent constants are touched; no USB,
- * no GUI, no OpenGL)
+ * Run (after `ant jar`):
+ *   java -cp "dist/jAER.jar:jars/*:lib/*" \
+ *     net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10DecoderSelfTest [VECTOR_DIR] [--bench]
+ * VECTOR_DIR (optional) holds fx10_raw.bin (32-bit LE wide-link words) and
+ * fx10_libcaer.bin (16-bit LE libcaer words) written by the Python reference
+ * converter (fx10-pcb session .cs/artifacts/bringup/compat/make_fx10_vectors.py);
+ * the Java converter output must equal it bit for bit.
+ * Exit status 0 and "PASS" when every check succeeds.
  */
 package net.sf.jaer.hardwareinterface.usb.cypressfx3libusb;
 
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
 
 import eu.seebetter.ini.chips.DavisChip;
-import net.sf.jaer.event.ApsDvsEvent;
 
-/**
- * Sanity-check harness for the FX10 wire-format decoder. Exits with status 0
- * and prints PASS if all checks succeed, prints the failures and exits with
- * status 1 otherwise.
- */
 public final class SciDVSFX10DecoderSelfTest {
 
-	private static final int SIZE_X = SciDVSFX10HardwareInterface.SIZE_112; // jAER sizeX = 112
-	private static final int SIZE_Y = SciDVSFX10HardwareInterface.SIZE_126; // jAER sizeY = 126
+	private static final int SX = 112, SY = 126; // DVS / APS geometry used for the decoder checks
 
 	private static int failures = 0;
+	private static int checks = 0;
 
 	private SciDVSFX10DecoderSelfTest() {
 	}
 
 	private static void check(final boolean ok, final String what) {
+		checks++;
 		if (!ok) {
 			failures++;
 			System.out.println("FAIL: " + what);
 		}
 	}
 
-	/** Encodes a DVS wire word: [31:28]=0x0, [27]=pol, [26:20]=addr112, [19:13]=addr126, [12:0]=seq. */
-	private static int dvsWord(final int addr112, final int addr126, final int pol, final int seq) {
-		return (SciDVSFX10HardwareInterface.EVT_DVS << 28) | ((pol & 0x01) << 27) | ((addr112 & 0x7F) << 20)
-			| ((addr126 & 0x7F) << 13) | (seq & 0x1FFF);
+	// ------------------------------------------------------------ stream builders
+
+	/** Packs libcaer words into READOUT_V2 words the way the FPGA transmitter does. */
+	static int[] packFx10(final List<Integer> ref, final Random rng, final int maxIdle) {
+		final List<Integer> words = new ArrayList<>();
+		int lastY = 0;
+		for (final int wd : ref) {
+			if ((wd & 0xE000) == 0x2000) {
+				words.add((lastY << 16) | 0x2000 | (wd & 0x1FFF));
+			}
+			else if ((wd & 0xF000) == 0x1000) {
+				lastY = wd & 0x7F; // absorbed by the transmitter
+			}
+			else {
+				words.add(((wd >>> 9) << 16) | 0x1000 | (wd & 0x1FF));
+			}
+			final int idle = rng.nextInt(maxIdle + 1);
+			for (int k = 0; k < idle; k++) {
+				words.add(rng.nextInt(4) << 14); // idle with sync-circuit bits
+			}
+		}
+		final int[] out = new int[words.size()];
+		for (int i = 0; i < out.length; i++) {
+			out[i] = words.get(i) | (rng.nextInt(4) << 14); // sync bits on every word
+		}
+		return out;
 	}
 
-	/** Encodes an APS wire word: [31:28]=0x1, [27]=SOF, [26:20]=addr112, [19:13]=addr126, [9:0]=sample. */
-	private static int apsWord(final int addr112, final int addr126, final boolean sof, final int sample) {
-		return (SciDVSFX10HardwareInterface.EVT_APS << 28) | (sof ? (1 << 27) : 0) | ((addr112 & 0x7F) << 20)
-			| ((addr126 & 0x7F) << 13) | (sample & SciDVSFX10HardwareInterface.APS_SAMPLE_MASK);
+	/** Expected converter output: row words only before the first event of a new row. */
+	static short[] dedupRows(final List<Integer> ref) {
+		final List<Integer> out = new ArrayList<>();
+		int ly = -1, pending = -1;
+		for (final int wd : ref) {
+			if ((wd & 0xF000) == 0x1000) {
+				pending = wd & 0x7F;
+				continue;
+			}
+			if ((wd & 0xE000) == 0x2000) {
+				if (pending != ly) {
+					out.add(0x1000 | pending);
+					ly = pending;
+				}
+			}
+			out.add(wd);
+		}
+		final short[] s = new short[out.size()];
+		for (int i = 0; i < s.length; i++) {
+			s[i] = (short) (int) out.get(i);
+		}
+		return s;
 	}
 
-	/** Encodes an external-input edge word: [31:28]=0x2, [27]=polarity, [12:0]=seq snapshot. */
-	private static int extWord(final int rising, final int seq) {
-		return (SciDVSFX10HardwareInterface.EVT_EXT << 28) | ((rising & 0x01) << 27) | (seq & 0x1FFF);
-	}
-
-	/** The synthetic test pattern: sample value at jAER pixel (x, y). */
-	private static int expectedSample(final int x, final int y) {
-		return ((x * SIZE_Y) + y) % (DavisChip.MAX_ADC + 1);
-	}
-
-	/** Builds a raw mode-3 (SIP) 32-bit word from logical fields. */
-	private static int sipWord(final int group, final int addrY, final int onNib, final int offNib, final boolean valid) {
-		final int b8 = group & 0x1;
-		final int b31 = (group >> 1) & 0x1;
-		final int b1210 = (group >> 2) & 0x7;
-		return (valid ? 0x2000 : 0) | (b8 << 8) | (b31 << 31) | (b1210 << 10) | ((addrY & 0x7F) << 16)
-			| ((onNib & 0xF) << 4) | (offNib & 0xF);
-	}
-
-	/** Asserts a decoded DVS raw address matches expected jAER (x,y,pol) after the extractor X-flip. */
-	private static void checkSipEvent(final int data, final int expX, final int expY, final int expPol, final String tag) {
-		final int x = SIZE_X - 1 - ((data & DavisChip.XMASK) >>> DavisChip.XSHIFT); // DVS extractor flips X
-		final int y = (data & DavisChip.YMASK) >>> DavisChip.YSHIFT;
-		final int pol = (data & DavisChip.POLMASK) >>> DavisChip.POLSHIFT;
-		check((x == expX) && (y == expY) && (pol == expPol), "SIP " + tag + ": decoded (x=" + x + ",y=" + y + ",pol=" + pol
-			+ "), expected (" + expX + "," + expY + "," + expPol + ")");
-	}
-
-	/**
-	 * Pins the mode-3 SIP decoder against hand-computed expectations (mirrors
-	 * host/sip400_parse.py + dvs_addresses). For DVS the extractor re-flips X, so
-	 * decoded jAER (x,y,pol) = (y112, x126, pol).
-	 */
-	private static void testSipMode3() {
-		final int[] adr = new int[64];
-		final int[] tss = new int[64];
-
-		// V1: Valid=0 -> nothing.
-		check(SciDVSFX10HardwareInterface.translateSipWordToRawEvents(0, sipWord(15, 0, 0xF, 0xF, false), adr, tss, 0) == 0,
-			"SIP V1: invalid word must emit 0 events");
-
-		// V2: group 0, addrY 10, ON lane0 -> 1 ev: x126=0, y112=10, pol=1 -> jAER x=10,y=0,pol=1.
-		int n = SciDVSFX10HardwareInterface.translateSipWordToRawEvents(0, sipWord(0, 10, 0x1, 0x0, true), adr, tss, 0);
-		check(n == 1, "SIP V2: expected 1 event, got " + n);
-		checkSipEvent(adr[0], 10, 0, 1, "V2");
-
-		// V3: group 5, addrY 0, OFF lane0 -> x126=20, pol=0 -> jAER x=0,y=20,pol=0.
-		n = SciDVSFX10HardwareInterface.translateSipWordToRawEvents(0, sipWord(5, 0, 0x0, 0x1, true), adr, tss, 0);
-		check(n == 1, "SIP V3: expected 1 event, got " + n);
-		checkSipEvent(adr[0], 0, 20, 0, "V3");
-
-		// V4: group 2 (set via b31), addrY 50, ON=0xF + OFF=0xF -> 8 events, 4 ON + 4 OFF.
-		n = SciDVSFX10HardwareInterface.translateSipWordToRawEvents(0, sipWord(2, 50, 0xF, 0xF, true), adr, tss, 0);
-		check(n == 8, "SIP V4: expected 8 events, got " + n);
-		int on = 0, off = 0;
+	static List<Integer> randomLibcaer(final Random rng, final int n) {
+		final List<Integer> ref = new ArrayList<>();
+		ref.add(0x8000);
+		int t = 0;
 		for (int i = 0; i < n; i++) {
-			if (((adr[i] & DavisChip.POLMASK) >>> DavisChip.POLSHIFT) == 1) {
-				on++;
-			}
-			else {
-				off++;
+			switch (rng.nextInt(6)) {
+				case 0:
+					t = Math.min(0x7FFF, t + 1 + rng.nextInt(50));
+					ref.add(0x8000 | t);
+					break;
+				case 1:
+				case 2: {
+					ref.add(0x1000 | rng.nextInt(SY));
+					final int k = 1 + rng.nextInt(3);
+					for (int j = 0; j < k; j++) {
+						ref.add(0x2000 | (rng.nextInt(28) << 8) | (1 + rng.nextInt(255)));
+					}
+					break;
+				}
+				case 3:
+					ref.add(0x4000 | (rng.nextInt(512) << 1));
+					break;
+				case 4:
+					ref.add(4);
+					break;
+				default:
+					ref.add(0x7001);
+					t = 0;
+					ref.add(0x8000);
+					break;
 			}
 		}
-		check((on == 4) && (off == 4), "SIP V4: expected 4 ON + 4 OFF, got " + on + "/" + off);
-
-		// V5: DEAD bit 9 set, otherwise identical to V2 -> DEAD ignored.
-		n = SciDVSFX10HardwareInterface.translateSipWordToRawEvents(0, sipWord(0, 10, 0x1, 0x0, true) | (1 << 9), adr, tss, 0);
-		check(n == 1, "SIP V5: DEAD bit must be ignored, expected 1 event, got " + n);
-		checkSipEvent(adr[0], 10, 0, 1, "V5");
-
-		// V6: group 31, addrY 5, ON=0xF -> x126 {124,125,126,127}; range check drops >=126 -> 2 events.
-		n = SciDVSFX10HardwareInterface.translateSipWordToRawEvents(0, sipWord(31, 5, 0xF, 0x0, true), adr, tss, 0);
-		check(n == 2, "SIP V6: group-31 lanes 2/3 (x126>=126) must be dropped, expected 2 events, got " + n);
-
-		System.out.println("SciDVS-FX10 SIP (mode-3) decoder test: " + (failures == 0 ? "checks ran" : "FAILURES present"));
+		return ref;
 	}
 
-	public static void main(final String[] args) {
-		testSipMode3();
-		// ------------------------------------------------------------------
-		// 1. Build the synthetic wire stream (8-byte little-endian entries).
-		// Frame scan order per the firmware contract: the 112-valued address
-		// (jAER x) in the outer loop, the 126-valued address (jAER y) in the
-		// inner loop, SOF flag on the first sample only.
-		// ------------------------------------------------------------------
-		final int numPixels = SIZE_X * SIZE_Y;
-		final int dvsBefore = 5, dvsInterleaved = SIZE_X, dvsAfter = 3;
-		final int numDvs = dvsBefore + dvsInterleaved + dvsAfter;
-		final int numPad = 4;
-		final int numBogus = 2; // unknown type + out-of-range address, both must be dropped
-		final int numExt = 2; // one rising + one falling external-input edge
-
-		final ByteBuffer stream = ByteBuffer.allocate((numPixels + numDvs + numPad + numBogus + numExt) * 8)
-			.order(ByteOrder.LITTLE_ENDIAN);
-
-		int ts = 1000;
-		int seq = 0;
-
-		stream.putInt(ts++).putInt(0xF0000000); // padding
-		for (int i = 0; i < dvsBefore; i++) {
-			stream.putInt(ts++).putInt(dvsWord(i, 2 * i, i & 1, seq++));
+	static byte[] toBytes(final int[] words) {
+		final ByteBuffer b = ByteBuffer.allocate(words.length * 4).order(ByteOrder.LITTLE_ENDIAN);
+		for (final int w : words) {
+			b.putInt(w);
 		}
-		stream.putInt(ts++).putInt(extWord(1, seq)); // external-input rising edge
-		stream.putInt(ts++).putInt(extWord(0, seq)); // external-input falling edge
-		stream.putInt(ts++).putInt(0x70000000); // unknown type 0x7, must be skipped
-		stream.putInt(ts++).putInt(apsWord(0x7F, 0, false, 7)); // addr112=127 out of range, must be dropped
+		return b.array();
+	}
 
-		for (int x = 0; x < SIZE_X; x++) { // outer loop: 112-valued address = jAER x
-			for (int y = 0; y < SIZE_Y; y++) { // inner loop: 126-valued address = jAER y
-				stream.putInt(ts++).putInt(apsWord(x, y, (x == 0) && (y == 0), expectedSample(x, y)));
+	/** Feeds blob in random chunks; returns all converter output. */
+	static short[] convertChunked(final SciDVSFX10WordConverter conv, final byte[] blob, final Random rng, final int maxChunk) {
+		short[] acc = new short[1024];
+		int n = 0;
+		int i = 0;
+		while (i < blob.length) {
+			final int j = Math.min(blob.length, i + 1 + rng.nextInt(maxChunk));
+			final int k = conv.convert(ByteBuffer.wrap(blob, i, j - i));
+			if ((n + k) > acc.length) {
+				final short[] a = new short[Math.max(n + k, acc.length * 2)];
+				System.arraycopy(acc, 0, a, 0, n);
+				acc = a;
 			}
-			// interleave one DVS event after each row, as the firmware interleaves the streams
-			stream.putInt(ts++).putInt(dvsWord(x, x % SIZE_Y, x & 1, seq++));
+			System.arraycopy(conv.getOutput(), 0, acc, n, k);
+			n += k;
+			i = j;
 		}
+		final short[] out = new short[n];
+		System.arraycopy(acc, 0, out, 0, n);
+		return out;
+	}
 
-		for (int i = 0; i < numPad - 1; i++) {
-			stream.putInt(ts++).putInt(0xF0000000 | i);
+	static final class ListSink implements SciDVSFX10LibcaerDecoder.Sink {
+
+		final List<int[]> ev = new ArrayList<>();
+
+		@Override
+		public boolean add(final int address, final int timestamp) {
+			ev.add(new int[] { address, timestamp });
+			return true;
 		}
-		for (int i = 0; i < dvsAfter; i++) {
-			stream.putInt(ts++).putInt(dvsWord(SIZE_X - 1 - i, SIZE_Y - 1 - i, i & 1, seq++));
+	}
+
+	// ------------------------------------------------------------ tests
+
+	static void testConverterRandomChunks() {
+		final Random rng = new Random(1);
+		final List<Integer> ref = randomLibcaer(rng, 20000);
+		final byte[] blob = toBytes(packFx10(ref, rng, 3));
+		final SciDVSFX10WordConverter conv = new SciDVSFX10WordConverter();
+		final short[] out = convertChunked(conv, blob, rng, 4099);
+		final short[] exp = dedupRows(ref);
+		check(java.util.Arrays.equals(out, exp), "converter output equals the reference stream (" + out.length + " vs " + exp.length + ")");
+		check(conv.malformedWords == 0, "no malformed words");
+		check(conv.words == (blob.length / 4), "word count");
+		check((conv.idleWords + conv.eventWords + conv.auxWords) == conv.words, "idle + event + aux = words");
+
+		final SciDVSFX10WordConverter c1 = new SciDVSFX10WordConverter();
+		final short[] out1 = convertChunked(c1, blob, rng, 1); // byte by byte: carry path
+		check(java.util.Arrays.equals(out1, exp), "converter byte-by-byte equals the reference stream");
+	}
+
+	static void testSyncBitsAndMalformed() {
+		final int[] w = { 0x4000, 0x8000, 0xC000, 0xC000 | 0x1000 | 0x1FF, 0x4000 | 0x2000 | 0x0F, 0x1000 | 0x200 };
+		final SciDVSFX10WordConverter conv = new SciDVSFX10WordConverter();
+		final int n = conv.convert(ByteBuffer.wrap(toBytes(w)));
+		final short[] o = conv.getOutput();
+		check((n == 4) && (o[0] == 0x01FF) && (o[1] == 0x1000) && (o[2] == 0x200F) && (o[3] == 0x0000),
+			"sync bits never classify a word (n=" + n + ")");
+		check(conv.malformedWords == 1, "aux word with bit 9 set is counted as malformed");
+	}
+
+	static void testTimestamps() {
+		final short[] w = { (short) (0x8000 | 0x7FF0), 0x2001, 0x7001, 0x2002, (short) 0x8005, 0x2004, 0x7003, (short) 0x8001, 0x2008, 0x0001,
+			0x2010, (short) 0x8002, 0x2020 };
+		final SciDVSFX10LibcaerDecoder dec = new SciDVSFX10LibcaerDecoder(SX, SY, false, SX, SY, 0);
+		final ListSink s = new ListSink();
+		dec.decode(w, w.length, s);
+		final int[] exp = { 0x7FF0, 0x8000, 0x8005, 0x20001, 0, 2 };
+		boolean ok = s.ev.size() == exp.length;
+		for (int i = 0; ok && (i < exp.length); i++) {
+			ok = s.ev.get(i)[1] == exp[i];
 		}
-		stream.flip();
+		check(ok, "timestamps across wraps and a reset");
+		check((dec.wraps == 2) && (dec.timestampResets == 1) && (dec.timestampsBackwards == 0), "wrap/reset counters");
+		final SciDVSFX10LibcaerDecoder d2 = new SciDVSFX10LibcaerDecoder(SX, SY, false, SX, SY, 0);
+		d2.decode(new short[] { (short) (0x8000 | 0x7FF0), (short) 0x8010 }, 2, new ListSink());
+		check(d2.timestampsBackwards == 1, "a lost wrap shows as time going backwards");
+	}
 
-		// ------------------------------------------------------------------
-		// 2. Feed every word pair through the shared translation core.
-		// ------------------------------------------------------------------
-		final int capacity = ((numPixels * 2) + numDvs + 16);
-		final int[] addresses = new int[capacity];
-		final int[] timestamps = new int[capacity];
-		int count = 0;
-
-		while (stream.remaining() >= 8) {
-			final int tsUs = stream.getInt();
-			final int word1 = stream.getInt();
-			count = SciDVSFX10HardwareInterface.translateWordToRawEvents(tsUs, word1, addresses, timestamps, count);
+	static void testGaerCoordinates() {
+		// row 5, group 2, ON lane 1 (bit 5), OFF lane 3 (bit 3)
+		final short[] w = { (short) (0x8000 | 100), 0x1005, (short) (0x2000 | (2 << 8) | (1 << 5) | (1 << 3)) };
+		final SciDVSFX10LibcaerDecoder dec = new SciDVSFX10LibcaerDecoder(SX, SY, false, SX, SY, 0);
+		final ListSink s = new ListSink();
+		dec.decode(w, w.length, s);
+		check(s.ev.size() == 2, "one G-AER word with two bits -> two events");
+		if (s.ev.size() == 2) {
+			final int a0 = s.ev.get(0)[0], a1 = s.ev.get(1)[0];
+			// raw address: X field = sizeX-1-column, Y field = row data (sizeY-1-dvsLastY), as SciDVSHardwareInterface
+			check((((a0 & DavisChip.XMASK) >>> DavisChip.XSHIFT) == (SX - 1 - 11)) && (((a0 & DavisChip.YMASK) >>> DavisChip.YSHIFT) == 5)
+				&& ((a0 & DavisChip.POLMASK) == 0), "OFF event at column 11, row 5");
+			check((((a1 & DavisChip.XMASK) >>> DavisChip.XSHIFT) == (SX - 1 - 9)) && (((a1 & DavisChip.YMASK) >>> DavisChip.YSHIFT) == 5)
+				&& ((a1 & DavisChip.POLMASK) != 0), "ON event at column 9, row 5");
+			check((s.ev.get(0)[1] == 100) && (s.ev.get(1)[1] == 100), "event timestamps");
 		}
+		final SciDVSFX10LibcaerDecoder d2 = new SciDVSFX10LibcaerDecoder(SX, SY, false, SX, SY, 0);
+		final ListSink s2 = new ListSink();
+		d2.decode(new short[] { (short) (0x1000 | 200), (short) (0x2000 | (31 << 8) | 0xFF) }, 2, s2);
+		check(s2.ev.isEmpty() && (d2.outOfRange == 2), "out-of-range row and group dropped");
+	}
 
-		// ------------------------------------------------------------------
-		// 3. Re-apply the DavisBaseCamera extractor conventions and verify.
-		// ------------------------------------------------------------------
-		int dvsCount = 0, dvsOn = 0, dvsOff = 0, resetReads = 0, signalReads = 0, sofCount = 0, eofCount = 0;
-		int dvsCoordErrors = 0, frameValueErrors = 0, scanOrderErrors = 0;
-		final int[][] resetBuffer = new int[SIZE_X][SIZE_Y];
-		final int[][] frame = new int[SIZE_X][SIZE_Y];
-		for (final int[] col : frame) {
-			java.util.Arrays.fill(col, -1);
-		}
-		int expectedDvsIdx = 0;
-		int lastApsLinear = -1;
-		int extCount = 0;
-
-		for (int i = 0; i < count; i++) {
-			final int data = addresses[i];
-
-			if ((data & DavisChip.ADDRESS_TYPE_MASK) == DavisChip.ADDRESS_TYPE_DVS) {
-				if ((data & DavisChip.EXTERNAL_INPUT_EVENT_ADDR) != 0) {
-					// External-input special event (extractor marks it special via bit 10)
-					if (extCount == 0) {
-						check(data == (DavisChip.EXTERNAL_INPUT_EVENT_ADDR + 3), "first ext event is rising (addr=" + data + ")");
-					}
-					else {
-						check(data == (DavisChip.EXTERNAL_INPUT_EVENT_ADDR + 2), "second ext event is falling (addr=" + data + ")");
-					}
-					extCount++;
-					continue;
+	static void testFrameAndExtInputThroughConverter() {
+		final Random rng = new Random(3);
+		final List<Integer> ref = new ArrayList<>();
+		ref.add(0x8000 | 1);
+		ref.add(8); // global shutter frame start
+		ref.add(0x6000 | 0x155);
+		ref.add(0x5100);
+		ref.add(14);
+		ref.add(15);
+		for (int rt = 11; rt <= 12; rt++) {
+			for (int x = 0; x < SX; x++) {
+				ref.add(rt);
+				for (int y = 0; y < SY; y++) {
+					ref.add(0x4000 | ((((x * 7) + y + (rt == 11 ? 300 : 0)) % 512) << 1));
 				}
-				// Extractor: x = sizeX-1-rawX (DVS only), y = rawY.
-				final int x = (SIZE_X - 1) - ((data & DavisChip.XMASK) >>> DavisChip.XSHIFT);
-				final int y = (data & DavisChip.YMASK) >>> DavisChip.YSHIFT;
-				final boolean on = (data & DavisChip.POLMASK) == DavisChip.POLMASK;
-				dvsCount++;
-				if (on) {
-					dvsOn++;
-				}
-				else {
-					dvsOff++;
-				}
-
-				// Recompute what the synthetic generator emitted for this DVS event.
-				final int k = expectedDvsIdx++;
-				int expX, expY, expPol;
-				if (k < dvsBefore) {
-					expX = k;
-					expY = 2 * k;
-					expPol = k & 1;
-				}
-				else if (k < (dvsBefore + dvsInterleaved)) {
-					final int r = k - dvsBefore;
-					expX = r;
-					expY = r % SIZE_Y;
-					expPol = r & 1;
-				}
-				else {
-					final int r = k - dvsBefore - dvsInterleaved;
-					expX = SIZE_X - 1 - r;
-					expY = SIZE_Y - 1 - r;
-					expPol = r & 1;
-				}
-				if ((x != expX) || (y != expY) || ((on ? 1 : 0) != expPol)) {
-					dvsCoordErrors++;
+				ref.add(13);
+				if ((x % 17) == 0) {
+					ref.add(0x8000 | (x + 2));
+					ref.add(0x1000 | (x % SY));
+					ref.add(0x2000 | (3 << 8) | 0x81);
 				}
 			}
-			else if ((data & DavisChip.ADDRESS_TYPE_MASK) == DavisChip.ADDRESS_TYPE_APS) {
-				// Extractor: APS x/y are NOT flipped.
-				final int x = (data & DavisChip.XMASK) >>> DavisChip.XSHIFT;
-				final int y = (data & DavisChip.YMASK) >>> DavisChip.YSHIFT;
-				final int readCycle = (data & DavisChip.ADC_READCYCLE_MASK) >> DavisChip.ADC_NUMBER_OF_TRAILING_ZEROS;
-				final int sample = data & DavisChip.ADC_DATA_MASK;
+		}
+		ref.add(10);
+		ref.add(3); // external input rising edge
+		final byte[] blob = toBytes(packFx10(ref, rng, 5));
+		final SciDVSFX10WordConverter conv = new SciDVSFX10WordConverter();
+		final short[] lib = convertChunked(conv, blob, rng, 70000);
+		final SciDVSFX10LibcaerDecoder dec = new SciDVSFX10LibcaerDecoder(SX, SY, false, SX, SY, 0);
+		final ListSink s = new ListSink();
+		dec.decode(lib, lib.length, s);
+		check(dec.apsFrames == 1, "one frame");
+		check(dec.apsSamples == (2L * SX * SY), "all " + (2 * SX * SY) + " samples decoded (" + dec.apsSamples + ")");
+		check((dec.apsFrameErrors == 0) && (dec.apsColumnErrors == 0), "no frame or column count errors");
+		check(dec.extInputs == 1, "external input decoded");
+		check(s.ev.get(s.ev.size() - 1)[0] == (DavisChip.EXTERNAL_INPUT_EVENT_ADDR + 3), "external input address");
+		// first sample: reset read, column 0, row 0 -> APS address with y = SY-1, x = 0
+		int firstAps = -1;
+		for (final int[] e : s.ev) {
+			if ((e[0] & DavisChip.ADDRESS_TYPE_APS) != 0) {
+				firstAps = e[0];
+				break;
+			}
+		}
+		check((firstAps != -1) && (((firstAps & DavisChip.YMASK) >>> DavisChip.YSHIFT) == (SY - 1))
+			&& (((firstAps & DavisChip.XMASK) >>> DavisChip.XSHIFT) == 0) && ((firstAps & DavisChip.ADC_DATA_MASK) == (300 << 1)),
+			"first APS sample position and value");
+	}
 
-				if (readCycle == ApsDvsEvent.ReadoutType.ResetRead.code) {
-					resetReads++;
-					resetBuffer[x][y] = sample;
-					if ((x == 0) && (y == 0)) {
-						sofCount++; // extractor: firstFrameAddress && ResetRead -> SOF flag event
-					}
-					// scan order: linear index must be strictly increasing within the frame
-					final int linear = (x * SIZE_Y) + y;
-					if (linear <= lastApsLinear) {
-						scanOrderErrors++;
-					}
-					lastApsLinear = linear;
+	static void testPythonVectors(final File dir) throws Exception {
+		final byte[] raw = Files.readAllBytes(new File(dir, "fx10_raw.bin").toPath());
+		final byte[] lib = Files.readAllBytes(new File(dir, "fx10_libcaer.bin").toPath());
+		final SciDVSFX10WordConverter conv = new SciDVSFX10WordConverter();
+		final short[] out = convertChunked(conv, raw, new Random(5), 65536);
+		final ByteBuffer lb = ByteBuffer.wrap(lib).order(ByteOrder.LITTLE_ENDIAN);
+		final short[] exp = new short[lib.length / 2];
+		lb.asShortBuffer().get(exp);
+		check(java.util.Arrays.equals(out, exp), "bit-exact with the Python reference converter (" + out.length + " / " + exp.length
+			+ " words from " + (raw.length / 4) + " wide-link words)");
+	}
+
+	static void benchmark() {
+		final Random rng = new Random(7);
+		final int words = 1 << 18; // 1 MiB transfers
+		final byte[][] bufs = new byte[16][];
+		int tick = 0;
+		for (int k = 0; k < bufs.length; k++) {
+			final int[] w = new int[words];
+			for (int i = 0; i < words; i++) {
+				w[i] = rng.nextInt(4) << 14;
+				final int r = rng.nextInt(1000);
+				if (r == 0) {
+					w[i] |= (rng.nextInt(112) << 16) | 0x2000 | (rng.nextInt(28) << 8) | (1 + rng.nextInt(255));
 				}
-				else if (readCycle == ApsDvsEvent.ReadoutType.SignalRead.code) {
-					signalReads++;
-					// Renderer CDS: displayed value = reset - signal.
-					final int val = resetBuffer[x][y] - sample;
-					frame[x][y] = val;
-					if (val != expectedSample(x, y)) {
-						frameValueErrors++;
-					}
-					if ((x == (SIZE_X - 1)) && (y == (SIZE_Y - 1))) {
-						eofCount++; // extractor: lastFrameAddress && SignalRead -> EOF flag event
-					}
+				else if (r == 1) { // monotonic timestamps with a wrap word every 2^15 ticks
+					tick++;
+					final int lib = ((tick & 0x7FFF) == 0) ? 0x7001 : (0x8000 | (tick & 0x7FFF));
+					w[i] |= ((lib >>> 9) << 16) | 0x1000 | (lib & 0x1FF);
 				}
-				else {
-					failures++;
-					System.out.println("FAIL: APS raw event with unexpected read cycle " + readCycle);
-				}
+			}
+			bufs[k] = toBytes(w);
+		}
+		final SciDVSFX10WordConverter conv = new SciDVSFX10WordConverter();
+		final SciDVSFX10LibcaerDecoder dec = new SciDVSFX10LibcaerDecoder(SX, SY, false, SX, SY, 0);
+		final SciDVSFX10LibcaerDecoder.Sink sink = (a, t) -> true;
+		for (int warm = 0; warm < 20; warm++) {
+			for (final byte[] b : bufs) {
+				dec.decode(conv.getOutput(), conv.convert(ByteBuffer.wrap(b)), sink);
+			}
+		}
+		final long t0 = System.nanoTime();
+		long bytes = 0;
+		while ((System.nanoTime() - t0) < 2_000_000_000L) {
+			for (final byte[] b : bufs) {
+				dec.decode(conv.getOutput(), conv.convert(ByteBuffer.wrap(b)), sink);
+				bytes += b.length;
+			}
+		}
+		final double s = (System.nanoTime() - t0) / 1e9;
+		System.out.println(String.format("throughput (convert + decode, 0.2 %% non-idle words, one thread): %.0f MB/s", bytes / s / 1e6));
+	}
+
+	public static void main(final String[] args) throws Exception {
+		testConverterRandomChunks();
+		testSyncBitsAndMalformed();
+		testTimestamps();
+		testGaerCoordinates();
+		testFrameAndExtInputThroughConverter();
+		boolean bench = false;
+		for (final String a : args) {
+			if ("--bench".equals(a)) {
+				bench = true;
 			}
 			else {
-				failures++;
-				System.out.println("FAIL: raw event with unknown address type: 0x" + Integer.toHexString(data));
+				testPythonVectors(new File(a));
 			}
 		}
-
-		int missingPixels = 0;
-		for (int x = 0; x < SIZE_X; x++) {
-			for (int y = 0; y < SIZE_Y; y++) {
-				if (frame[x][y] < 0) {
-					missingPixels++;
-				}
-			}
+		if (bench) {
+			benchmark();
 		}
-
-		System.out.println("SciDVS-FX10 decoder self test");
-		System.out.println("  raw events out:      " + count);
-		System.out.println("  DVS events:          " + dvsCount + " (ON=" + dvsOn + ", OFF=" + dvsOff + ")");
-		System.out.println("  APS ResetRead:       " + resetReads);
-		System.out.println("  APS SignalRead:      " + signalReads);
-		System.out.println("  SOF markers (0,0):   " + sofCount);
-		System.out.println("  EOF markers (" + (SIZE_X - 1) + "," + (SIZE_Y - 1) + "): " + eofCount);
-		System.out.println("  missing frame pixels:" + missingPixels);
-
-		check(count == ((numPixels * 2) + numDvs + numExt), "total raw event count: got " + count + ", expected " + ((numPixels * 2) + numDvs + numExt)
-			+ " (pad/bogus words must produce nothing)");
-		check(dvsCount == numDvs, "DVS count: got " + dvsCount + ", expected " + numDvs);
-		check(extCount == numExt, "external-input count: got " + extCount + ", expected " + numExt);
-		check(resetReads == numPixels, "ResetRead count: got " + resetReads + ", expected " + numPixels);
-		check(signalReads == numPixels, "SignalRead count: got " + signalReads + ", expected " + numPixels);
-		check(sofCount == 1, "exactly one SOF-generating sample, got " + sofCount);
-		check(eofCount == 1, "exactly one EOF-generating sample, got " + eofCount);
-		check(dvsCoordErrors == 0, dvsCoordErrors + " DVS events decoded to wrong x/y/polarity");
-		check(scanOrderErrors == 0, scanOrderErrors + " APS samples out of row-major scan order");
-		check(frameValueErrors == 0, frameValueErrors + " frame pixels with wrong CDS value");
-		check(missingPixels == 0, missingPixels + " frame pixels never written");
-
-		if (failures == 0) {
-			System.out.println("PASS: all checks OK");
-		}
-		else {
-			System.out.println(failures + " check(s) FAILED");
-			System.exit(1);
-		}
+		System.out.println((failures == 0 ? "PASS" : "FAILED") + ": " + (checks - failures) + "/" + checks + " checks");
+		System.exit(failures == 0 ? 0 : 1);
 	}
 }

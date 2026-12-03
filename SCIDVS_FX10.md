@@ -1,89 +1,68 @@
-# SciDVS on FX10 — jAER support
+# SciDVS-FX10 board: jAER support
 
-jAER hardware interface for the SciDVS camera driven by the Infineon EZ-USB
-FX10 (CYUSB4014) controller, replacing the FX2/FX3 + ECP3 FPGA stack.
-Firmware lives in the ModusToolbox project `~/mtw/scidvs_fx10`
-(`scidvs_vendor.h` / `scidvs_vendor.c` are the authoritative protocol map).
-
-**Device:** VID `0x152A` (Thesycon, same as all jAER cameras), PID `0x841E`
-(changed from `0x8420`, which is outside the official iniVation udev range).
+jAER hardware interface for the SciDVS-FX10 camera board: Infineon EZ-USB FX10
+(CYUSB4014) USB controller + XC7S50 FPGA running the SciDVS logic (the ECP3
+logic re-hosted). VID `0x152A`, PID `0x841E`.
 
 ## Classes
 
 | Class | Role |
 |---|---|
-| `net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10HardwareInterface` | `CypressFX3Biasgen` subclass: vendor requests, run/stop, mode select, event reader on bulk EP1-IN (0x81) |
-| `eu.seebetter.ini.chips.davis.SciDVSFX10` | Chip class (subclass of `SciDVS`, 112x126, same `SciDVSConfig` bias set) |
-| `LibUsb3HardwareInterfaceFactory` | Registers PID 0x841E (unconditional, independent of `aer.mode.gaer`) |
+| `net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10HardwareInterface` | `CypressFX3Biasgen` subclass: wide-link start, configuration, run/stop, reader on bulk EP 0x81 |
+| `...cypressfx3libusb.SciDVSFX10WordConverter` | raw 32-bit READOUT_V2 words -> 16-bit libcaer words (hardware-free) |
+| `...cypressfx3libusb.SciDVSFX10LibcaerDecoder` | libcaer words -> jAER raw addresses, same format as `SciDVSHardwareInterface` (hardware-free) |
+| `...cypressfx3libusb.SciDVSFX10DecoderSelfTest` | offline test of converter + decoder (`main`, no USB) |
+| `eu.seebetter.ini.chips.davis.SciDVSFX10` | chip class: `SciDVS` unchanged, own name/preferences |
+| `LibUsb3HardwareInterfaceFactory` | registers PID 0x841E |
 
-## How to use
+## Stream
 
-1. Make sure the udev rule for `152a:841e` is installed (see the fx10 session
-   artifact `setup-fx10-udev.sh`) so libusb can open the device without root.
-2. Build and launch:
+The FX10 clocks the FPGA with its 96 MHz wide link (request 0xC1, mode 3,
+divider 5) and streams one 32-bit little-endian word per clock on EP 0x81:
+384 MB/s, mostly idle words, over a 10 Gb/s link. In READOUT_V2 a word is an
+event word (bit 13: G-AER group/ON/OFF in bits 12:0, row in 22:16), an
+auxiliary word (bits 13:12 = 01: one libcaer word, w[8:0] = bits 8:0,
+w[15:9] = bits 22:16) or idle (bits 13:12 = 00). Bits 14/15 are the sync
+circuit, never data. The converter rebuilds the libcaer stream of the FX3/ECP3
+board and the decoder applies the FX3 SciDVS rules: DVS events, device
+timestamps with wraps and resets, external input, APS frames (reset and signal
+reads, frame/column markers).
 
-   ```sh
-   cd ~/git/jaer_scidvs/jaer
-   ant jar              # rebuilds dist/jAER.jar
-   ./jAERViewer_linux.sh
-   ```
+Reader sizing: 48 transfers x 256 KiB in flight (preferences
+`SciDVSFX10.usbBuffers`, `SciDVSFX10.usbBufferBytes`; Linux limits in-flight
+usbfs memory to 16 MB by default). Every 10 s the reader logs MB/s and its
+counters (idle/event/auxiliary/malformed words, wraps, timestamps going
+backwards, APS frames and frame/column errors, dropped events).
 
-3. In the AEViewer window select the chip class `SciDVSFX10`
-   (`AEChip` menu → select chip class; add
-   `eu.seebetter.ini.chips.davis.SciDVSFX10` to the class list the first
-   time). With the camera plugged in, the interface is found by the libusb
-   factory automatically; opening it starts streaming (jAER sends
-   `VR_RUN_STOP=1` when the viewer starts acquisition).
+## Configuration
 
-## Sending biases
+All biases and FPGA values go out as request 0xBF (module, parameter, 4 bytes
+big-endian); the firmware forwards modules 0, 1, 2, 4, 5, 6 to the FPGA.
+Module 3 (IMU, absent) and module 9 (the FPGA's FX10 bridge on this board) are
+never written; USB.Run (9/0) is sent as request 0xC0. Exposure (2/12) and
+frame interval (2/13) are scaled from microseconds to ADC-clock cycles with
+the clock read from 6/4 and 6/6, as on the FX3 board. Timestamp reset is the
+FX3 pulse 0/2 through request 0xC2.
 
-The full DAVIS-style coarse/fine bias panel from `SciDVSConfig` works
-unchanged (`HW Configuration` tab). Every bias/config write goes out as
-vendor request `0xBF VR_CHIP_CONFIG` with `wValue=moduleAddr`,
-`wIndex=paramAddr` and a 4-byte value — identical framing to the FX3
-`VR_FPGA_CONFIG`, with the SystemLogic2 module numbering preserved
-(`FPGA_CHIPBIAS = 5` is the chip-bias module; bias addresses 0–36, chip
-config 128–147, exactly as in `SciDVSConfig`).
+Never sent: 0xC1 modes 0-2 (they stop the FPGA clock and lose the chip
+configuration), other dividers, 0xB2 device reset, the dev-kit emulator
+test-pattern writes to module 5. The dev-kit 8-byte formats and the dev-kit
+rig lane map are no longer supported by this class.
 
-Writes land in a shadow table on the device (readable back via the same
-request) AND — since firmware 2026-06-11 — module-5 writes are bit-banged
-onto the bias shift-register pins (`scidvs_bias.c`: 8-bit address + 16-bit
-encoded value per bias, 56-bit chain for chip config). Out-of-range modules
-(≥8, e.g. the FPGA_USB/FPGA_ADC writes from the generic DAVIS config path)
-are silently ignored by the firmware; this is harmless.
+## Use
 
-## Capture modes (`VR_MODE_SELECT 0xC1`)
+```sh
+ant jar
+./jAERViewer_linux.sh      # select chip class eu.seebetter.ini.chips.davis.SciDVSFX10
+java -cp "dist/jAER.jar:jars/*:lib/*" \
+  net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10DecoderSelfTest [VECTOR_DIR] [--bench]
+```
 
-| Mode | Meaning |
-|---|---|
-| 0 | DVS only — synthetic raster-scan test pattern generated by the FX10 |
-| 1 | APS only — synthetic (not handled by this interface yet) |
-| 2 | G-AER capture — M0+ bit-bangs the G-AER handshake against the chip *or the FPGA emulator* (current bring-up setup) |
+`getStatistics()` returns the firmware statistics (request 0xC4, 8 x uint32;
+word 5 = mode | FPGA present bit 31 | link up bit 30).
 
-Default is mode 2 (persisted Java preference `SciDVSFX10.captureMode`;
-`SciDVSFX10HardwareInterface.setCaptureMode(int)` changes it live). Use
-mode 0 to sanity-check the USB path without a sensor: you should see a
-clean raster sweep across the 112x126 array with alternating polarity.
+## Moving to jAER main
 
-## Event format / expected view
-
-8-byte little-endian events on EP1-IN: word0 = 32-bit µs timestamp (used
-directly as the jAER timestamp; wraps after ~71 min, no unwrap in v1),
-word1 = `[31:28 type][27 pol][26:20 addr112][19:13 addr126][12:0 seq]`.
-Only type `0x0` (DVS) is rendered; type `0xF` is DMA-buffer padding emitted
-when the device ring underruns in G-AER mode and is silently skipped.
-APS / IMU / timestamp-overflow types (0x1–0x6) are not handled in v1.
-
-In the viewer the 112-valued address is jAER **x** and the 126-valued
-address is jAER **y** (the SciDVS chip class is 112 wide × 126 tall).
-
-Other caveats:
-
-- `resetTimestamps` is a no-op (device timestamp is a free-running counter,
-  no reset request in firmware v1).
-- Recording works as usual (standard jAER `.aedat` via the logging button) —
-  events are ordinary `PolarityEvent`s once extracted.
-- `VR_STATISTICS` (0xC4) is exposed as
-  `SciDVSFX10HardwareInterface.getStatistics()` → 8 uint32s:
-  eventsSent, buffersSent, overflowCount, configWrites, run, mode,
-  m0_alive, ringBuffers/fastBuffers.
+Main has no FX10 classes. Copy the four classes above plus the factory line;
+on main the decoder can be replaced by `SciDVSGaerDecoder` fed with the
+converter output.

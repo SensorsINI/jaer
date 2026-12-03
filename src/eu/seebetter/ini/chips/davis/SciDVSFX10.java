@@ -1,36 +1,31 @@
 package eu.seebetter.ini.chips.davis;
 
-import java.awt.Point;
-
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
 /**
- * SciDVS sensor on the Infineon EZ-USB FX10 controller board (VID 0x152A, PID
- * 0x8420). Identical sensor and bias set to {@link SciDVS} (the SciDVSConfig
- * SystemLogic2 module/parameter numbering is reused verbatim; the FX10
- * firmware shadow table accepts it unchanged); only the USB transport and the
- * on-the-wire event format differ, which is handled by
- * {@link net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10HardwareInterface}.
+ * SciDVS sensor on the SciDVS-FX10 camera board (Infineon EZ-USB FX10 + XC7S50
+ * FPGA running the SciDVS logic; VID 0x152A, PID 0x841E).
+ *
+ * <p>
+ * The board's FPGA produces the same libcaer stream as the FX3/ECP3 SciDVS
+ * board (carried in 32-bit wide-link words that
+ * {@link net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10HardwareInterface}
+ * converts back), and the hardware interface emits the same raw addresses as
+ * {@link net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSHardwareInterface}.
+ * This class is therefore {@link SciDVS} unchanged (geometry, bias set, APS
+ * first/last read-out pixel), with its own name so that the FX10 board keeps
+ * separate preferences.
+ * </p>
  */
-@Description("SciDVS 126x112 DVS sensor on Infineon FX10 USB controller")
+@Description("SciDVS 126x112 DVS sensor on the SciDVS-FX10 board (FX10 + FPGA)")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
 public class SciDVSFX10 extends SciDVS {
 
 	public SciDVSFX10() {
 		super();
 		setName("SciDVSFX10");
-
-		// The FX10 firmware streams APS frames row-major with the 112-valued
-		// address (jAER x) in the outer loop and the 126-valued address
-		// (jAER y) in the inner loop, so the first sample of each frame is
-		// jAER (0,0) and the last is (sizeX-1, sizeY-1) = (111,125). The
-		// DavisEventExtractor synthesizes the SOF/EOF frame markers from
-		// these two addresses (firstFrameAddress/lastFrameAddress), which is
-		// what makes the DavisRenderer display complete frames.
-		setApsFirstPixelReadOut(new Point(0, 0));
-		setApsLastPixelReadOut(new Point(getSizeX() - 1, getSizeY() - 1));
 	}
 
 	public SciDVSFX10(final HardwareInterface hardwareInterface) {
