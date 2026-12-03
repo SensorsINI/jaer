@@ -45,6 +45,7 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import eu.seebetter.ini.chips.DavisChip;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.eventio.AEDataFile;
+import net.sf.jaer.util.JaerAllowedSubclasses;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.RecordingChipDetector;
 import net.sf.jaer.eventio.aedat4.Aedat4Compression;
@@ -381,11 +382,15 @@ public final class SaveAsExportDialog extends JFrame implements PropertyChangeLi
         c.weightx = 1;
         useMarkersCb.setToolTipText("<html>Checked: export only the IN–OUT interval "
                 + "(unset IN = file start, unset OUT = EOF).<br>"
-                + "Unchecked: export the entire recording, ignoring markers.</html>");
+                + "Unchecked: export the entire recording, ignoring markers.<br>"
+                + "Multi-camera AEDAT-4: IN/OUT is this viewer's event range. "
+                + "Other cameras keep packets that overlap that time.</html>");
         applyFiltersCb.setToolTipText("<html>Checked: run the current EventFilter chain before writing "
                 + "(same as filtered re-recording).<br>"
                 + "Unchecked: write the recording as stored (AEDAT-4 copies EVTS/FRME/IMUS "
                 + "packets in file order).<br>"
+                + "A multi-camera AEDAT-4 keeps every camera. Each open viewer's chain "
+                + "runs on that camera; a camera with no viewer is copied as stored.<br>"
                 + "AEDAT-4 Save As is the preferred way to clip or filter a recording; "
                 + "the recording button still re-records at playback pace.</html>");
         applyFiltersCb.addItemListener(e -> updateFilterSummary());
@@ -1026,8 +1031,7 @@ public final class SaveAsExportDialog extends JFrame implements PropertyChangeLi
             JOptionPane.showMessageDialog(this, "No AEChip is set.", "Save As", JOptionPane.WARNING_MESSAGE);
             return false;
         }
-        AEFileInputStreamInterface stream = viewer.getAePlayer() != null
-                ? viewer.getAePlayer().getAEInputStream() : null;
+        AEFileInputStreamInterface stream = viewer.getAeFileInputStream();
         if (stream == null) {
             JOptionPane.showMessageDialog(this, "No playback file is open.", "Save As", JOptionPane.WARNING_MESSAGE);
             return false;
@@ -1066,8 +1070,120 @@ public final class SaveAsExportDialog extends JFrame implements PropertyChangeLi
             opt.aedat4EventStreamId = aedat4.getEventStreamId();
         }
         exportSourceFile = src;
+        if (opt.format == SaveAsOptions.Format.AEDAT4) {
+            opt.cameraStreams = snapshotCameraStreams(src, stream);
+        }
         updateWindowTitle();
         return true;
+    }
+
+    /**
+     * Cameras in a jAER muxed AEDAT-4, or null when Save As should write only
+     * the open stream (one camera, or stream ids that are not 0, 3, 6, …).
+     */
+    private java.util.ArrayList<SaveAsOptions.CameraStream> snapshotCameraStreams(
+            File src, AEFileInputStreamInterface stream) {
+        if (!(stream instanceof Aedat4FileInputStream)) {
+            return null;
+        }
+        java.util.List<RecordingChipDetector.StreamHint> events;
+        try {
+            events = RecordingChipDetector.listAedat4EventStreams(src);
+        } catch (RuntimeException ex) {
+            log.log(java.util.logging.Level.WARNING, "Save As could not list AEDAT-4 cameras", ex);
+            return null;
+        }
+        if (events.size() < 2) {
+            return null;
+        }
+        java.util.List<Class<? extends AEChip>> loaded = loadedChipClasses();
+        java.util.ArrayList<SaveAsOptions.CameraStream> cameras = new java.util.ArrayList<>(events.size());
+        for (RecordingChipDetector.StreamHint hint : events) {
+            SaveAsOptions.CameraStream cam = new SaveAsOptions.CameraStream();
+            cam.eventStreamId = hint.streamId;
+            cam.source = hint.source != null ? hint.source : "";
+            AEViewer bound = viewerForStream(src, hint.streamId);
+            AEChip boundChip = bound != null ? bound.getChip() : null;
+            if (boundChip != null) {
+                cam.chipClass = boundChip.getClass();
+            } else {
+                cam.chipClass = RecordingChipDetector.resolve(hint.toChipHint(), loaded);
+            }
+            if (cam.chipClass == null) {
+                JOptionPane.showMessageDialog(this,
+                        "<html>This file has several cameras, but no AEChip matches "
+                        + hint.displayLabel()
+                        + ".<br>Save As will write only the camera open in this window.</html>",
+                        "Save As", JOptionPane.WARNING_MESSAGE);
+                return null;
+            }
+            FilterChain chain = boundChip != null ? boundChip.getFilterChain() : null;
+            cam.filterChainGloballyEnabled = chain == null || chain.isFilteringEnabled();
+            cam.filterThisStream = optApplyFilters() && boundChip != null && cam.filterChainGloballyEnabled;
+            if (chain != null && cam.filterThisStream) {
+                for (EventFilter2D f : chain) {
+                    if (f != null && f.isFilterEnabled()) {
+                        cam.enabledFilterClassNames.add(f.getClass().getName());
+                    }
+                }
+            }
+            cameras.add(cam);
+        }
+        if (!SaveAsExporter.isJaerMuxLayout(cameras)) {
+            log.info("Save As: AEDAT-4 stream ids are not jAER camera slots 0, 3, 6, …; "
+                    + "exporting the open camera only");
+            return null;
+        }
+        return cameras;
+    }
+
+    private boolean optApplyFilters() {
+        return applyFiltersCb.isSelected();
+    }
+
+    private java.util.List<Class<? extends AEChip>> loadedChipClasses() {
+        java.util.List<Class<? extends AEChip>> out = new java.util.ArrayList<>();
+        java.util.List<String> names = viewer.getChipClassNames();
+        if (names == null) {
+            return out;
+        }
+        for (String name : names) {
+            try {
+                Class<?> c = JaerAllowedSubclasses.load(name, AEChip.class);
+                if (AEChip.class.isAssignableFrom(c)) {
+                    @SuppressWarnings("unchecked")
+                    Class<? extends AEChip> chipClass = (Class<? extends AEChip>) c;
+                    out.add(chipClass);
+                }
+            } catch (ClassNotFoundException e) {
+                // Menu name with no class on the classpath.
+            }
+        }
+        return out;
+    }
+
+    /** Viewer playing {@code streamId} of {@code file}, or null. */
+    private AEViewer viewerForStream(File file, int streamId) {
+        if (file == null) {
+            return null;
+        }
+        String path = file.getAbsolutePath();
+        java.util.List<AEViewer> viewers = viewer.getJaerViewer() != null
+                ? viewer.getJaerViewer().getViewers()
+                : java.util.List.of(viewer);
+        for (AEViewer v : viewers) {
+            if (v == null || v.getPlayMode() != PlayMode.PLAYBACK) {
+                continue;
+            }
+            AEFileInputStreamInterface s = v.getAeFileInputStream();
+            if (!(s instanceof Aedat4FileInputStream a4) || a4.getFile() == null) {
+                continue;
+            }
+            if (path.equals(a4.getFile().getAbsolutePath()) && a4.getEventStreamId() == streamId) {
+                return v;
+            }
+        }
+        return null;
     }
 
     private boolean outputPathInUse(File out) {
@@ -1117,11 +1233,9 @@ public final class SaveAsExportDialog extends JFrame implements PropertyChangeLi
         if (v == null || v.getPlayMode() != PlayMode.PLAYBACK) {
             return null;
         }
-        if (v.getAePlayer() != null && v.getAePlayer().getAEInputStream() != null) {
-            File streamFile = v.getAePlayer().getAEInputStream().getFile();
-            if (streamFile != null) {
-                return streamFile;
-            }
+        AEFileInputStreamInterface s = v.getAeFileInputStream();
+        if (s != null && s.getFile() != null) {
+            return s.getFile();
         }
         return v.getInputFile();
     }

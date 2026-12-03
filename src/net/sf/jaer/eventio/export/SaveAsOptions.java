@@ -108,6 +108,26 @@ public final class SaveAsOptions {
     public long rangeEnd = Long.MAX_VALUE;
     public Integer aedat4EventStreamId;
     public Class<? extends AEChip> chipClass;
+    /**
+     * Every EVTS camera in a jAER muxed AEDAT-4 ({@code 0,3,6,…}), or null to
+     * export only {@link #aedat4EventStreamId}. AEDAT-4 Save As writes all of
+     * them; a camera with an open viewer is filtered by that viewer's chain.
+     */
+    public java.util.ArrayList<CameraStream> cameraStreams;
+
+    /**
+     * One camera in a muxed AEDAT-4. Filled on the EDT when Save starts.
+     */
+    public static final class CameraStream {
+        public int eventStreamId;
+        /** infoNode {@code source}, kept on the exported stream. */
+        public String source = "";
+        public Class<? extends AEChip> chipClass;
+        /** Run this camera's enabled filters. False copies its packets as stored. */
+        public boolean filterThisStream;
+        public boolean filterChainGloballyEnabled = true;
+        public java.util.ArrayList<String> enabledFilterClassNames = new java.util.ArrayList<>();
+    }
     public boolean filterChainGloballyEnabled = true;
     /**
      * Fully-qualified class names of filters that were enabled on the playback

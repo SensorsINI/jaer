@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.List;
 
 import org.junit.Test;
 
@@ -29,6 +30,22 @@ public class SaveAsExporterTest {
         assertEquals(0, SaveAsExporter.clipProgressPercent(0, 100, 0));
         assertEquals(25, SaveAsExporter.clipProgressPercent(0, 100, 25));
         assertEquals(99, SaveAsExporter.clipProgressPercent(0, 100, 100));
+    }
+
+    @Test
+    public void jaerMuxLayoutIsContiguousCameraSlots() {
+        assertFalse(SaveAsExporter.isJaerMuxLayout(null));
+        assertFalse(SaveAsExporter.isJaerMuxLayout(List.of(camera(0))));
+        assertTrue(SaveAsExporter.isJaerMuxLayout(List.of(camera(0), camera(3))));
+        assertTrue(SaveAsExporter.isJaerMuxLayout(List.of(camera(3), camera(0), camera(6))));
+        assertFalse(SaveAsExporter.isJaerMuxLayout(List.of(camera(0), camera(1))));
+        assertFalse(SaveAsExporter.isJaerMuxLayout(List.of(camera(0), camera(6))));
+    }
+
+    private static SaveAsOptions.CameraStream camera(int eventStreamId) {
+        SaveAsOptions.CameraStream cam = new SaveAsOptions.CameraStream();
+        cam.eventStreamId = eventStreamId;
+        return cam;
     }
 
     @Test

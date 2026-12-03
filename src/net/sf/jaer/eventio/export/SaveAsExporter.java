@@ -5,8 +5,13 @@ import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -34,6 +39,7 @@ import net.sf.jaer.event.TypedDataPacket;
 import net.sf.jaer.eventio.AEFileInputStream;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEDZOutputStream;
+import net.sf.jaer.eventio.aedat4.Aedat4CameraTrack;
 import net.sf.jaer.eventio.aedat4.Aedat4FileInputStream;
 import net.sf.jaer.eventio.aedat4.Aedat4FileOutputStream;
 import net.sf.jaer.eventio.aedat4.Aedat4LossyTimeBins;
@@ -141,6 +147,9 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
         beginPrep("Starting export…");
         AEChip chip = constructHeadlessChip(options.chipClass);
         AEFileInputStreamInterface stream = null;
+        final List<AEChip> extraChips = new ArrayList<>();
+        final List<AEFileInputStreamInterface> extraStreams = new ArrayList<>();
+        List<MuxCamera> muxCameras = null;
         final String sourceFileInfo = options.sourceFileInfo != null ? options.sourceFileInfo : "";
         CsvEventSink csv = null;
         DsecHdf5AEOutputStream h5 = null;
@@ -195,9 +204,14 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
                     ? ((DavisBaseCamera) chip).getApsFirstPixelReadOut() : null);
             final Point apsLast = copyPoint(chip instanceof DavisBaseCamera
                     ? ((DavisBaseCamera) chip).getApsLastPixelReadOut() : null);
-            log.info(String.format("Save As %s (background): events [%d, %d) of %d, filters=%s, markers=%s, source=%s",
+            final boolean multiCameras = options.format == SaveAsOptions.Format.AEDAT4
+                    && isJaerMuxLayout(options.cameraStreams)
+                    && stream instanceof Aedat4FileInputStream;
+            log.info(String.format("Save As %s (background): events [%d, %d) of %d, filters=%s, markers=%s, cameras=%s, source=%s",
                     options.format, start, end, stream.size(),
-                    options.applyEventFilters, options.useInOutMarkers, options.sourceFile.getName()));
+                    options.applyEventFilters, options.useInOutMarkers,
+                    multiCameras ? options.cameraStreams.size() : 1,
+                    options.sourceFile.getName()));
             File source = options.sourceFile;
             if (options.format == SaveAsOptions.Format.CSV) {
                 csv = new CsvEventSink(options.outputFile, options.csvFormatter, source);
@@ -222,12 +236,22 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
                         log.log(Level.FINE, "No absolute start time for AEDAT-4 export", e);
                     }
                 }
-                aedat4 = new Aedat4FileOutputStream(options.outputFile, chip, options.aedat4Compression, baseUs,
-                        stream.getZoneId(),
-                        options.lossyTimeBins
-                                ? net.sf.jaer.eventio.aedat4.Aedat4LossyTimeBins.clampShift(options.lossyTimeShift)
-                                : net.sf.jaer.eventio.aedat4.Aedat4LossyTimeBins.SHIFT_OFF,
-                        options.lossyTimeBins && options.lossyCollapsePolarities);
+                int lossyShift = options.lossyTimeBins
+                        ? Aedat4LossyTimeBins.clampShift(options.lossyTimeShift)
+                        : Aedat4LossyTimeBins.SHIFT_OFF;
+                boolean collapse = options.lossyTimeBins && options.lossyCollapsePolarities;
+                if (multiCameras) {
+                    muxCameras = prepareMuxCameras((Aedat4FileInputStream) stream, chip, extraChips);
+                    List<Aedat4CameraTrack> tracks = new ArrayList<>(muxCameras.size());
+                    for (MuxCamera cam : muxCameras) {
+                        tracks.add(cam.track);
+                    }
+                    aedat4 = new Aedat4FileOutputStream(options.outputFile, tracks, options.aedat4Compression,
+                            baseUs, stream.getZoneId(), lossyShift, collapse);
+                } else {
+                    aedat4 = new Aedat4FileOutputStream(options.outputFile, chip, options.aedat4Compression, baseUs,
+                            stream.getZoneId(), lossyShift, collapse);
+                }
             }
             if (options.writeImu) {
                 imu = new ImuCsvSink(options.imuFile(), source);
@@ -259,7 +283,9 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
                 beginPrep("Exporting…");
                 Thread.currentThread().setPriority(Thread.MIN_PRIORITY);
             }
-            if (aedat4 != null && sourceIsAedat4) {
+            if (muxCameras != null && aedat4 != null) {
+                exportAedat4Cameras(muxCameras, (Aedat4FileInputStream) stream, aedat4, extraStreams, start, end);
+            } else if (aedat4 != null && sourceIsAedat4) {
                 exportAedat4RecordOrder((Aedat4FileInputStream) stream, aedat4, chip, chain, start, end);
             }
             while (!isCancelled() && !(aedat4 != null && sourceIsAedat4)) {
@@ -422,6 +448,19 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
                     log.log(Level.WARNING, "Could not close Save As source stream", e);
                 }
             }
+            for (AEFileInputStreamInterface extra : extraStreams) {
+                if (extra == null || extra == stream) {
+                    continue;
+                }
+                try {
+                    extra.close();
+                } catch (Exception e) {
+                    log.log(Level.WARNING, "Could not close Save As camera stream", e);
+                }
+            }
+            for (AEChip extraChip : extraChips) {
+                cleanupHeadlessChip(extraChip);
+            }
             cleanupHeadlessChip(chip);
         }
     }
@@ -432,10 +471,14 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
      * the playback chip's enabled flags instead so Save As matches the dialog.
      */
     private void prepareExportFilters(FilterChain chain) {
+        prepareExportFilters(chain, options.enabledFilterClassNames);
+    }
+
+    private void prepareExportFilters(FilterChain chain, List<String> enabledNames) {
         chain.initFilters();
         java.util.HashSet<String> on = new java.util.HashSet<>();
-        if (options.enabledFilterClassNames != null) {
-            on.addAll(options.enabledFilterClassNames);
+        if (enabledNames != null) {
+            on.addAll(enabledNames);
         }
         if (!on.isEmpty()) {
             for (EventFilter2D f : chain) {
@@ -669,7 +712,7 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
                                 in.readUncompressedPayload(packet), packet.numElements,
                                 packet.fileUnixStart(baseUnixUs), packet.fileUnixEnd(baseUnixUs));
                     } else {
-                        writeRecordedEvents(in, out, chip, chain, filter, packet, start, end);
+                        writeRecordedEvents(in, out, chip, chain, filter, packet, start, end, 0);
                     }
                     long pos = Math.min(clipEndExclusive, packet.firstEventIndex + packet.numElements);
                     covered = Math.max(covered, Math.max(0L, pos - clipStart));
@@ -681,7 +724,8 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
 
     private void writeRecordedEvents(Aedat4FileInputStream in, Aedat4FileOutputStream out,
             AEChip chip, FilterChain chain, boolean filter,
-            Aedat4FileInputStream.RecordedPacket packet, long start, long end) throws IOException {
+            Aedat4FileInputStream.RecordedPacket packet, long start, long end, int trackIndex)
+            throws IOException {
         AEPacketRaw raw = in.extractRecordedEvents(packet, start, end);
         if (raw == null || raw.getNumEvents() == 0) {
             return;
@@ -698,7 +742,189 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
             }
         }
         markOutOfBounds(bundle, chip);
-        out.writeBundle(polarityOnly(toTypedBundle(bundle, null, chip, true)), true);
+        out.writeBundle(polarityOnly(toTypedBundle(bundle, null, chip, true)), true, trackIndex);
+    }
+
+    /**
+     * True when {@code cameras} are jAER synchronized slots {@code 0, 3, 6, …}
+     * with no gaps. Other id layouts stay on the single-camera Save As path.
+     */
+    static boolean isJaerMuxLayout(List<SaveAsOptions.CameraStream> cameras) {
+        if (cameras == null || cameras.size() < 2) {
+            return false;
+        }
+        int[] ids = new int[cameras.size()];
+        for (int i = 0; i < cameras.size(); i++) {
+            SaveAsOptions.CameraStream cam = cameras.get(i);
+            if (cam == null) {
+                return false;
+            }
+            ids[i] = cam.eventStreamId;
+        }
+        Arrays.sort(ids);
+        for (int i = 0; i < ids.length; i++) {
+            if (ids[i] != i * Aedat4CameraTrack.STREAMS_PER_CAMERA) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Headless chip and track for each camera. The already-open stream is reused
+     * for its camera; other cameras are opened later so a header failure does
+     * not leave extra files mapped.
+     */
+    private List<MuxCamera> prepareMuxCameras(Aedat4FileInputStream primary, AEChip primaryChip,
+            List<AEChip> extraChips) throws IOException {
+        List<SaveAsOptions.CameraStream> specs = new ArrayList<>(options.cameraStreams);
+        specs.sort(Comparator.comparingInt(s -> s.eventStreamId));
+        List<MuxCamera> cams = new ArrayList<>(specs.size());
+        for (SaveAsOptions.CameraStream spec : specs) {
+            int trackIndex = spec.eventStreamId / Aedat4CameraTrack.STREAMS_PER_CAMERA;
+            boolean primaryCam = spec.eventStreamId == primary.getEventStreamId();
+            AEChip camChip = primaryChip;
+            if (!primaryCam) {
+                if (spec.chipClass == null) {
+                    throw new IOException("No AEChip for AEDAT-4 stream " + spec.eventStreamId);
+                }
+                camChip = constructHeadlessChip(spec.chipClass);
+                if (camChip.getEventExtractor() != null) {
+                    camChip.getEventExtractor().setSubsamplingEnabled(false);
+                }
+                extraChips.add(camChip);
+            }
+            FilterChain chain = null;
+            if (spec.filterThisStream && options.applyEventFilters) {
+                chain = camChip.getFilterChain();
+                if (chain != null) {
+                    chain.setFilteringEnabled(spec.filterChainGloballyEnabled);
+                    prepareExportFilters(chain, spec.enabledFilterClassNames);
+                }
+            }
+            String source = spec.source != null && !spec.source.isEmpty()
+                    ? spec.source
+                    : camChip.getClass().getSimpleName();
+            Aedat4CameraTrack track = new Aedat4CameraTrack(camChip, source, null, trackIndex);
+            MuxCamera cam = new MuxCamera(spec, camChip, track, chain);
+            if (primaryCam) {
+                cam.in = primary;
+            }
+            cams.add(cam);
+            log.info(String.format("Save As camera stream %d %s track %d filters=%s",
+                    spec.eventStreamId, source, trackIndex, chain != null));
+        }
+        return cams;
+    }
+
+    /**
+     * Write every camera in record order. An open viewer's filters rewrite that
+     * camera's EVTS packets. Other packets are copied with their stream ids.
+     */
+    private void exportAedat4Cameras(List<MuxCamera> cams, Aedat4FileInputStream primary,
+            Aedat4FileOutputStream out, List<AEFileInputStreamInterface> extraStreams,
+            long start, long end) throws IOException {
+        beginPrep("Opening cameras…");
+        for (MuxCamera cam : cams) {
+            if (cam.in != null) {
+                continue;
+            }
+            AEFileInputStreamInterface opened;
+            try {
+                opened = cam.chip.openDetachedFileInputStream(
+                        options.sourceFile, cam.spec.eventStreamId, new OpenProgress());
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Save As interrupted while opening stream " + cam.spec.eventStreamId, ie);
+            }
+            if (!(opened instanceof Aedat4FileInputStream aedat4)) {
+                if (opened != null) {
+                    opened.close();
+                }
+                throw new IOException("Save As expected AEDAT-4 for stream " + cam.spec.eventStreamId);
+            }
+            aedat4.setRepeat(false);
+            aedat4.setNonMonotonicTimeExceptionsChecked(false);
+            cam.in = aedat4;
+            extraStreams.add(aedat4);
+        }
+        beginPrep("Sorting packets…");
+        Map<Long, MuxPacket> byOffset = new HashMap<>();
+        for (MuxCamera cam : cams) {
+            if (isCancelled()) {
+                throw new CancellationException("Save As cancelled");
+            }
+            for (Aedat4FileInputStream.RecordedPacket packet : cam.in.packetsInRecordOrder()) {
+                MuxPacket prev = byOffset.get(packet.payloadOffset);
+                MuxPacket next = new MuxPacket(packet, cam);
+                if (prev == null || (packetBelongsTo(packet, cam) && !packetBelongsTo(prev.packet, prev.cam))) {
+                    byOffset.put(packet.payloadOffset, next);
+                }
+            }
+        }
+        List<MuxPacket> packets = new ArrayList<>(byOffset.values());
+        packets.sort(Comparator.comparingLong(p -> p.packet.payloadOffset));
+        initClipProgress(0, packets.size(), packets.size());
+        log.info(String.format("Save As AEDAT-4 cameras: %d packets, events [%d, %d) on the open camera",
+                packets.size(), start, end));
+        publishStatus(String.format("Copying %,d packets…", packets.size()), true);
+        Thread.currentThread().setPriority(Thread.MIN_PRIORITY);
+        int copied = 0;
+        int seen = 0;
+        for (MuxPacket item : packets) {
+            if (isCancelled()) {
+                throw new CancellationException("Save As cancelled");
+            }
+            seen++;
+            covered = seen;
+            Aedat4FileInputStream.RecordedPacket packet = item.packet;
+            MuxCamera cam = item.cam;
+            boolean primaryCam = cam.in == primary;
+            boolean keep = primaryCam
+                    ? cam.in.inEventIndexRange(packet, start, end)
+                    : primary.timeOverlapsEventIndexRange(packet.unixStart, packet.unixEnd, start, end);
+            if (!keep) {
+                continue;
+            }
+            copied++;
+            if (outputStartNs == 0L) {
+                publishStatus(String.format("Copying packet %,d / %,d…", copied, packets.size()), copied == 1);
+            }
+            long baseUnixUs = cam.in.getBaseUnixUs();
+            if (packet.kind == Aedat4FileInputStream.RecordedPacket.Kind.EVENTS) {
+                ensureOutputClock();
+                boolean filter = cam.chain != null;
+                boolean sameLossy = cam.in.getLossyTimeShift() == out.getLossyTimeShift()
+                        && cam.in.isLossyCollapsePolarities() == out.isLossyCollapsePolarities();
+                boolean copyBytes = !filter && sameLossy
+                        && (!primaryCam || packet.eventsFullyInside(start, end));
+                if (copyBytes) {
+                    eventsIn += packet.numElements;
+                    out.writeCopiedPacket(packet.streamId, cam.in.readUncompressedPayload(packet),
+                            packet.numElements, packet.fileUnixStart(baseUnixUs), packet.fileUnixEnd(baseUnixUs));
+                } else {
+                    long evStart = primaryCam ? start : 0L;
+                    long evEnd = primaryCam ? end : Long.MAX_VALUE;
+                    writeRecordedEvents(cam.in, out, cam.chip, cam.chain, filter, packet, evStart, evEnd,
+                            cam.trackIndex);
+                }
+            } else {
+                int streamId = packet.kind == Aedat4FileInputStream.RecordedPacket.Kind.FRAME
+                        ? cam.track.framesStreamId()
+                        : cam.track.imuStreamId();
+                out.writeCopiedPacket(streamId, cam.in.readUncompressedPayload(packet), packet.numElements,
+                        packet.fileUnixStart(baseUnixUs), packet.fileUnixEnd(baseUnixUs));
+            }
+            reportUi(false, out.getEventsWritten(), 0);
+        }
+    }
+
+    /** True when {@code packet} is this camera's EVTS, FRME, or IMUS id. */
+    private static boolean packetBelongsTo(Aedat4FileInputStream.RecordedPacket packet, MuxCamera cam) {
+        int base = cam.trackIndex * Aedat4CameraTrack.STREAMS_PER_CAMERA;
+        return packet.streamId == base
+                || packet.streamId == base + 1
+                || packet.streamId == base + 2;
     }
 
     /** Drop frames/IMU decoded from mixed APS samples; those stay as copied FRME/IMUS. */
@@ -1330,6 +1556,35 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
             c.close();
         } catch (Exception e) {
             log.log(Level.WARNING, "Error closing export sink", e);
+        }
+    }
+
+    /** One camera in a muxed AEDAT-4 export. */
+    private static final class MuxCamera {
+        final SaveAsOptions.CameraStream spec;
+        final AEChip chip;
+        final Aedat4CameraTrack track;
+        final FilterChain chain;
+        final int trackIndex;
+        Aedat4FileInputStream in;
+
+        MuxCamera(SaveAsOptions.CameraStream spec, AEChip chip, Aedat4CameraTrack track, FilterChain chain) {
+            this.spec = spec;
+            this.chip = chip;
+            this.track = track;
+            this.chain = chain;
+            this.trackIndex = track.index;
+        }
+    }
+
+    /** One recorded packet plus the camera that should write it. */
+    private static final class MuxPacket {
+        final Aedat4FileInputStream.RecordedPacket packet;
+        final MuxCamera cam;
+
+        MuxPacket(Aedat4FileInputStream.RecordedPacket packet, MuxCamera cam) {
+            this.packet = packet;
+            this.cam = cam;
         }
     }
 

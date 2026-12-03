@@ -179,6 +179,19 @@ public class Aedat4FileOutputStream implements Closeable {
                 lossyTimeShift, collapsePolarities);
     }
 
+    /**
+     * Muxed cameras in one file. {@code tracks} are frozen (source labels, sizes,
+     * stream bases {@code 3i}). Shared {@code baseUnixUs} and recording zone.
+     */
+    public Aedat4FileOutputStream(File file, List<Aedat4CameraTrack> tracks, int compression,
+            long baseUnixUs, java.time.ZoneId recordingTimeZone, int lossyTimeShift,
+            boolean collapsePolarities) throws IOException {
+        this(new FileOutputStream(file),
+                tracks == null || tracks.isEmpty() ? null : tracks.get(0).chip,
+                compression, baseUnixUs, firstSnapshot(tracks), true, tracks, recordingTimeZone,
+                lossyTimeShift, collapsePolarities);
+    }
+
     public Aedat4FileOutputStream(FileOutputStream outputStream, AEChip chip, int compression, long baseUnixUs)
             throws IOException {
         this(outputStream, chip, compression, baseUnixUs, null, false);

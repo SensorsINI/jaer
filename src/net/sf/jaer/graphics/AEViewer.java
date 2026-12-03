@@ -7159,7 +7159,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             biasesToggleButton.setEnabled(true);
         }
         closeMenuItem.setEnabled(true);
-        saveAsMenuItem.setEnabled(yes);
+        saveAsMenuItem.setEnabled(yes && getAeFileInputStream() != null);
         showFileInfoMenuItem.setEnabled(yes && isShowFileInfoAvailable());
         if (measureClockDriftMenuItem != null) {
             measureClockDriftMenuItem.setEnabled(yes && isMeasureClockDriftAvailable());
@@ -9779,7 +9779,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 java.awt.event.InputEvent.CTRL_DOWN_MASK | java.awt.event.InputEvent.SHIFT_DOWN_MASK));
         saveAsMenuItem.setMnemonic('A');
         saveAsMenuItem.setText("Save As...");
-        saveAsMenuItem.setToolTipText("Export the open recording to AEDAT-4, CSV/text, or DSEC HDF5 (playback only)");
+        saveAsMenuItem.setToolTipText("<html>Export the open recording to AEDAT-4, CSV/text, or DSEC HDF5 (playback only).<br>"
+                + "A synchronized multi-camera AEDAT-4 keeps every camera. "
+                + "Each open viewer's EventFilters run on that camera's events.</html>");
         saveAsMenuItem.setEnabled(false);
         saveAsMenuItem.addActionListener(new java.awt.event.ActionListener() {
             public void actionPerformed(java.awt.event.ActionEvent evt) {
@@ -15377,8 +15379,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         }
 
         private void updateSaveAsMenuItemEnabled() {
+            // getAePlayer() is SyncPlayer while several viewers are synchronized,
+            // and that player has no file. This window's stream is what Save As reads.
             saveAsMenuItem.setEnabled(getPlayMode() == PlayMode.PLAYBACK
-                    && getAePlayer() != null && getAePlayer().getAEInputStream() != null);
+                    && getAeFileInputStream() != null);
         }
 
         private void stopVideoExportMenuItemActionPerformed(java.awt.event.ActionEvent evt) {

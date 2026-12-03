@@ -1292,13 +1292,15 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         int n = eventRefs.length + frameRefs.length + imuRefs.length;
         ArrayList<RecordedPacket> out = new ArrayList<>(n);
         for (PacketRef r : eventRefs) {
-            out.add(new RecordedPacket(RecordedPacket.Kind.EVENTS, r));
+            out.add(new RecordedPacket(RecordedPacket.Kind.EVENTS, r, r.streamId));
         }
+        int frameId = frameStreamId >= 0 ? frameStreamId : Aedat4FileOutputStream.STREAM_FRAMES;
         for (PacketRef r : frameRefs) {
-            out.add(new RecordedPacket(RecordedPacket.Kind.FRAME, r));
+            out.add(new RecordedPacket(RecordedPacket.Kind.FRAME, r, frameId));
         }
+        int imuId = imuStreamId >= 0 ? imuStreamId : Aedat4FileOutputStream.STREAM_IMU;
         for (PacketRef r : imuRefs) {
-            out.add(new RecordedPacket(RecordedPacket.Kind.IMU, r));
+            out.add(new RecordedPacket(RecordedPacket.Kind.IMU, r, imuId));
         }
         out.sort(Comparator.comparingLong(p -> p.payloadOffset));
         return out;
@@ -1373,6 +1375,25 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         return packet.unixEnd >= t0 && packet.unixStart <= t1;
     }
 
+    /**
+     * True when {@code [unixStart, unixEnd]} overlaps the time of event indices
+     * {@code [start, end)} on this camera. Other cameras in the same file share
+     * that clock, so Save As can keep their packets for this viewer's IN/OUT.
+     */
+    public boolean timeOverlapsEventIndexRange(long unixStart, long unixEnd, long start, long end) {
+        boolean wholeFile = start <= 0 && (end == Long.MAX_VALUE || (size() > 0 && end >= size()));
+        if (wholeFile) {
+            return true;
+        }
+        if (end <= start) {
+            return false;
+        }
+        long t0 = timestampApproxLong(start);
+        long last = Math.max(start, end - 1);
+        long t1 = timestampApproxLong(Math.min(last, Math.max(0L, size() - 1)));
+        return unixEnd >= t0 && unixStart <= t1;
+    }
+
     private static PacketRef refOf(RecordedPacket packet) {
         return new PacketRef(packet.payloadOffset, packet.payloadSize, packet.unixStart, packet.unixEnd,
                 packet.numElements, packet.firstEventIndex);
@@ -1394,8 +1415,10 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
         public final long numElements;
         public final long firstEventIndex;
         public final long wrapOffset;
+        /** AEDAT-4 stream id (EVTS {@code 3i}, FRME {@code 3i+1}, IMUS {@code 3i+2}). */
+        public final int streamId;
 
-        RecordedPacket(Kind kind, PacketRef r) {
+        RecordedPacket(Kind kind, PacketRef r, int streamId) {
             this.kind = kind;
             this.payloadOffset = r.payloadOffset;
             this.payloadSize = r.payloadSize;
@@ -1404,6 +1427,7 @@ public class Aedat4FileInputStream implements AEFileInputStreamInterface {
             this.numElements = r.numElements;
             this.firstEventIndex = r.firstEventIndex;
             this.wrapOffset = r.wrapOffset;
+            this.streamId = streamId;
         }
 
         /**
