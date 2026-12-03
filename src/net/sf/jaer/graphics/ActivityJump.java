@@ -1,5 +1,9 @@
 package net.sf.jaer.graphics;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 /**
  * Jump targets on a log-relative event-rate sparkline.
  * <p>
@@ -154,6 +158,28 @@ public final class ActivityJump {
             prevHigh = high;
         }
         return forward ? null : bestBack;
+    }
+
+    /**
+     * Every coarse landing, earliest first. Empty when {@code rates} has no rise
+     * at {@code threshold}. The same edges Shift+J walks one at a time.
+     */
+    public static List<Hit> hits(float[] rates, long startUs, long durationUs, float threshold) {
+        if (rates == null || rates.length < 2 || durationUs <= 0L) {
+            return List.of();
+        }
+        float th = clampThreshold(threshold);
+        int n = rates.length;
+        List<Hit> out = new ArrayList<>();
+        boolean prevHigh = false;
+        for (int i = 1; i < n; i++) {
+            boolean high = rise(rates, i) >= th;
+            if (high && !prevHigh) {
+                out.add(new Hit(i, timeOfBin(i - 1, startUs, durationUs, n)));
+            }
+            prevHigh = high;
+        }
+        return Collections.unmodifiableList(out);
     }
 
     /** Start of bin {@code bin}, or {@code startUs + durationUs} when {@code bin} is past the last bin. */

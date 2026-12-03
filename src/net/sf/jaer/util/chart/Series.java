@@ -80,9 +80,10 @@ public class Series {
 	synchronized public void add(float x, float y) {
 		// data is added here and drained by the draw method as it is copied to the opengl buffer
 		assert dimension == 2;
-		if (cache.position() >= (cache.capacity() - 2)) {
-			return; // have to wait and drop some data
-			// TODO when we render from the buffer, we need to clear the buffer here or set position to 0
+		// Room for one more point. The old test used ">=" and dropped the last point,
+		// so a 2-point series (a fitted line) never drew.
+		if (cache.remaining() < 2) {
+			return;
 		}
 		cache.put(x);
 		cache.put(y);
@@ -93,8 +94,8 @@ public class Series {
 	 */
 	synchronized public void add(float x, float y, float z) {
 		assert dimension == 3;
-		if (cache.position() >= (cache.capacity() - 3)) {
-			return; // have to wait and drop some data
+		if (cache.remaining() < 3) {
+			return;
 		}
 		cache.put(x);
 		cache.put(y);
@@ -176,8 +177,8 @@ public class Series {
 		}
 
 		/* bind to gl object if necessary (implicit 2nd phase constructor) */
+		gl.glEnableClientState(GLPointerFunc.GL_VERTEX_ARRAY);
 		if (this.gl == null) {
-			gl.glEnableClientState(GLPointerFunc.GL_VERTEX_ARRAY);
 			int[] bufferIds = new int[1];
 			if (hasBufferExtension) {
 				gl.glGenBuffers(1, bufferIds, 0);   // create buffer id
@@ -244,6 +245,10 @@ public class Series {
 		}
 		checkGLError(this.gl, glu, "after Series draw");
 		clearEnabled = false;
+		// A bound array buffer makes the chart's glyph quads miss the labels.
+		if (hasBufferExtension) {
+			gl.glBindBuffer(GL.GL_ARRAY_BUFFER, 0);
+		}
 	}
 
 	public int getCapacity() {

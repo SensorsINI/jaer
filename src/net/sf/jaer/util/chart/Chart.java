@@ -44,6 +44,13 @@ public abstract class Chart extends GLJPanel {
 	protected GLU glu;
 	/** The insets, top left bottom right. */
 	protected Insets insets = new Insets(10, 10, 10, 10);
+	/** Title size in points. The lag plot sets this to match its axis labels. */
+	private int titleFontSize = 16;
+
+	/** Point size of the chart title. Takes effect the next time the chart is shown. */
+	public void setTitleFontSize(int titleFontSize) {
+		this.titleFontSize = Math.max(8, titleFontSize);
+	}
 	/** The area to draw the chart body. */
 	protected Rectangle bodyArea;
 
@@ -133,6 +140,51 @@ public abstract class Chart extends GLJPanel {
 	protected abstract void drawDecoration(GL2 gl);
 
 	/**
+	 * Glyph quads, not vertex arrays. A series leaves an array buffer bound, and
+	 * {@code glDrawArrays(GL_QUADS)} then paints the labels off-screen.
+	 */
+	protected static TextRenderer newLabelRenderer(Font font) {
+		TextRenderer renderer = new TextRenderer(font, true, true);
+		renderer.setUseVertexArrays(false);
+		return renderer;
+	}
+
+	/** Drop a series vertex buffer so the next glyph quad is not read from it. */
+	protected static void releaseSeriesBuffer(GL2 gl) {
+		gl.glBindBuffer(GL.GL_ARRAY_BUFFER, 0);
+	}
+
+	/** Foreground, or white-on-dark / black-on-light when the two colors are too close. */
+	protected void applyLabelColor(TextRenderer renderer) {
+		float[] fg = new float[4];
+		float[] bg = new float[4];
+		getForeground().getRGBComponents(fg);
+		getBackground().getRGBComponents(bg);
+		float contrast = Math.abs(fg[0] - bg[0]) + Math.abs(fg[1] - bg[1]) + Math.abs(fg[2] - bg[2]);
+		if (contrast < 0.45f) {
+			if (bg[0] + bg[1] + bg[2] < 1.5f) {
+				renderer.setColor(1f, 1f, 1f, 1f);
+			} else {
+				renderer.setColor(0f, 0f, 0f, 1f);
+			}
+			return;
+		}
+		renderer.setColor(fg[0], fg[1], fg[2], fg[3] == 0f ? 1f : fg[3]);
+	}
+
+	protected static int surfaceWidth(GL2 gl, int fallback) {
+		int[] vp = new int[4];
+		gl.glGetIntegerv(GL.GL_VIEWPORT, vp, 0);
+		return vp[2] > 0 ? vp[2] : fallback;
+	}
+
+	protected static int surfaceHeight(GL2 gl, int fallback) {
+		int[] vp = new int[4];
+		gl.glGetIntegerv(GL.GL_VIEWPORT, vp, 0);
+		return vp[3] > 0 ? vp[3] : fallback;
+	}
+
+	/**
 	 * The OpenGL Renderer class for chart objects.
 	 */
 	public class Renderer implements GLEventListener {
@@ -151,13 +203,17 @@ public abstract class Chart extends GLJPanel {
 			running = true;
 			GL2 gl = drawable.getGL().getGL2();
 
-			// background color
+			// background color. getColorComponents leaves alpha at 0, and a GLJPanel
+			// then composites the labels away.
 			float[] bg = new float[4];
-			getBackground().getColorComponents(bg);
+			getBackground().getRGBComponents(bg);
+			if (bg[3] == 0f) {
+				bg[3] = 1f;
+			}
 			gl.glClearColor(bg[0], bg[1], bg[2], bg[3]);
 
 			// title
-			titleRenderer = new TextRenderer(new Font("Helvetica", Font.PLAIN, 16));
+			titleRenderer = newLabelRenderer(new Font("SansSerif", Font.PLAIN, titleFontSize));
 			Rectangle2D bounds = titleRenderer.getBounds(title);
 			titleArea = new Rectangle((int) bounds.getWidth(), (int) bounds.getHeight());
 
@@ -180,7 +236,7 @@ public abstract class Chart extends GLJPanel {
 			Insets insets = getInsets();
 			bodyArea = new Rectangle(insets.left, insets.bottom, width - insets.left - insets.right, height - insets.bottom - insets.top);
 			// layout title
-			titleArea.x = (width - titleArea.width) / 2;
+			titleArea.x = Math.max(4, (width - titleArea.width) / 2);
 			titleArea.y = height - (insets.top / 2) - titleArea.height;
 			bodyArea.height -= titleArea.height;
 
@@ -199,31 +255,34 @@ public abstract class Chart extends GLJPanel {
 		 */
 		@Override
 		public void display(GLAutoDrawable drawable) {
-                        drawable.getContext().makeCurrent();
+			drawable.getContext().makeCurrent();
 			GL2 gl = drawable.getGL().getGL2();
 			gl.glClear(GL.GL_COLOR_BUFFER_BIT);
 			gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
 			gl.glLoadIdentity();
 
-			// title
-			titleRenderer.beginRendering(getWidth(), getHeight());
-			titleRenderer.setColor(getForeground());
-			titleRenderer.draw(title, titleArea.x, titleArea.y);
-			titleRenderer.endRendering();
-
-			// decoration (axes, etc.)
-			drawDecoration(gl);
-
-			/* draw body */
-			gl.glTranslated(bodyArea.x, bodyArea.y, 0);
-			gl.glScaled(bodyArea.width, bodyArea.height, 1);
-			// draw background
-			gl.glCallList(gridId);
-
-			/* draw series */
-			for (Category category : categories) {
-				category.draw(gl);
+			/* draw body first so a series buffer cannot steal the label quads */
+			if (bodyArea != null) {
+				gl.glPushMatrix();
+				gl.glTranslated(bodyArea.x, bodyArea.y, 0);
+				gl.glScaled(bodyArea.width, bodyArea.height, 1);
+				gl.glCallList(gridId);
+				for (Category category : categories) {
+					category.draw(gl);
+				}
+				gl.glPopMatrix();
 			}
+
+			releaseSeriesBuffer(gl);
+			int width = surfaceWidth(gl, getWidth());
+			int height = surfaceHeight(gl, getHeight());
+			if (titleRenderer != null && title != null && !title.isEmpty() && titleArea != null) {
+				titleRenderer.beginRendering(width, height);
+				applyLabelColor(titleRenderer);
+				titleRenderer.draw(title, titleArea.x, titleArea.y);
+				titleRenderer.endRendering();
+			}
+			drawDecoration(gl);
 		}
 
 		/**

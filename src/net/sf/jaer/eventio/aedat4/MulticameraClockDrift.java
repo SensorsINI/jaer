@@ -21,6 +21,8 @@ import net.sf.jaer.eventio.RecordingChipDetector;
 import net.sf.jaer.eventio.aedat4.dv.FileDataDefinition;
 import net.sf.jaer.eventio.aedat4.dv.FileDataTable;
 import net.sf.jaer.eventio.aedat4.dv.IOHeader;
+import net.sf.jaer.graphics.ActivityJump;
+import net.sf.jaer.graphics.SparklineHighpass;
 
 /**
  * Clock scale of each camera in one multi-camera AEDAT-4 recording.
@@ -33,7 +35,9 @@ import net.sf.jaer.eventio.aedat4.dv.IOHeader;
  * Windows stay inside the time both cameras have events. Packets whose
  * timestamp span is far longer than the median packet are left out when
  * {@link Options#ignoreOutlierPackets} is set: a short sync burst is sometimes
- * stored with a span of a minute or more.
+ * stored with a span of a minute or more. Optional limits clip that overlap
+ * to IN/OUT marker times, keep the first lag near zero, and place windows
+ * only on sparkline activity jumps.
  *
  * <p>The computer-clock span is the filename start through the file's
  * modification time. Dividing a camera's timestamp span by that duration is
@@ -60,6 +64,14 @@ public final class MulticameraClockDrift {
     static final long OUTLIER_MIN_SPAN_US = 1_000_000L;
     /** A window with fewer occupied bins than this on either camera is skipped. */
     static final int MIN_ACTIVE_BINS = 8;
+    /**
+     * Once a lag is accepted, the next window may move by at most this much
+     * when {@link Options#initialLagLimitUs} is set. Wide enough to step off a
+     * local ridge; a crystal drift of 1000 ppm moves 15 ms in a 15 s step.
+     */
+    static final long FOLLOW_LAG_US = 5_000_000L;
+    /** Log-rate floor, matching the playback sparkline. */
+    private static final double SPARKLINE_LOG_FLOOR_HZ = 1.0;
     /** Report lines fit the measurement dialog's monospaced text area. */
     public static final int REPORT_WIDTH = 72;
     private static final DateTimeFormatter INSTANT_FORMAT
@@ -86,6 +98,35 @@ public final class MulticameraClockDrift {
          * times the median span of that camera, and {@link #OUTLIER_MIN_SPAN_US}.
          */
         public boolean ignoreOutlierPackets = true;
+        /**
+         * Inclusive start in the same unwrapped file-timestamp microseconds as
+         * the packet index. {@link Long#MIN_VALUE} does not clip the start.
+         */
+        public long rangeStartUs = Long.MIN_VALUE;
+        /**
+         * Exclusive end in those same microseconds. {@link Long#MAX_VALUE} does
+         * not clip the end.
+         */
+        public long rangeEndUs = Long.MAX_VALUE;
+        /**
+         * True when the dialog asked for IN/OUT clipping. The report says so
+         * when neither marker was set and the range stays open.
+         */
+        public boolean clipToMarkers = false;
+        /**
+         * Fitted lag at the reference camera's first timestamp stays inside
+         * ± this many microseconds. The first window also searches only that
+         * far from zero. Later windows stay within
+         * {@link MulticameraClockDrift#FOLLOW_LAG_US} of the previous lag.
+         * 0 leaves the intercept free and searches the full {@link #maxLagUs}.
+         */
+        public long initialLagLimitUs = 0L;
+        /** Place windows on activity jumps instead of a fixed step. */
+        public boolean activityJumpsOnly = false;
+        /** Sparkline rise, same meaning as Shift+J. Clamped in {@link #validate()}. */
+        public float activityJumpThreshold = ActivityJump.THRESHOLD_DEFAULT;
+        /** High-pass the log-relative trace before finding jumps. */
+        public boolean activityJumpHighpass = true;
 
         void validate() {
             if (binUs < 1_000L) {
@@ -103,6 +144,13 @@ public final class MulticameraClockDrift {
             if (minCorrelation < -1.0 || minCorrelation > 1.0) {
                 throw new IllegalArgumentException("Minimum correlation must be between -1 and 1");
             }
+            if (rangeEndUs <= rangeStartUs) {
+                throw new IllegalArgumentException("OUT marker is not after the IN marker");
+            }
+            if (initialLagLimitUs < 0L) {
+                throw new IllegalArgumentException("Initial lag limit cannot be negative");
+            }
+            activityJumpThreshold = ActivityJump.clampThreshold(activityJumpThreshold);
         }
     }
 
@@ -139,12 +187,14 @@ public final class MulticameraClockDrift {
         public final long eventsIgnored;
         /** Span above which a packet was ignored, microseconds. 0 when the filter did not run. */
         public final long outlierLimitUs;
+        /** How the windows were chosen and which peaks were kept. Null for the reference camera. */
+        final WindowAccount windows;
 
         CameraFit(String label, int streamId, boolean reference, long events, long packets,
                 long firstUs, long lastUs, double scaleVsReference, double offsetAtStartUs,
                 double lagAtEndUs, double endpointScaleVsComputer, int windowsUsed, int windowsTried,
                 double medianCorrelation, double fitR2, boolean lagSearchSaturated, double[] sampleLagsUs,
-                int packetsIgnored, long eventsIgnored, long outlierLimitUs) {
+                int packetsIgnored, long eventsIgnored, long outlierLimitUs, WindowAccount windows) {
             this.label = label;
             this.streamId = streamId;
             this.reference = reference;
@@ -165,6 +215,7 @@ public final class MulticameraClockDrift {
             this.packetsIgnored = packetsIgnored;
             this.eventsIgnored = eventsIgnored;
             this.outlierLimitUs = outlierLimitUs;
+            this.windows = windows;
         }
 
         public boolean rateWasFit() {
@@ -341,6 +392,10 @@ public final class MulticameraClockDrift {
         assertWrapped(scaleResult.report);
         assertOverlapIgnoresTail();
         assertLongPacketsDropped();
+        assertMarkerRangeClips();
+        assertInitialLagIsBounded();
+        assertInterceptHeldToStart();
+        assertJumpsPlaceWindows();
         String wrappedPath = wrapReport("/Volumes/" + "n".repeat(80) + " dr mel.aedat4\n");
         if (!wrappedPath.contains("\n  ")) {
             throw new AssertionError("wrapped path was not indented:\n" + wrappedPath);
@@ -421,6 +476,161 @@ public final class MulticameraClockDrift {
         }
     }
 
+    /** IN/OUT times drop the setup portion. The constant offset inside the clip still fits. */
+    private static void assertMarkerRangeClips() {
+        Options opt = new Options();
+        opt.binUs = 50_000L;
+        opt.windowUs = 2L * 60L * 1_000_000L;
+        opt.stepUs = 60L * 1_000_000L;
+        opt.maxLagUs = 2L * 1_000_000L;
+        opt.minCorrelation = 0.3;
+        opt.clipToMarkers = true;
+        long minute = 60L * 1_000_000L;
+        opt.rangeStartUs = 10L * minute;
+        opt.rangeEndUs = 18L * minute;
+        long twentyMin = 20L * minute;
+        Activity ref = pulses("ref", 0, twentyMin, opt.binUs, 1.0, 0.0, 2_000_000L, 500_000L, 8000);
+        Activity late = pulses("late", 3, twentyMin, opt.binUs, 1.0, 40_000.0, 2_000_000L, 500_000L, 8000);
+        Result result = measureActivities(new File("marker-self-check"),
+                List.of(ref, late), 0L, "", opt, null);
+        CameraFit fit = nonReference(result);
+        if (!fit.rateWasFit()) {
+            throw new AssertionError("marker fit failed\n" + result.report);
+        }
+        if (fit.windowsTried > 8 || fit.windowsTried < 5) {
+            throw new AssertionError("marker windows " + fit.windowsTried + "\n" + result.report);
+        }
+        if (Math.abs(fit.offsetAtStartUs - 40_000.0) > 30_000.0) {
+            throw new AssertionError("marker offset " + fit.offsetAtStartUs + "\n" + result.report);
+        }
+        if (!result.report.contains("IN marker") || !result.report.contains("OUT marker")) {
+            throw new AssertionError(result.report);
+        }
+        assertWrapped(result.report);
+    }
+
+    /** A 20 ms cap keeps the first lag on the zero bin even when the true offset is 40 ms. */
+    private static void assertInitialLagIsBounded() {
+        Options open = new Options();
+        open.binUs = 50_000L;
+        open.windowUs = 2L * 60L * 1_000_000L;
+        open.stepUs = 60L * 1_000_000L;
+        open.maxLagUs = 2L * 1_000_000L;
+        open.minCorrelation = 0.3;
+        Options limited = new Options();
+        limited.binUs = open.binUs;
+        limited.windowUs = open.windowUs;
+        limited.stepUs = open.stepUs;
+        limited.maxLagUs = open.maxLagUs;
+        limited.minCorrelation = open.minCorrelation;
+        limited.initialLagLimitUs = 20_000L;
+        long twentyMin = 20L * 60L * 1_000_000L;
+        // Period is longer than the follow band, so a repeat of the pulse is not a second peak.
+        Activity ref = pulses("ref", 0, twentyMin, open.binUs, 1.0, 0.0, 8_000_000L, 500_000L, 8000);
+        Activity late = pulses("late", 3, twentyMin, open.binUs, 1.0, 40_000.0, 8_000_000L, 500_000L, 8000);
+        Result openResult = measureActivities(new File("lag-open"), List.of(ref, late), 0L, "", open, null);
+        Result limitedResult = measureActivities(new File("lag-limited"), List.of(ref, late), 0L, "", limited, null);
+        CameraFit openFit = nonReference(openResult);
+        CameraFit limitedFit = nonReference(limitedResult);
+        if (!openFit.rateWasFit() || !limitedFit.rateWasFit()) {
+            throw new AssertionError("lag fits failed\n" + openResult.report + "\n" + limitedResult.report);
+        }
+        if (Math.abs(openFit.offsetAtStartUs - 40_000.0) > 30_000.0) {
+            throw new AssertionError("open offset " + openFit.offsetAtStartUs);
+        }
+        if (limitedFit.sampleLagsUs.length != 3 || Math.abs(limitedFit.sampleLagsUs[0]) > 25_000.0) {
+            throw new AssertionError("first lag left the 20 ms band\n" + limitedResult.report);
+        }
+        if (Math.abs(limitedFit.sampleLagsUs[2] - 40_000.0) > 30_000.0) {
+            throw new AssertionError("later lag did not reach the 40 ms offset\n" + limitedResult.report);
+        }
+        if (Math.abs(limitedFit.offsetAtStartUs) > limited.initialLagLimitUs + 1.0) {
+            throw new AssertionError("fitted start lag left the dialog limit " + limitedFit.offsetAtStartUs);
+        }
+        List<LagSeries> series = lagSeries(limitedResult);
+        if (series.size() != 1 || !series.get(0).hasFit || series.get(0).acceptedTimeSec.length < 3) {
+            throw new AssertionError("lag plot series missing\n" + limitedResult.report);
+        }
+        if (Math.abs(series.get(0).fitLag0Ms) > limited.initialLagLimitUs / 1e3 + 0.1) {
+            throw new AssertionError("plot start lag " + series.get(0).fitLag0Ms);
+        }
+        if (!limitedResult.report.contains("zero lag") || !limitedResult.report.contains("fitted line")) {
+            throw new AssertionError(limitedResult.report);
+        }
+        assertWrapped(limitedResult.report);
+    }
+
+    /** A line fit after the recording start cannot invent a huge lag at that start. */
+    private static void assertInterceptHeldToStart() {
+        List<LagSample> samples = new ArrayList<>();
+        samples.add(new LagSample(3_600_000_000L, 0.0, 0.5));
+        samples.add(new LagSample(10_800_000_000L, -50_000.0, 0.5));
+        samples.add(new LagSample(18_000_000_000L, 800_000.0, 0.5));
+        Line free = fitLag(samples, 0L, 0L);
+        Line held = fitLag(samples, 0L, 43_000L);
+        if (Math.abs(free.interceptUs) < 100_000.0) {
+            throw new AssertionError("fixture intercept was already small: " + free.interceptUs);
+        }
+        if (!held.interceptHeld || Math.abs(held.interceptUs) > 43_000.0 + 1.0) {
+            throw new AssertionError("held intercept " + held.interceptUs
+                    + " unconstrained " + held.unconstrainedInterceptUs);
+        }
+        if (Math.abs(held.unconstrainedInterceptUs - free.interceptUs) > 1.0) {
+            throw new AssertionError("unconstrained intercept mismatch " + held.unconstrainedInterceptUs);
+        }
+    }
+
+    /** Jump windows follow the bursts, so a quiet grid is not searched. */
+    private static void assertJumpsPlaceWindows() {
+        Options stepped = new Options();
+        stepped.binUs = 50_000L;
+        stepped.windowUs = 2L * 60L * 1_000_000L;
+        stepped.stepUs = 3L * 60L * 1_000_000L;
+        stepped.maxLagUs = 2L * 1_000_000L;
+        stepped.minCorrelation = 0.3;
+        Options jumps = new Options();
+        jumps.binUs = stepped.binUs;
+        jumps.windowUs = stepped.windowUs;
+        jumps.stepUs = stepped.stepUs;
+        jumps.maxLagUs = stepped.maxLagUs;
+        jumps.minCorrelation = stepped.minCorrelation;
+        jumps.activityJumpsOnly = true;
+        long minute = 60L * 1_000_000L;
+        long[] at = new long[6];
+        for (int i = 0; i < at.length; i++) {
+            at[i] = i * 8L * minute;
+        }
+        Activity ref = bursts("ref", 0, stepped.binUs, at, 1_000_000L, 8000);
+        long[] lateAt = new long[at.length];
+        for (int i = 0; i < at.length; i++) {
+            lateAt[i] = at[i] + 40_000L;
+        }
+        Activity late = bursts("late", 3, stepped.binUs, lateAt, 1_000_000L, 8000);
+        Result steppedResult = measureActivities(new File("step-self-check"),
+                List.of(ref, late), 0L, "", stepped, null);
+        Result jumpResult = measureActivities(new File("jump-self-check"),
+                List.of(ref, late), 0L, "", jumps, null);
+        CameraFit jumpFit = nonReference(jumpResult);
+        CameraFit stepFit = nonReference(steppedResult);
+        if (!jumpFit.rateWasFit()) {
+            throw new AssertionError("jump fit failed\n" + jumpResult.report);
+        }
+        if (jumpFit.windowsTried > 8 || jumpFit.windowsTried < 4) {
+            throw new AssertionError("jump windows " + jumpFit.windowsTried + "\n" + jumpResult.report);
+        }
+        if (stepFit.windowsTried <= jumpFit.windowsTried) {
+            throw new AssertionError("stepped windows " + stepFit.windowsTried
+                    + " were not more than jump windows " + jumpFit.windowsTried);
+        }
+        if (Math.abs(jumpFit.offsetAtStartUs - 40_000.0) > 80_000.0) {
+            throw new AssertionError("jump offset " + jumpFit.offsetAtStartUs + "\n" + jumpResult.report);
+        }
+        if (!jumpResult.report.contains("jump") || !jumpResult.report.contains("accepted of")) {
+            throw new AssertionError(jumpResult.report);
+        }
+        assertWrapped(jumpResult.report);
+    }
+
     private static void assertWrapped(String text) {
         for (String line : text.split("\n", -1)) {
             if (line.length() > REPORT_WIDTH) {
@@ -458,6 +668,20 @@ public final class MulticameraClockDrift {
                 options.minCorrelation = Double.parseDouble(req(args, ++i, arg));
             } else if ("--keep-outlier-packets".equals(arg)) {
                 options.ignoreOutlierPackets = false;
+            } else if ("--from-us".equals(arg)) {
+                options.clipToMarkers = true;
+                options.rangeStartUs = Long.parseLong(req(args, ++i, arg));
+            } else if ("--to-us".equals(arg)) {
+                options.clipToMarkers = true;
+                options.rangeEndUs = Long.parseLong(req(args, ++i, arg));
+            } else if ("--initial-lag-ms".equals(arg)) {
+                options.initialLagLimitUs = Long.parseLong(req(args, ++i, arg)) * 1_000L;
+            } else if ("--activity-jumps".equals(arg)) {
+                options.activityJumpsOnly = true;
+            } else if ("--jump-rise".equals(arg)) {
+                options.activityJumpThreshold = Float.parseFloat(req(args, ++i, arg));
+            } else if ("--no-jump-highpass".equals(arg)) {
+                options.activityJumpHighpass = false;
             } else if (arg.startsWith("-")) {
                 System.err.println("Unknown option " + arg);
                 usage();
@@ -501,6 +725,13 @@ public final class MulticameraClockDrift {
                   --min-corr X     drop windows below this correlation (default 0.2)
                   --keep-outlier-packets
                                    keep packets whose span is far above the median
+                  --from-us N      clip the overlap to this file timestamp (inclusive)
+                  --to-us N        clip the overlap before this file timestamp
+                  --initial-lag-ms N
+                                   first window searches only ±N ms; later windows stay within 5 s
+                  --activity-jumps place windows on reference sparkline jumps
+                  --jump-rise X    jump rise on the 0–1 sparkline (default 0.20)
+                  --no-jump-highpass
                   --write FILE     after measuring, write a corrected AEDAT-4 copy
                   --self-check     run the built-in numeric check""");
     }
@@ -578,6 +809,20 @@ public final class MulticameraClockDrift {
             }
         }
         return new Activity(label, streamId, 0L, binUs, counts, first, last, events, events, 0, 0L, 0L);
+    }
+
+    /** Sparse bursts on a quiet baseline, for the activity-jump self-check. */
+    private static Activity bursts(String label, int streamId, long binUs, long[] atUs, long widthUs, double amplitude) {
+        long lastStamp = atUs[atUs.length - 1] + widthUs;
+        int nBins = (int) (lastStamp / binUs) + 2;
+        double[] counts = new double[nBins];
+        long amp = Math.max(1L, Math.round(amplitude));
+        long events = 0L;
+        for (long t : atUs) {
+            addSpan(counts, 0L, binUs, t, t + widthUs, amp);
+            events += amp;
+        }
+        return new Activity(label, streamId, 0L, binUs, counts, atUs[0], lastStamp, events, atUs.length, 0, 0L, 0L);
     }
 
     private static List<Activity> readActivities(File file, long binUs, boolean ignoreOutlierPackets,
@@ -912,7 +1157,7 @@ public final class MulticameraClockDrift {
         return new CameraFit(reference.label, reference.streamId, true, reference.events, reference.packets,
                 reference.firstUs, reference.lastUs, 1.0, 0.0, 0.0, endpointScale,
                 0, 0, Double.NaN, Double.NaN, false, new double[0],
-                reference.packetsIgnored, reference.eventsIgnored, reference.outlierLimitUs);
+                reference.packetsIgnored, reference.eventsIgnored, reference.outlierLimitUs, null);
     }
 
     private static CameraFit fitOther(Activity reference, Activity other, Options options, long computerSpanUs,
@@ -925,6 +1170,12 @@ public final class MulticameraClockDrift {
         }
         long overlap0 = Math.max(reference.firstUs, other.firstUs);
         long overlap1 = Math.min(reference.lastUs, other.lastUs);
+        if (options.rangeStartUs != Long.MIN_VALUE) {
+            overlap0 = Math.max(overlap0, options.rangeStartUs);
+        }
+        if (options.rangeEndUs != Long.MAX_VALUE) {
+            overlap1 = Math.min(overlap1, options.rangeEndUs);
+        }
         long overlap = overlap1 - overlap0;
         long windowUs = options.windowUs;
         // The window has to move, and it has to sit where both cameras have events.
@@ -937,43 +1188,53 @@ public final class MulticameraClockDrift {
             return unfinished(other, endpoint, 0, 0, false);
         }
         int minOverlap = Math.max(MIN_ACTIVE_BINS, windowBins / 2);
-        List<LagSample> samples = new ArrayList<>();
+        WindowAccount account = new WindowAccount();
+        Placement placed = placeWindows(reference, overlap0, overlap1, windowUs, options);
+        account.jumpsFound = placed.jumpsFound;
+        account.jumpsInRange = placed.jumpsInRange;
+        List<LagSample> samples = account.accepted;
         int tried = 0;
         int saturated = 0;
         double expectedLagUs = 0.0;
-        long step = Math.max(binUs, options.stepUs);
-        long w0 = overlap0;
-        long guard = 0L;
-        while (w0 + windowUs <= overlap1 && guard++ < 1_000_000L) {
+        for (long w0 : placed.starts) {
             long w1 = w0 + windowUs;
             long center = w0 + windowUs / 2L;
             tried++;
             if ((tried & 7) == 0 && !report(progress, "Correlating " + other.label, percent)) {
                 throw new Cancelled();
             }
-            boolean preferSmallLag = samples.isEmpty();
-            Peak peak = peakLag(reference, other, w0, w1, maxLagBins, minOverlap, expectedLagUs, preferSmallLag);
-            if (peak != null && peak.saturated) {
-                saturated++;
+            boolean first = samples.isEmpty();
+            int radius = -1;
+            int centerBin = 0;
+            if (options.initialLagLimitUs > 0L) {
+                long bandUs = first ? options.initialLagLimitUs : Math.max(options.initialLagLimitUs, FOLLOW_LAG_US);
+                radius = (int) Math.min(maxLagBins, bandUs / binUs);
+                if (!first) {
+                    centerBin = (int) Math.round(expectedLagUs / binUs);
+                }
             }
-            if (peak != null && !peak.saturated && peak.correlation >= options.minCorrelation) {
+            Peak peak = peakLag(reference, other, w0, w1, maxLagBins, minOverlap,
+                    expectedLagUs, first, radius, centerBin);
+            if (peak == null) {
+                account.noPeak++;
+            } else if (peak.saturated) {
+                saturated++;
+                account.saturated++;
+            } else if (peak.correlation < options.minCorrelation) {
+                account.belowMin++;
+                account.rejected.add(new LagSample(center, peak.lagUs, peak.correlation));
+            } else {
                 samples.add(new LagSample(center, peak.lagUs, peak.correlation));
                 expectedLagUs = peak.lagUs;
             }
-            if (w0 > Long.MAX_VALUE - step) {
-                break;
-            }
-            long next = w0 + step;
-            if (next <= w0) {
-                break;
-            }
-            w0 = next;
         }
         if (samples.size() < 3) {
-            return unfinished(other, endpoint, samples.size(), tried, saturated > 0);
+            return unfinished(other, endpoint, samples.size(), tried, saturated > 0, account);
         }
         samples.sort((a, b) -> Long.compare(a.timeUs, b.timeUs));
-        Line line = fitLag(samples, reference.firstUs);
+        Line line = fitLag(samples, reference.firstUs, options.initialLagLimitUs);
+        account.unconstrainedInterceptUs = line.unconstrainedInterceptUs;
+        account.interceptHeld = line.interceptHeld;
         double overlapSec = Math.max(0.0, (overlap1 - reference.firstUs) / 1e6);
         double lagAtEnd = line.interceptUs + line.slopeUsPerSec * overlapSec;
         double scale = 1.0 + line.slopeUsPerSec / 1e6;
@@ -985,14 +1246,178 @@ public final class MulticameraClockDrift {
         return new CameraFit(other.label, other.streamId, false, other.events, other.packets,
                 other.firstUs, other.lastUs, scale, line.interceptUs, lagAtEnd, endpoint,
                 samples.size(), tried, medianCorrelation(samples), line.r2, saturated > 0, shown,
-                other.packetsIgnored, other.eventsIgnored, other.outlierLimitUs);
+                other.packetsIgnored, other.eventsIgnored, other.outlierLimitUs, account);
     }
 
-    private static CameraFit unfinished(Activity other, double endpoint, int used, int tried, boolean saturated) {
+    private static CameraFit unfinished(Activity other, double endpoint, int used, int tried,
+            boolean saturated, WindowAccount windows) {
         return new CameraFit(other.label, other.streamId, false, other.events, other.packets,
                 other.firstUs, other.lastUs, Double.NaN, Double.NaN, Double.NaN, endpoint,
                 used, tried, Double.NaN, Double.NaN, saturated, new double[0],
-                other.packetsIgnored, other.eventsIgnored, other.outlierLimitUs);
+                other.packetsIgnored, other.eventsIgnored, other.outlierLimitUs, windows);
+    }
+
+    private static CameraFit unfinished(Activity other, double endpoint, int used, int tried, boolean saturated) {
+        return unfinished(other, endpoint, used, tried, saturated, null);
+    }
+
+    /** Counts behind the "windows accepted of placed" lines. */
+    private static final class WindowAccount {
+        int jumpsFound;
+        int jumpsInRange;
+        int noPeak;
+        int belowMin;
+        int saturated;
+        final List<LagSample> rejected = new ArrayList<>();
+        final List<LagSample> accepted = new ArrayList<>();
+        /** Unconstrained intercept at the reference start. NaN until a line is fit. */
+        double unconstrainedInterceptUs = Double.NaN;
+        /** True when that intercept was outside {@link Options#initialLagLimitUs} and the fit was held on the limit. */
+        boolean interceptHeld;
+    }
+
+    private static final class Placement {
+        final long[] starts;
+        final int jumpsFound;
+        final int jumpsInRange;
+
+        Placement(long[] starts, int jumpsFound, int jumpsInRange) {
+            this.starts = starts;
+            this.jumpsFound = jumpsFound;
+            this.jumpsInRange = jumpsInRange;
+        }
+    }
+
+    /**
+     * Window starts inside {@code [overlap0, overlap1)}. A fixed step, or one
+     * window per reference activity jump, skipping jumps closer than the step.
+     */
+    private static Placement placeWindows(Activity reference, long overlap0, long overlap1,
+            long windowUs, Options options) {
+        if (!options.activityJumpsOnly) {
+            long step = Math.max(reference.binUs, options.stepUs);
+            int cap = (int) Math.min(1_000_000L, (overlap1 - overlap0) / step + 2L);
+            long[] starts = new long[Math.max(1, cap)];
+            int n = 0;
+            long w0 = overlap0;
+            while (w0 + windowUs <= overlap1 && n < starts.length) {
+                starts[n++] = w0;
+                if (w0 > Long.MAX_VALUE - step) {
+                    break;
+                }
+                long next = w0 + step;
+                if (next <= w0) {
+                    break;
+                }
+                w0 = next;
+            }
+            long[] used = n == starts.length ? starts : Arrays.copyOf(starts, n);
+            return new Placement(used, 0, 0);
+        }
+        long[] jumps = activityJumpTimes(reference, options);
+        long step = Math.max(reference.binUs, options.stepUs);
+        long[] starts = new long[jumps.length];
+        int n = 0;
+        int inRange = 0;
+        long prevJump = Long.MIN_VALUE;
+        long prevW0 = Long.MIN_VALUE;
+        for (long t : jumps) {
+            if (t < overlap0 || t >= overlap1) {
+                continue;
+            }
+            inRange++;
+            if (prevJump != Long.MIN_VALUE && t - prevJump < step) {
+                continue;
+            }
+            long w0 = t - windowUs / 2L;
+            if (w0 < overlap0) {
+                w0 = overlap0;
+            }
+            if (w0 + windowUs > overlap1) {
+                w0 = overlap1 - windowUs;
+            }
+            if (w0 < overlap0 || w0 == prevW0) {
+                continue;
+            }
+            starts[n++] = w0;
+            prevJump = t;
+            prevW0 = w0;
+        }
+        return new Placement(Arrays.copyOf(starts, n), jumps.length, inRange);
+    }
+
+    /** Coarse landings on the reference log-relative trace, in file timestamp microseconds. */
+    static long[] activityJumpTimes(Activity activity, Options options) {
+        float[] rates = logRelativeRates(activity.counts, activity.binUs);
+        if (rates == null) {
+            return new long[0];
+        }
+        if (options.activityJumpHighpass) {
+            rates = SparklineHighpass.apply(rates);
+        }
+        long durationUs = rates.length * activity.binUs;
+        List<ActivityJump.Hit> hits = ActivityJump.hits(rates, activity.originUs, durationUs,
+                options.activityJumpThreshold);
+        long[] times = new long[hits.size()];
+        for (int i = 0; i < times.length; i++) {
+            times[i] = hits.get(i).coarseUs;
+        }
+        return times;
+    }
+
+    /**
+     * 0–1 log rate, 5th–98th percentile of occupied bins. Same mapping as the
+     * playback sparkline, on this measurement's own bins.
+     */
+    private static float[] logRelativeRates(double[] counts, long binUs) {
+        if (counts == null || counts.length < 2 || binUs <= 0L) {
+            return null;
+        }
+        double binS = binUs / 1e6;
+        int n = counts.length;
+        double[] hz = new double[n];
+        double[] logs = new double[n];
+        int nLog = 0;
+        double maxHz = 0.0;
+        for (int i = 0; i < n; i++) {
+            hz[i] = counts[i] / binS;
+            if (hz[i] > maxHz) {
+                maxHz = hz[i];
+            }
+            if (hz[i] > 0.0) {
+                logs[nLog++] = Math.log10(Math.max(hz[i], SPARKLINE_LOG_FLOOR_HZ));
+            }
+        }
+        if (nLog == 0 || maxHz <= 0.0) {
+            return null;
+        }
+        Arrays.sort(logs, 0, nLog);
+        int pLow = Math.min(nLog - 1, Math.max(0, (int) (0.05 * nLog)));
+        int pHigh = Math.min(nLog - 1, Math.max(pLow + 1, (int) Math.ceil(0.98 * nLog) - 1));
+        double logMin = logs[pLow];
+        double logMax = logs[pHigh];
+        if (logMax <= logMin) {
+            logMin = 0.0;
+            logMax = Math.log10(Math.max(maxHz, SPARKLINE_LOG_FLOOR_HZ));
+        }
+        if (logMax <= logMin) {
+            return null;
+        }
+        double span = logMax - logMin;
+        float[] out = new float[n];
+        for (int i = 0; i < n; i++) {
+            if (hz[i] <= 0.0) {
+                continue;
+            }
+            float v = (float) ((Math.log10(Math.max(hz[i], SPARKLINE_LOG_FLOOR_HZ)) - logMin) / span);
+            if (v < 0f) {
+                v = 0f;
+            } else if (v > 1f) {
+                v = 1f;
+            }
+            out[i] = v;
+        }
+        return out;
     }
 
     private static final class LagSample {
@@ -1023,11 +1448,20 @@ public final class MulticameraClockDrift {
         final double interceptUs;
         final double slopeUsPerSec;
         final double r2;
+        final double unconstrainedInterceptUs;
+        final boolean interceptHeld;
 
         Line(double interceptUs, double slopeUsPerSec, double r2) {
+            this(interceptUs, slopeUsPerSec, r2, interceptUs, false);
+        }
+
+        Line(double interceptUs, double slopeUsPerSec, double r2,
+                double unconstrainedInterceptUs, boolean interceptHeld) {
             this.interceptUs = interceptUs;
             this.slopeUsPerSec = slopeUsPerSec;
             this.r2 = r2;
+            this.unconstrainedInterceptUs = unconstrainedInterceptUs;
+            this.interceptHeld = interceptHeld;
         }
     }
 
@@ -1037,9 +1471,13 @@ public final class MulticameraClockDrift {
      * Periodic activity has a peak every period. The first window prefers the
      * peak nearest zero (clocks are aligned at the start). Later windows stay
      * near {@code expectedLagUs}.
+     *
+     * @param restrictedRadius bins either side of {@code restrictedCenterBin}.
+     *        Negative searches the full ±{@code maxLagBins} range.
      */
     private static Peak peakLag(Activity reference, Activity other, long w0, long w1,
-            int maxLagBins, int minOverlap, double expectedLagUs, boolean preferSmallLag) {
+            int maxLagBins, int minOverlap, double expectedLagUs, boolean preferSmallLag,
+            int restrictedRadius, int restrictedCenterBin) {
         long binUs = reference.binUs;
         int i0 = binIndex(reference.originUs, binUs, w0);
         int i1 = binIndex(reference.originUs, binUs, w1);
@@ -1082,8 +1520,22 @@ public final class MulticameraClockDrift {
         int bestLag = 0;
         double best = Double.NEGATIVE_INFINITY;
         boolean any = false;
+        int fromLag = -maxLagBins;
+        int toLag = maxLagBins;
+        boolean restricted = restrictedRadius >= 0;
+        if (restricted) {
+            fromLag = restrictedCenterBin - restrictedRadius;
+            toLag = restrictedCenterBin + restrictedRadius;
+            if (fromLag < -maxLagBins) {
+                fromLag = -maxLagBins;
+            }
+            if (toLag > maxLagBins) {
+                toLag = maxLagBins;
+            }
+        }
         double[] corr = new double[maxLagBins * 2 + 1];
-        for (int lag = -maxLagBins; lag <= maxLagBins; lag++) {
+        Arrays.fill(corr, Double.NaN);
+        for (int lag = fromLag; lag <= toLag; lag++) {
             double c = correlate(reference.counts, i0, i1, aRange[0], aRange[1],
                     other.counts, bRange[0], bRange[1], lag + originDelta, minOverlap);
             corr[lag + maxLagBins] = c;
@@ -1096,30 +1548,38 @@ public final class MulticameraClockDrift {
         if (!any) {
             return null;
         }
-        double targetUs = preferSmallLag ? 0.0 : expectedLagUs;
-        double band = preferSmallLag ? 0.10 : 0.05;
         int chosen = bestLag;
-        double chosenDist = Double.POSITIVE_INFINITY;
-        boolean found = false;
-        for (int lag = -maxLagBins; lag <= maxLagBins; lag++) {
-            double c = corr[lag + maxLagBins];
-            if (Double.isNaN(c) || c < best - band) {
-                continue;
+        boolean saturated;
+        if (restricted) {
+            // The band is already the constraint. A hit on its edge is the max-lag
+            // warning only when that band was the full search.
+            saturated = restrictedRadius > 0 && (bestLag == fromLag || bestLag == toLag)
+                    && fromLag == -maxLagBins && toLag == maxLagBins;
+        } else {
+            double targetUs = preferSmallLag ? 0.0 : expectedLagUs;
+            double band = preferSmallLag ? 0.10 : 0.05;
+            double chosenDist = Double.POSITIVE_INFINITY;
+            boolean found = false;
+            for (int lag = -maxLagBins; lag <= maxLagBins; lag++) {
+                double c = corr[lag + maxLagBins];
+                if (Double.isNaN(c) || c < best - band) {
+                    continue;
+                }
+                if (!isLocalPeak(corr, lag + maxLagBins)) {
+                    continue;
+                }
+                double dist = Math.abs(lag * (double) binUs - targetUs);
+                if (!found || dist < chosenDist) {
+                    found = true;
+                    chosen = lag;
+                    chosenDist = dist;
+                }
             }
-            if (!isLocalPeak(corr, lag + maxLagBins)) {
-                continue;
+            if (!found) {
+                chosen = bestLag;
             }
-            double dist = Math.abs(lag * (double) binUs - targetUs);
-            if (!found || dist < chosenDist) {
-                found = true;
-                chosen = lag;
-                chosenDist = dist;
-            }
+            saturated = chosen == -maxLagBins || chosen == maxLagBins;
         }
-        if (!found) {
-            chosen = bestLag;
-        }
-        boolean saturated = chosen == -maxLagBins || chosen == maxLagBins;
         double frac = 0.0;
         int at = chosen + maxLagBins;
         if (!saturated && at > 0 && at + 1 < corr.length && !Double.isNaN(corr[at - 1]) && !Double.isNaN(corr[at + 1])) {
@@ -1251,18 +1711,20 @@ public final class MulticameraClockDrift {
         return num / Math.sqrt(sa * sb);
     }
 
-    /** Lag in microseconds versus seconds after {@code t0Us}. */
-    private static Line fitLag(List<LagSample> samples, long t0Us) {
+    /**
+     * Lag in microseconds versus seconds after {@code t0Us}.
+     * {@code interceptLimitUs} &gt; 0 holds the intercept inside ± that many
+     * microseconds. That intercept is the lag at {@code t0Us}, the reference
+     * camera's first timestamp.
+     */
+    private static Line fitLag(List<LagSample> samples, long t0Us, long interceptLimitUs) {
         double sw = 0.0;
         double swt = 0.0;
         double swl = 0.0;
         double swtt = 0.0;
         double swtl = 0.0;
         for (LagSample s : samples) {
-            double w = Math.max(0.0, s.correlation);
-            if (w == 0.0) {
-                w = 1.0;
-            }
+            double w = sampleWeight(s);
             double t = (s.timeUs - t0Us) / 1e6;
             sw += w;
             swt += w * t;
@@ -1270,12 +1732,12 @@ public final class MulticameraClockDrift {
             swtt += w * t * t;
             swtl += w * t * s.lagUs;
         }
-        double den = sw * swtt - swt * swt;
-        double intercept;
-        double slope;
         if (sw <= 0.0) {
             return new Line(0.0, 0.0, Double.NaN);
         }
+        double den = sw * swtt - swt * swt;
+        double intercept;
+        double slope;
         if (Math.abs(den) < 1e-12) {
             intercept = swl / sw;
             slope = 0.0;
@@ -1283,14 +1745,43 @@ public final class MulticameraClockDrift {
             slope = (sw * swtl - swt * swl) / den;
             intercept = (swl * swtt - swt * swtl) / den;
         }
+        if (interceptLimitUs > 0L && Math.abs(intercept) > interceptLimitUs) {
+            double capped = Math.copySign((double) interceptLimitUs, intercept);
+            double heldTt = 0.0;
+            double heldTr = 0.0;
+            for (LagSample s : samples) {
+                double w = sampleWeight(s);
+                double t = (s.timeUs - t0Us) / 1e6;
+                heldTt += w * t * t;
+                heldTr += w * t * (s.lagUs - capped);
+            }
+            double heldSlope = heldTt < 1e-12 ? 0.0 : heldTr / heldTt;
+            return new Line(capped, heldSlope, lagR2(samples, t0Us, capped, heldSlope), intercept, true);
+        }
+        return new Line(intercept, slope, lagR2(samples, t0Us, intercept, slope), intercept, false);
+    }
+
+    private static double sampleWeight(LagSample s) {
+        double w = Math.max(0.0, s.correlation);
+        return w == 0.0 ? 1.0 : w;
+    }
+
+    private static double lagR2(List<LagSample> samples, long t0Us, double intercept, double slope) {
+        double sw = 0.0;
+        double swl = 0.0;
+        for (LagSample s : samples) {
+            double w = sampleWeight(s);
+            sw += w;
+            swl += w * s.lagUs;
+        }
+        if (sw <= 0.0) {
+            return Double.NaN;
+        }
         double mean = swl / sw;
         double ssTot = 0.0;
         double ssRes = 0.0;
         for (LagSample s : samples) {
-            double w = Math.max(0.0, s.correlation);
-            if (w == 0.0) {
-                w = 1.0;
-            }
+            double w = sampleWeight(s);
             double t = (s.timeUs - t0Us) / 1e6;
             double pred = intercept + slope * t;
             double d = s.lagUs - mean;
@@ -1298,8 +1789,17 @@ public final class MulticameraClockDrift {
             ssTot += w * d * d;
             ssRes += w * r * r;
         }
-        double r2 = ssTot <= 0.0 ? 1.0 : 1.0 - ssRes / ssTot;
-        return new Line(intercept, slope, r2);
+        return ssTot <= 0.0 ? 1.0 : 1.0 - ssRes / ssTot;
+    }
+
+    private static double maxCorrelation(List<LagSample> samples) {
+        double best = Double.NEGATIVE_INFINITY;
+        for (LagSample s : samples) {
+            if (s.correlation > best) {
+                best = s.correlation;
+            }
+        }
+        return samples.isEmpty() ? Double.NaN : best;
     }
 
     private static double medianCorrelation(List<LagSample> samples) {
@@ -1327,6 +1827,253 @@ public final class MulticameraClockDrift {
             return Double.NaN;
         }
         return span / (double) computerSpanUs;
+    }
+
+    private static void appendWindowAccount(StringBuilder sb, CameraFit camera, Options options, CameraFit reference) {
+        sb.append(String.format(Locale.ROOT,
+                "  windows %d accepted of %d placed",
+                camera.windowsUsed, camera.windowsTried));
+        if (!Double.isNaN(camera.medianCorrelation)) {
+            sb.append(String.format(Locale.ROOT,
+                    ", median correlation of the accepted windows %.3f", camera.medianCorrelation));
+        }
+        if (camera.rateWasFit()) {
+            sb.append(String.format(Locale.ROOT, ", R2 %.3f", camera.fitR2));
+        }
+        sb.append('\n');
+        sb.append("  A window is accepted when its best lag peak reaches the minimum correlation.\n");
+        if (camera.rateWasFit()) {
+            sb.append("  R2 describes the lag-versus-time line. The activity match is the correlation.\n");
+        }
+        WindowAccount account = camera.windows;
+        if (account == null) {
+            return;
+        }
+        if (options.activityJumpsOnly) {
+            sb.append(String.format(Locale.ROOT,
+                    "  activity jumps on the reference: %d found, %d inside the clip, %d placed at least one step apart\n",
+                    account.jumpsFound, account.jumpsInRange, camera.windowsTried));
+        }
+        if (account.belowMin > 0) {
+            sb.append(String.format(Locale.ROOT,
+                    "  %d peaks were below the minimum correlation (best %.3f, median %.3f)\n",
+                    account.belowMin, maxCorrelation(account.rejected), medianCorrelation(account.rejected)));
+        }
+        if (account.noPeak > 0) {
+            sb.append(String.format(Locale.ROOT,
+                    "  %d windows had no usable peak\n", account.noPeak));
+        }
+        if (account.saturated > 0) {
+            sb.append(String.format(Locale.ROOT,
+                    "  %d windows sat on the edge of the lag search and were left out\n", account.saturated));
+        }
+        appendAcceptedWindows(sb, account, options, reference);
+    }
+
+    private static void appendAcceptedWindows(StringBuilder sb, WindowAccount account, Options options,
+            CameraFit reference) {
+        List<LagSample> accepted = account.accepted;
+        int n = accepted.size();
+        if (n == 0) {
+            return;
+        }
+        boolean fromIn = options.rangeStartUs != Long.MIN_VALUE;
+        long origin = fromIn ? options.rangeStartUs
+                : (reference != null ? reference.firstUs : 0L);
+        String from = fromIn ? "the IN marker" : "the reference start";
+        int[] show;
+        if (n <= 8) {
+            show = new int[n];
+            for (int i = 0; i < n; i++) {
+                show[i] = i;
+            }
+            sb.append("  accepted windows, time from ").append(from).append(", lag, correlation:\n");
+        } else {
+            show = new int[]{0, n / 2, n - 1};
+            sb.append("  accepted windows, time from ").append(from)
+                    .append(", lag, correlation (first, middle, and last of ")
+                    .append(n).append("):\n");
+        }
+        for (int i : show) {
+            LagSample s = accepted.get(i);
+            long dt = s.timeUs - origin;
+            String when = dt >= 0L ? formatDuration(dt) : formatSignedUs(dt);
+            sb.append(String.format(Locale.ROOT, "    %s, lag %s, correlation %.3f\n",
+                    when, formatSignedUs(s.lagUs), s.correlation));
+        }
+    }
+
+    /**
+     * Offset at start is the fitted lag at the reference camera's first timestamp.
+     * When the dialog limit is on, that lag is held inside the limit. The IN
+     * marker only selects the correlated interval.
+     */
+    private static void appendOffsetMeaning(StringBuilder sb, CameraFit camera, Options options, CameraFit reference) {
+        if (!camera.rateWasFit() || options.initialLagLimitUs <= 0L || reference == null) {
+            return;
+        }
+        sb.append("  Offset at start is the fitted line at the reference camera's first timestamp, held inside ±")
+                .append(formatSignedUs(options.initialLagLimitUs).substring(1))
+                .append(".\n");
+        if (camera.windows != null && camera.windows.interceptHeld) {
+            sb.append("  The unconstrained line at that start was ")
+                    .append(formatSignedUs(camera.windows.unconstrainedInterceptUs))
+                    .append(". The IN marker does not move this limit.\n");
+        }
+    }
+
+    /**
+     * Lags the dialog plots. Time is seconds after the reference camera's first
+     * timestamp. Lag is milliseconds. The fit is the line that the correction uses,
+     * from time 0 to {@link #fitTime1Sec}.
+     */
+    public static final class LagSeries {
+        public final String label;
+        public final double[] acceptedTimeSec;
+        public final double[] acceptedLagMs;
+        /** Peaks below the minimum correlation. Same units as the accepted arrays. */
+        public final double[] otherTimeSec;
+        public final double[] otherLagMs;
+        public final boolean hasFit;
+        public final double fitTime1Sec;
+        public final double fitLag0Ms;
+        public final double fitLag1Ms;
+
+        LagSeries(String label, double[] acceptedTimeSec, double[] acceptedLagMs,
+                double[] otherTimeSec, double[] otherLagMs, boolean hasFit,
+                double fitTime1Sec, double fitLag0Ms, double fitLag1Ms) {
+            this.label = label;
+            this.acceptedTimeSec = acceptedTimeSec;
+            this.acceptedLagMs = acceptedLagMs;
+            this.otherTimeSec = otherTimeSec;
+            this.otherLagMs = otherLagMs;
+            this.hasFit = hasFit;
+            this.fitTime1Sec = fitTime1Sec;
+            this.fitLag0Ms = fitLag0Ms;
+            this.fitLag1Ms = fitLag1Ms;
+        }
+    }
+
+    /** One series per non-reference camera that produced a lag. Empty when nothing was measured. */
+    public static List<LagSeries> lagSeries(Result result) {
+        if (result == null) {
+            return List.of();
+        }
+        CameraFit reference = null;
+        for (CameraFit camera : result.cameras) {
+            if (camera.reference) {
+                reference = camera;
+                break;
+            }
+        }
+        if (reference == null) {
+            return List.of();
+        }
+        List<LagSeries> out = new ArrayList<>();
+        for (CameraFit camera : result.cameras) {
+            LagSeries series = lagSeries(reference, camera);
+            if (series != null) {
+                out.add(series);
+            }
+        }
+        return out;
+    }
+
+    private static LagSeries lagSeries(CameraFit reference, CameraFit camera) {
+        if (camera.reference || camera.windows == null) {
+            return null;
+        }
+        if (camera.windows.accepted.isEmpty() && camera.windows.rejected.isEmpty()) {
+            return null;
+        }
+        double[] acceptedTime = sampleTimesSec(camera.windows.accepted, reference.firstUs);
+        double[] acceptedLag = sampleLagsMs(camera.windows.accepted);
+        double[] otherTime = sampleTimesSec(camera.windows.rejected, reference.firstUs);
+        double[] otherLag = sampleLagsMs(camera.windows.rejected);
+        double tMax = 1.0;
+        for (double t : acceptedTime) {
+            tMax = Math.max(tMax, t);
+        }
+        for (double t : otherTime) {
+            tMax = Math.max(tMax, t);
+        }
+        boolean hasFit = camera.rateWasFit();
+        double fitLag0 = 0.0;
+        double fitLag1 = 0.0;
+        double t1 = tMax;
+        if (hasFit) {
+            fitLag0 = camera.offsetAtStartUs / 1e3;
+            double slopeUsPerSec = (camera.scaleVsReference - 1.0) * 1e6;
+            if (Math.abs(slopeUsPerSec) > 1e-9) {
+                double overlapSec = (camera.lagAtEndUs - camera.offsetAtStartUs) / slopeUsPerSec;
+                if (Double.isFinite(overlapSec) && overlapSec > t1 && overlapSec < t1 + 24.0 * 3600.0) {
+                    t1 = overlapSec;
+                }
+            }
+            fitLag1 = (camera.offsetAtStartUs + slopeUsPerSec * t1) / 1e3;
+        }
+        return new LagSeries(shortName(camera.label), acceptedTime, acceptedLag, otherTime, otherLag,
+                hasFit, t1, fitLag0, fitLag1);
+    }
+
+    private static double[] sampleTimesSec(List<LagSample> samples, long originUs) {
+        double[] t = new double[samples.size()];
+        for (int i = 0; i < samples.size(); i++) {
+            t[i] = (samples.get(i).timeUs - originUs) / 1e6;
+        }
+        return t;
+    }
+
+    private static double[] sampleLagsMs(List<LagSample> samples) {
+        double[] y = new double[samples.size()];
+        for (int i = 0; i < samples.size(); i++) {
+            y[i] = samples.get(i).lagUs / 1e3;
+        }
+        return y;
+    }
+
+    private static void appendMarkerNote(StringBuilder sb, List<CameraFit> fits, Options options) {
+        if (!options.clipToMarkers && options.rangeStartUs == Long.MIN_VALUE && options.rangeEndUs == Long.MAX_VALUE) {
+            return;
+        }
+        long refFirst = 0L;
+        boolean haveRef = false;
+        for (CameraFit c : fits) {
+            if (c.reference) {
+                refFirst = c.firstUs;
+                haveRef = true;
+                break;
+            }
+        }
+        boolean haveIn = options.rangeStartUs != Long.MIN_VALUE;
+        boolean haveOut = options.rangeEndUs != Long.MAX_VALUE;
+        if (!haveIn && !haveOut) {
+            sb.append("IN and OUT were not set on the open recording, so the whole overlap was used.\n");
+            return;
+        }
+        if (haveIn) {
+            sb.append("Clipped from the IN marker");
+            if (haveRef) {
+                sb.append(" (")
+                        .append(formatSignedUs((double) (options.rangeStartUs - refFirst)))
+                        .append(" from the reference camera's first timestamp)");
+            }
+        }
+        if (haveOut) {
+            if (haveIn) {
+                sb.append(" to the OUT marker");
+            } else {
+                sb.append("Clipped through the OUT marker");
+            }
+            if (haveRef) {
+                sb.append(" (")
+                        .append(formatSignedUs((double) (options.rangeEndUs - refFirst)))
+                        .append(" from the reference camera's first timestamp)");
+            }
+        } else if (haveIn) {
+            sb.append(" through the end of the overlap");
+        }
+        sb.append(".\n");
     }
 
     private static void appendOverlapNote(StringBuilder sb, CameraFit reference, CameraFit other) {
@@ -1371,13 +2118,32 @@ public final class MulticameraClockDrift {
         sb.append("Cross-correlation compares packet activity (events per ")
                 .append(String.format(Locale.ROOT, "%.3f ms", options.binUs / 1e3))
                 .append(" bin). Windows are ")
-                .append(String.format(Locale.ROOT, "%.1f min", options.windowUs / 60e6))
-                .append(", stepped by ")
-                .append(String.format(Locale.ROOT, "%.1f min", options.stepUs / 60e6))
-                .append(", lag search ±")
+                .append(formatSetting(options.windowUs));
+        long overlapUs = options.windowUs - options.stepUs;
+        if (overlapUs > 0L) {
+            sb.append(" with ").append(formatSetting(overlapUs)).append(" overlap");
+        } else {
+            sb.append(", stepped by ").append(formatSetting(options.stepUs));
+        }
+        sb.append(", lag search ±")
                 .append(String.format(Locale.ROOT, "%.1f s", options.maxLagUs / 1e6))
                 .append(".\n");
         sb.append("Each window lies entirely inside the time both cameras have events.\n");
+        appendMarkerNote(sb, fits, options);
+        if (options.initialLagLimitUs > 0L) {
+            sb.append("The fitted lag at the reference camera's first timestamp is held inside ±")
+                    .append(formatSignedUs(options.initialLagLimitUs).substring(1))
+                    .append(". The first window searches only that far from zero lag. Later windows stay within ")
+                    .append(formatSignedUs(FOLLOW_LAG_US).substring(1))
+                    .append(" of the previous lag.\n");
+        }
+        if (options.activityJumpsOnly) {
+            sb.append(String.format(Locale.ROOT,
+                    "Windows are centered on reference activity jumps (sparkline rise %.2f%s), at least %s apart.\n",
+                    options.activityJumpThreshold,
+                    options.activityJumpHighpass ? ", high-pass" : "",
+                    formatSetting(options.stepUs)));
+        }
         if (options.ignoreOutlierPackets) {
             sb.append(String.format(Locale.ROOT,
                     "Packets longer than %.0f times the median packet span, and at least %s, are left out.\n",
@@ -1411,25 +2177,26 @@ public final class MulticameraClockDrift {
                         "  offset at start: %s\n", formatSignedUs(c.offsetAtStartUs)));
                 sb.append(String.format(Locale.ROOT,
                         "  lag at end of overlap: %s\n", formatSignedUs(c.lagAtEndUs)));
-                sb.append(String.format(Locale.ROOT,
-                        "  windows %d of %d, median correlation %.3f, R2 %.3f\n",
-                        c.windowsUsed, c.windowsTried, c.medianCorrelation, c.fitR2));
-                if (c.sampleLagsUs.length == 3) {
+                if (options.rangeStartUs != Long.MIN_VALUE && referenceFit != null) {
+                    double sec = (options.rangeStartUs - referenceFit.firstUs) / 1e6;
+                    double lagAtIn = c.offsetAtStartUs + (c.scaleVsReference - 1.0) * 1e6 * sec;
                     sb.append(String.format(Locale.ROOT,
-                            "  lag samples start / mid / end: %s, %s, %s\n",
-                            formatSignedUs(c.sampleLagsUs[0]),
-                            formatSignedUs(c.sampleLagsUs[1]),
-                            formatSignedUs(c.sampleLagsUs[2])));
+                            "  lag at IN marker: %s\n", formatSignedUs(lagAtIn)));
                 }
+                appendWindowAccount(sb, c, options, referenceFit);
+                appendOffsetMeaning(sb, c, options, referenceFit);
                 if (c.fitR2 < 0.5 && Math.abs(c.scaleVsReference - 1.0) > 1e-5) {
                     sb.append("  The lag is not a straight line, so one scale is only an average.\n");
                 }
+            } else if (c.windowsTried == 0 && options.activityJumpsOnly) {
+                sb.append("  No activity-jump window fit inside the overlap. Lower the jump rise, shorten the window, or turn jumps off.\n");
             } else if (c.windowsTried == 0) {
                 sb.append("  The overlap is shorter than one window plus two steps. Shorten the window and the step.\n");
             } else {
                 sb.append(String.format(Locale.ROOT,
                         "  cross-correlation did not fit a rate (%d of %d windows).\n",
                         c.windowsUsed, c.windowsTried));
+                appendWindowAccount(sb, c, options, referenceFit);
                 sb.append("  Widen Max lag, lengthen the window, or lower the minimum correlation.\n");
             }
             if (c.lagSearchSaturated) {
@@ -1460,8 +2227,9 @@ public final class MulticameraClockDrift {
             sb.append("Conclusion: ").append(shortName(c.label)).append(" is ")
                     .append(ppm(c.scaleVsReference)).append(' ').append(direction)
                     .append(" versus ").append(referenceName)
-                    .append(" and starts ").append(formatAbsUs(c.offsetAtStartUs)).append(' ').append(start)
-                    .append(" it. At the end of the overlap its timestamps are ")
+                    .append(". The fitted line at the reference start is ")
+                    .append(formatAbsUs(c.offsetAtStartUs)).append(' ').append(start)
+                    .append(" the reference. At the end of the overlap its timestamps are ")
                     .append(formatAbsUs(c.lagAtEndUs)).append(' ').append(end).append(".\n");
         }
         sb.append("  corrected = referenceFirst + (timestamp - referenceFirst - offset) / scale\n\n");
@@ -1581,6 +2349,23 @@ public final class MulticameraClockDrift {
             body = String.format(Locale.ROOT, "%.0f us", abs);
         }
         return (us < 0.0 ? "-" : "+") + body;
+    }
+
+    /** A dialog setting: whole seconds under 90 s, otherwise whole minutes. */
+    static String formatSetting(long us) {
+        if (us < 0L) {
+            us = 0L;
+        }
+        if (us >= 60_000_000L && us % 60_000_000L == 0L) {
+            return (us / 60_000_000L) + " min";
+        }
+        if (us < 90_000_000L) {
+            if (us % 1_000_000L == 0L) {
+                return (us / 1_000_000L) + " s";
+            }
+            return String.format(Locale.ROOT, "%.1f s", us / 1e6);
+        }
+        return String.format(Locale.ROOT, "%.1f min", us / 60e6);
     }
 
     static String formatDuration(long us) {

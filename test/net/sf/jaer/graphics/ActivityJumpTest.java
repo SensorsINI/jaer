@@ -3,6 +3,7 @@ package net.sf.jaer.graphics;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+import java.util.List;
 import org.junit.Test;
 
 /**
@@ -13,6 +14,18 @@ public class ActivityJumpTest {
     private static final long START = 1_000_000L;
     private static final int N = 32;
     private static final long DUR = 32_000_000L;
+
+    @Test
+    public void hitsListsEveryRiseInOrder() {
+        float[] rates = flat(0.1f);
+        rates[10] = 0.9f;
+        rates[20] = 0.9f;
+        List<ActivityJump.Hit> hits = ActivityJump.hits(rates, START, DUR, 0.20f);
+        assertEquals(2, hits.size());
+        assertEquals(START + 9L * DUR / N, hits.get(0).coarseUs);
+        assertEquals(START + 19L * DUR / N, hits.get(1).coarseUs);
+        assertEquals(10, hits.get(0).riseBin);
+    }
 
     @Test
     public void stepLandsOnTheBinBeforeTheRise() {
