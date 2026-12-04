@@ -6,6 +6,9 @@
 package eu.seebetter.ini.chips.davis;
 
 import java.awt.BorderLayout;
+import java.awt.Dimension;
+import java.awt.GraphicsEnvironment;
+import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.beans.PropertyChangeSupport;
@@ -22,7 +25,9 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JTabbedPane;
 
+import ch.unizh.ini.jaer.chip.retina.DVSAutoControllerPanel;
 import ch.unizh.ini.jaer.chip.retina.DVSTweaks;
+import ch.unizh.ini.jaer.chip.retina.DVSUserControlPanel;
 import ch.unizh.ini.jaer.config.spi.SPIConfigBit;
 import ch.unizh.ini.jaer.config.spi.SPIConfigInt;
 import ch.unizh.ini.jaer.config.spi.SPIConfigValue;
@@ -224,17 +229,12 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
         globalShutter.addObserver(new Observer() {
             @Override
             public void update(final Observable gsObs, final Object arg) {
-                if ((getHardwareInterface() != null) && (getHardwareInterface() instanceof CypressFX3)) {
-                    final CypressFX3 fx3HwIntf = (CypressFX3) getHardwareInterface();
-
-                    try {
-                        final SPIConfigBit gsBit = (SPIConfigBit) gsObs;
-
-                        fx3HwIntf.spiConfigSend(CypressFX3.FPGA_CHIPBIAS, (short) 142, (gsBit.isSet()) ? (1) : (0));
-                    } catch (final HardwareInterfaceException e) {
-                        net.sf.jaer.biasgen.Biasgen.log.warning("On GS update() caught " + e.toString());
-                    }
+                // Respect batch edit (e.g. Preferences.importPreferences) — otherwise one GS change
+                // during a bulk import still does a blocking SPI send on the importer thread.
+                if (isBatchEditOccurring()) {
+                    return;
                 }
+                updateGlobalShutterChipBias((SPIConfigBit) gsObs);
             }
         });
 
@@ -470,15 +470,21 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
     private void makeDualViewPanel() {
         dualViewPanel = new JPanel();
         dualViewPanel.setLayout(new BoxLayout(dualViewPanel, BoxLayout.X_AXIS));
-        dualViewPanel.add(userFriendlyControls); // removes it from configTabbedPane
+        dualViewPanel.add(scrollWrap(userFriendlyControls, fitOnScreen(userFriendlyControls.getPreferredSize())));
         JScrollPane biasesSP = new JScrollPane(combinedBiasShiftedSourcePanel);
         dualViewPanel.add(biasesSP); // removes it from configTabbedPane
     }
 
     private void makeConfigTabbedPane() {
         configTabbedPane = new JTabbedPane();
+        configTabbedPane.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
         userFriendlyControls = new DavisUserControlPanel(getChip());
-        configTabbedPane.addTab("<html><strong><font color=\"red\">User-Friendly Controls", userFriendlyControls);
+        // JTabbedPane preferred size is the max of all tabs; size expert tabs to the
+        // user-friendly panel so BiasgenFrame.pack() does not open far too wide.
+        final Dimension ufPref = fitOnScreen(userFriendlyControls.getPreferredSize());
+        configTabbedPane.addTab("<html><strong><font color=\"red\">User-Friendly Controls",
+                scrollWrap(userFriendlyControls, ufPref));
+        DVSAutoControllerPanel.addTab(configTabbedPane, getChip() instanceof AEChip ae ? ae : null);
         // biasgen
         combinedBiasShiftedSourcePanel = new JPanel();
         combinedBiasShiftedSourcePanel
@@ -487,46 +493,60 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
         combinedBiasShiftedSourcePanel.add(super.buildControlPanel());
         combinedBiasShiftedSourcePanel.add(new ShiftedSourceControlsCF(ssp));
         combinedBiasShiftedSourcePanel.add(new ShiftedSourceControlsCF(ssn));
-        configTabbedPane.addTab("Bias Current Config", combinedBiasShiftedSourcePanel);
+        configTabbedPane.addTab("Bias Current Config", scrollWrap(combinedBiasShiftedSourcePanel, ufPref));
         // Multiplexer
         final JPanel muxPanel = new JPanel();
         muxPanel.setLayout(new BoxLayout(muxPanel, BoxLayout.Y_AXIS));
-        configTabbedPane.addTab("Multiplexer Config", muxPanel);
         SPIConfigValue.addGUIControls(muxPanel, muxControl);
+        configTabbedPane.addTab("Multiplexer Config", scrollWrap(muxPanel, ufPref));
         // DVS
         final JPanel dvsPanel = new JPanel();
         dvsPanel.setLayout(new BoxLayout(dvsPanel, BoxLayout.Y_AXIS));
-        configTabbedPane.addTab("DVS Config", dvsPanel);
         SPIConfigValue.addGUIControls(dvsPanel, dvsControl);
+        configTabbedPane.addTab("DVS Config", scrollWrap(dvsPanel, ufPref));
         // APS
         final JPanel apsPanel = new JPanel();
         apsPanel.setLayout(new BoxLayout(apsPanel, BoxLayout.Y_AXIS));
-        configTabbedPane.addTab("APS Config", apsPanel);
         SPIConfigValue.addGUIControls(apsPanel, apsControl);
+        configTabbedPane.addTab("APS Config", scrollWrap(apsPanel, ufPref));
         // IMU
         final JPanel imuControlPanel = new JPanel();
         imuControlPanel.add(new JLabel("<html>Low-level control of integrated inertial measurement unit."));
         imuControlPanel.setLayout(new BoxLayout(imuControlPanel, BoxLayout.Y_AXIS));
         imuControlPanel.add(new ImuControlPanel(this));
-        configTabbedPane.addTab("IMU Config", imuControlPanel);
+        configTabbedPane.addTab("IMU Config", scrollWrap(imuControlPanel, ufPref));
         // External Input
         final JPanel extPanel = new JPanel();
         extPanel.setLayout(new BoxLayout(extPanel, BoxLayout.Y_AXIS));
-        configTabbedPane.addTab("External Input Config", extPanel);
         SPIConfigValue.addGUIControls(extPanel, extInControl);
+        configTabbedPane.addTab("External Input Config", scrollWrap(extPanel, ufPref));
         // Chip config
         final JPanel chipPanel = new JPanel();
         chipPanel.setLayout(new BoxLayout(chipPanel, BoxLayout.Y_AXIS));
-        configTabbedPane.addTab("Chip Config", chipPanel);
         SPIConfigValue.addGUIControls(chipPanel, chipControl);
+        configTabbedPane.addTab("Chip Config", scrollWrap(chipPanel, ufPref));
         // Autoexposure
         if (getChip() instanceof DavisBaseCamera) {
             final JPanel autoExposurePanel = new JPanel();
-            autoExposurePanel.add(new JLabel(
-                    "<html>Automatic exposure control.<p>The settings here determine when and by how much the exposure value should be changed. <p> The strategy followed attempts to avoid a sitation <b> where too many pixels are under- or over-exposed. Hover over entry fields to see explanations."));
             autoExposurePanel.setLayout(new BoxLayout(autoExposurePanel, BoxLayout.Y_AXIS));
-            autoExposurePanel.add(new ParameterControlPanel(((DavisBaseCamera) getChip()).getAutoExposureController()));
-            configTabbedPane.addTab("APS Autoexposure Control", autoExposurePanel);
+            final JLabel autoExpDesc = new JLabel(
+                    "<html><body style='font-family:sans-serif;width:420px'>"
+                    + "<b>APS auto-exposure</b> sets exposure time from the APS histogram of digital numbers (DN).<br><br>"
+                    + "Full scale is the <b>learned analog min-max</b> of occupied bins (black level to analog saturation), not the 10-bit ADC (0-1023).<br><br>"
+                    + "The loop is camera/libcamera-style <b>target grey</b>: it scales exposure so the histogram mean sits at the midpoint of <b>lowBoundary</b> and <b>highBoundary</b> (DN is treated as proportional to exposure). "
+                    + "<b>hysteresis</b> is a deadband on that mean error. "
+                    + "Highlights are a one-sided clamp: if <b>underOverFractionThreshold</b> of samples are in the high band, exposure will not increase until that fraction is hysteresis below the threshold. Shadows never force an increase.<br><br>"
+                    + "After each write, three APS frames are skipped so the next decision uses the new integration (the finished frame still used the old register). "
+                    + "|Δexposure| per update is clamped to <b>expDelta</b> (max 50%). "
+                    + "With <b>pidControllerEnabled</b>, new = current × (targetMean / measuredMean); without it, the step is ±expDelta. "
+                    + "<b>centerWeighted</b> samples more from the image center. Hover a control for its tooltip."
+                    + "</body></html>");
+            autoExpDesc.setAlignmentX(JLabel.LEFT_ALIGNMENT);
+            autoExposurePanel.add(autoExpDesc);
+            final ParameterControlPanel autoExpControls = new ParameterControlPanel(((DavisBaseCamera) getChip()).getAutoExposureController());
+            autoExpControls.setAlignmentX(JLabel.LEFT_ALIGNMENT);
+            autoExposurePanel.add(autoExpControls);
+            configTabbedPane.addTab("APS Autoexposure Control", scrollWrap(autoExposurePanel, ufPref));
         }
         // Video Control
         final JPanel videoControlPanel = new JPanel();
@@ -534,16 +554,15 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
         videoControlPanel.setLayout(new BoxLayout(videoControlPanel, BoxLayout.Y_AXIS));
         videoParameterControlPanel = new ParameterControlPanel(getVideoControl());
         videoControlPanel.add(videoParameterControlPanel);
-        configTabbedPane.addTab("Video Control", videoControlPanel);
+        configTabbedPane.addTab("Video Control", scrollWrap(videoControlPanel, ufPref));
         getVideoControl().addObserver(videoParameterControlPanel);
         getVideoControl().getContrastContoller().addObserver(videoParameterControlPanel);
 
-        // make special dual view panel for seeing effect of userFriendlyControls on bias currents
-        try {
-            configTabbedPane.setSelectedIndex(getChip().getPrefs().getInt("DavisBaseCamera.bgTabbedPaneSelectedIndex", 0));
-        } catch (final IndexOutOfBoundsException e) {
-            configTabbedPane.setSelectedIndex(0);
-        }
+        // Always open on User-Friendly Controls. Restoring
+        // DavisBaseCamera.bgTabbedPaneSelectedIndex from prefs or shipped XML
+        // (Davis346blue.xml stored 8) landed on Chip Config after extra tabs
+        // such as DVS Auto Controller were inserted.
+        DVSUserControlPanel.selectUserFriendlyTab(configTabbedPane);
         // add listener to store last selected tab
         configTabbedPane.addMouseListener(new MouseAdapter() {
             @Override
@@ -551,6 +570,26 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
                 tabbedPaneMouseClicked(evt);
             }
         });
+    }
+
+    /** Wraps a tab panel in a scroll pane sized to the user-friendly controls preferred size. */
+    private static JScrollPane scrollWrap(final JPanel panel, final Dimension preferred) {
+        final JScrollPane sp = new JScrollPane(panel);
+        sp.setPreferredSize(preferred);
+        sp.getVerticalScrollBar().setUnitIncrement(16);
+        sp.getHorizontalScrollBar().setUnitIncrement(16);
+        return sp;
+    }
+
+    /**
+     * Keeps {@code BiasgenFrame.pack()} on screen. A taller user-friendly tab
+     * then scrolls instead of leaving the lower sliders off the bottom of the display.
+     */
+    private static Dimension fitOnScreen(final Dimension preferred) {
+        final Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        final int maxW = Math.max(420, screen.width - 48);
+        final int maxH = Math.max(360, screen.height - 160);
+        return new Dimension(Math.min(preferred.width, maxW), Math.min(preferred.height, maxH));
     }
 
     @Override
@@ -899,7 +938,7 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
         videoControl.storePreference();
 
         if (autoExposureController != null) {
-            autoExposureController.loadPreferences();
+            autoExposureController.storePreferences();
         }
 
         super.storePreferences();
@@ -921,6 +960,12 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
      */
     @Override
     public synchronized void update(final Observable observable, final Object object) {
+        // Critical: Biasgen.batchEdit only suppresses Biasgen.update→sendConfiguration.
+        // This override sends SPI per Observable change; without this guard, Preferences.importPreferences
+        // floods USB (hundreds of spiConfigSend calls), freezes ViewLoop/EDT, and makes window close dead.
+        if (isBatchEditOccurring()) {
+            return;
+        }
         if (getHardwareInterface() != null) {
             try {
                 if (getHardwareInterface() instanceof MultiCameraBiasgenHardwareInterface) {
@@ -952,7 +997,7 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
                 final SPIConfigValue cfgVal = (SPIConfigValue) observable;
 
                 fx3HwIntf.spiConfigSend(cfgVal.getModuleAddr(), cfgVal.getParamAddr(), cfgVal.get());
-                log.info(cfgVal.toString());
+                log.fine(cfgVal.toString());
             }
         }
     }
@@ -1219,12 +1264,11 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
             setAutoWhiteBalance(getChip().getPrefs().getBoolean(getPreferencesHeader() + "autoWhiteBalance", true));
             setColorCorrection(getChip().getPrefs().getBoolean(getPreferencesHeader() + "colorCorrection", true));
             setMonochrome(getChip().getPrefs().getBoolean(getPreferencesHeader() + "monochrome", true));
-            setSeparateAPSByColor(getChip().getPrefs().getBoolean(getPreferencesHeader() + "separateAPSByColor", false));
 
-            if (getContrastContoller() != null) { // might not exist until constructor is finished
-                getContrastContoller().loadPrefences();
+            if (getContrastContoller() != null) { // might not exist until DavisRenderer is constructed
+                getContrastContoller().loadPreferences();
             } else {
-                log.warning("Could not load preferences for null ContrastController");
+                log.fine("ContrastController not ready yet (DavisRenderer constructed after biasgen); prefs load when renderer is set");
             }
         }
 
@@ -1325,6 +1369,35 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
 
     public void setGlobalShutter(final boolean val) {
         globalShutter.set(val);
+    }
+
+    /**
+     * Keeps the chip-chain global-shutter bit in sync with APS.GlobalShutter on
+     * the real hardware, outside batch edit. Called by the APS.GlobalShutter
+     * observer.
+     *
+     * Default (ordinary DAVIS) behaviour writes the legacy chip-chain address
+     * 142, to which the physical DAVIS global-shutter control is wired.
+     * Subclasses that repurpose address 142 (e.g. SciDVS uses it for
+     * Chip.ResetShorted) override this to synchronize a real chip bit instead,
+     * so the parent's write can never corrupt a repurposed address such as
+     * ResetShorted — regardless of java.util.Observable's reverse notification
+     * order.
+     *
+     * Null hardware is tolerated and results in a no-op.
+     *
+     * @param gsBit the APS.GlobalShutter bit that changed.
+     */
+    protected void updateGlobalShutterChipBias(final SPIConfigBit gsBit) {
+        if ((getHardwareInterface() != null) && (getHardwareInterface() instanceof CypressFX3)) {
+            final CypressFX3 fx3HwIntf = (CypressFX3) getHardwareInterface();
+
+            try {
+                fx3HwIntf.spiConfigSend(CypressFX3.FPGA_CHIPBIAS, (short) 142, (gsBit.isSet()) ? (1) : (0));
+            } catch (final HardwareInterfaceException e) {
+                net.sf.jaer.biasgen.Biasgen.log.warning("On GS update() caught " + e.toString());
+            }
+        }
     }
 
     @Override

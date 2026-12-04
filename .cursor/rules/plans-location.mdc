@@ -1,0 +1,37 @@
+---
+description: Store all jAER Cursor plans under jaer/.cursor/plans for Dropbox multi-box work
+alwaysApply: true
+---
+
+# jAER plan location
+
+Canonical plans live in the **jAER repo**:
+
+`.cursor/plans/*.plan.md`
+
+(e.g. `jaer/.cursor/plans/usb_autobind_restore.plan.md`). That folder Dropbox-syncs across machines. Gitignores `*.plan.md`; that is fine.
+
+## CreatePlan is not enough
+
+Cursor **CreatePlan** writes only to the **user-global** folder
+(`~/.cursor/plans/` or `%USERPROFILE%\.cursor\plans\`). That path does **not**
+sync with this repo. After CreatePlan (or any plan edit):
+
+1. **Immediately Write** the same markdown to `.cursor/plans/<descriptive_name>.plan.md`
+2. Prefer names like `usb_autobind_restore.plan.md` (not only the CreatePlan hash name)
+3. If you update a plan, update the **repo** copy; do not leave the mirror stale
+4. **Strip CreatePlan YAML** (`name:`, `todos:`, `isProject:`) from the repo
+   copy. That frontmatter makes Cursor show a second **Build** button on the
+   Dropbox file. Keep the prose. Build stays on the user-global hashed plan.
+
+A plan that exists only under `%USERPROFILE%\.cursor\plans\` is incomplete.
+
+## Do
+
+- Put new `.plan.md` files in `.cursor/plans/`
+- Keep plans in-repo so they sync across machines (Dropbox) for jAER work
+
+## Do not
+
+- Finish a plan turn with the file only in the user-global Cursor plans folder
+- Scatter plans under `docs/`, `/tmp`, or random paths unless the user asks

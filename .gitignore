@@ -1,23 +1,46 @@
 /Thumbs.db
+.DS_Store
 /bin
 /build
+/build/project.properties.ant-snapshot
+/${build.dir}/
 /lib
 /ivy
 /jars
 /dist/
 hs_err*.log
+replay_pid*.log
+# Dropbox desktop client writes this into the repo root; it is a cloud placeholder, not a jAER log
+/debug.log
+/core
+/core.[0-9]*
 nbproject/build-native.xml~
-/exe4j-launcher/exe4j9/
+# Obsolete exe4j launcher (replaced by install4j); may still exist locally
+/exe4j-launcher/
+/jAERViewer_win64.exe
+/jAERViewer.exe
+/jaer_win_jre_x64.exe4j
+/dvs-slice-avi-writer.exe4j
+# install4j media for the version in VERSION.txt (gitignored)
+/currentInstallers/
+# Dropbox-shared historical archive (same share URL as the old installers/ folder)
+/jaer-older-installers/
+# Leftover name after the rename; utf8 localization now lives in install4j/
 /installers/
+# install4j license key (never commit). Prefer install4j/license.txt; old Dropbox filename kept ignored.
+/install4j/license.txt
+/install4j/license*.txt
+/install4j/jaer-build.install4j
 /install4j License key  2024-01-02 0834.txt
 exe*.tmp
 /JAERViewerRunning.txt
-<<<<<<< HEAD
-=======
 /logs
 /native
 *.jar
 *.xml
+# Shipped example filter prefs (already-tracked XMLs elsewhere were added with -f)
+!filterSettings/*.xml
+!deviceSettings/**/*.xml
 jogl-osx-problem/bad frame.png
 jogl-osx-problem/bugreport folder.png
 jogl-osx-problem/jaer osx.wmv
@@ -41,4 +64,232 @@ sven_goethel/po 1240165 INI Goethel software.pdf
 sven_goethel/WorkOrder_XY_abcd.pdf
 nbproject/genfiles.properties
 nbproject/build-impl.xml
->>>>>>> master
+nrv-timing-trace.log
+nbproject/genfiles.properties
+nbproject/build-impl.xml
+scripts/_testargs.bat
+# Local scratch / AEDAT-4 probes (kept in Dropbox, not shipped)
+/tmp/
+Benchmarking_7_9_2026/NRVS5KRC1S-2026-07-09T13-22-48-0400--0_Benchmarking_v3.aedat
+Benchmarking_7_9_2026/NRVS5KRC1S-2026-07-10T18-51-03-0400--0 disk varifiolcal m12 1.aedat
+Benchmarking_7_9_2026/NRVS5KRC1S-2026-07-10T19-41-29-0400--0_varifocal_lens_v2.aedat
+Benchmarking_7_9_2026/PropheseeIMX636HD-2026-07-09T13-38-47-0400--0_Benchmarking_v2_std_lens.aedat
+Benchmarking_7_9_2026/PropheseeIMX636HD-2026-07-10T16-41-24-0400--0_Benchmarking_v3.aedat
+Benchmarking_7_9_2026/PropheseeIMX636HD-2026-07-10T17-04-14-0400--0.aedat
+Benchmarking_7_9_2026/PropheseeIMX636HD-2026-07-10T18-21-21-0400--0 disk with 1in lens 1.aedat
+
+# Local Dropbox archive of obsolete biasgen presets (not shipped)
+deviceSettings/olderSystemsAndExperimental/
+
+# Windows copy of Apple Developer ID / App Store Connect API (never commit)
+/packaging/macos/
+
+# Local SignPath / install4j credentials (never commit secrets)
+/packaging/signpath/**
+!/packaging/signpath/README.txt
+!/packaging/signpath/artifact-configurations/
+!/packaging/signpath/artifact-configurations/**
+!/packaging/signpath/artifact-configurations/**/*.xml
+# Mini Apple PKCS12 / API key, and leftover root after the packaging/signpath move
+/signpath/
+/.signpath/
+*.p12
+*.p8
+*.pfx
+*.pem
+*.keystore
+*.jks
+
+# Cursor/VS Code multi-root workspace (machine paths, JDK home, extra folders)
+*.code-workspace
+# Eclipse project metadata. Do not recreate a .project that has only the Ivy nature:
+# the Java language server then treats this folder as a non-Java project (empty Outline, no Ctrl-click).
+/.classpath
+/.project
+# Eclipse JDT language-server output (not Ant's build/classes)
+/.jdt-output/
+
+.cursor/plans/jaer3_60s_shot_list_6114896f.plan.md
+release-notes/3.2.0/roshambo-example.mp4
+.cursor/plans/*.plan.md
+.cursor/progress-reports/*.md
+images/supported-cameras.jpg
+images/supported-cameras.pdf
+release-notes/3.4.0/dvxplorer-micro-steadicam.mp4
+release-notes/3.4.0/dvxplorer-micro-steadicam.webp
+images/dvxplorer-micro.jpg
+release-notes/3.4.0/firenet.mp4
+release-notes/3.4.0/jaer-zoom-2026-08-28_11.17.56.mp4
+release-notes/3.4.0/jaer-zoom.webp
+release-notes/3.4.0/6-event-cams.mp4
+release-notes/3.4.0/8-cams-startup-cellphone-video.mp4
+release-notes/3.4.0/8-cams-startup.webp
+release-notes/3.4.0/8-event-cams-12pc-cpu-load.mp4
+release-notes/3.4.0/8-event-cams-12pc-cpu-load.webp
+release-notes/3.4.0/8-event-cams-startup.mp4
+release-notes/3.4.0/8-event-cams-startup.webp
+docs/Tobi_home_PC_USB Host_Controllers.md
+release-notes/3.4.0/recording-preview.mp4
+release-notes/3.4.0/recording-preview.webp
+release-notes/3.4.0/hotel-bar-activity-histogram.mp4
+release-notes/3.4.0/hotel-bar-activity-histogram.webp
+
+# Version overlay on splash (ant generate-splash). Source art is images/SplashScreen.png.
+/images/800w/
+/images/256h/
+/images/1024w/
+
+# Repo-root demo clips (Dropbox). install4j also excludes *.webp from media.
+/*.webp
+
+# Curated sample recordings (Dropbox / local). README and SIZE.txt stay in git.
+# Looping WebP thumbs for the GitHub README are tracked; source MP4/AVI in preview-src/ are not.
+/jaerSampleData/**
+!/jaerSampleData/
+!/jaerSampleData/README.md
+!/jaerSampleData/SIZE.txt
+!/jaerSampleData/previews/
+!/jaerSampleData/previews/*.webp
+!/jaerSampleData/previews/offsets.txt
+# Legacy name, if a checkout still has it.
+/sampleData/**
+!/sampleData/
+!/sampleData/README.md
+!/sampleData/previews/
+!/sampleData/previews/*.webp
+!/sampleData/previews/offsets.txt
+release-notes/3.4.0/adapitive-render-skipping-speedup.mp4
+release-notes/3.4.0/adaptive-render-skipping.mp4
+release-notes/3.4.0/adaptive-render-skipping.webp
+release-notes/3.4.0/jaer3.mp4
+release-notes/3.5.0/event-frame-multicam.mp4
+release-notes/3.5.0/event-frame-multicam.webp
+release-notes/3.5.0/NRV+webcam-synchronized.mp4
+release-notes/3.5.0/NRV+webcam-synchronized.webp
+release-notes/3.5.2/jaer-startup-AOT.mp4
+release-notes/3.5.2/jaer-startup-AOT.webp
+
+# Baked by website/bake-latest.py at Pages deploy.
+/website/latest.json
+website/__pycache__/**
+website/__pycache__/**/*.pyc
+deviceSettings/DVS128/FlyEye-outside.xml
+docs/user-guide/jaer-user-guide.md
+docs/user-guide/assets/media/image1.png
+docs/user-guide/assets/media/image2.png
+docs/user-guide/assets/media/image3.png
+docs/user-guide/assets/media/image4.png
+docs/user-guide/assets/media/image5.png
+docs/user-guide/assets/media/image6.png
+docs/user-guide/assets/media/image7.png
+docs/user-guide/assets/media/image8.png
+docs/user-guide/assets/media/image9.png
+docs/user-guide/assets/media/image10.png
+docs/user-guide/assets/media/image11.png
+docs/user-guide/assets/media/image12.png
+docs/user-guide/assets/media/image13.png
+docs/user-guide/assets/media/image14.png
+docs/user-guide/assets/media/image15.png
+docs/user-guide/assets/media/image16.png
+docs/user-guide/assets/media/image17.png
+docs/user-guide/assets/media/image18.png
+docs/user-guide/assets/media/image19.png
+docs/user-guide/assets/media/image20.png
+docs/user-guide/assets/media/image21.png
+docs/user-guide/assets/media/image22.png
+docs/user-guide/assets/media/image23.png
+docs/user-guide/assets/media/image24.png
+docs/user-guide/assets/media/image25.png
+docs/user-guide/assets/media/image26.png
+docs/user-guide/assets/media/image27.png
+docs/user-guide/assets/media/image28.png
+docs/user-guide/assets/media/image29.png
+docs/user-guide/assets/media/image30.png
+docs/user-guide/assets/media/image31.png
+docs/user-guide/assets/media/image32.png
+docs/user-guide/assets/media/image33.png
+docs/user-guide/assets/media/image34.png
+docs/user-guide/assets/media/image35.png
+docs/user-guide/assets/media/image36.png
+docs/user-guide/assets/media/image37.png
+docs/user-guide/assets/media/image38.png
+docs/user-guide/assets/media/image39.png
+docs/user-guide/assets/media/image40.png
+docs/user-guide/assets/media/image41.png
+docs/user-guide/assets/media/image42.png
+docs/user-guide/assets/media/image43.png
+docs/user-guide/assets/media/image44.png
+docs/user-guide/assets/media/image45.png
+docs/user-guide/assets/media/image46.png
+docs/user-guide/assets/media/image47.png
+docs/user-guide/assets/media/image48.png
+docs/user-guide/assets/media/image49.png
+docs/user-guide/assets/media/image50.png
+docs/user-guide/assets/media/image51.png
+docs/user-guide/assets/media/image52.png
+docs/user-guide/assets/media/image53.png
+docs/user-guide/assets/media/image54.png
+docs/user-guide/assets/media/image55.png
+docs/user-guide/assets/media/image56.png
+docs/user-guide/assets/media/image57.png
+docs/user-guide/assets/media/image58.png
+docs/user-guide/assets/media/image59.png
+docs/user-guide/assets/media/image60.png
+docs/user-guide/assets/media/image61.png
+docs/user-guide/assets/media/image62.png
+docs/user-guide/assets/media/image63.png
+docs/user-guide/assets/media/image64.png
+docs/user-guide/assets/media/image65.png
+docs/user-guide/assets/media/image66.png
+docs/user-guide/assets/media/image67.png
+docs/user-guide/assets/media/image68.png
+docs/user-guide/assets/media/image69.png
+docs/user-guide/assets/media/image70.png
+docs/user-guide/assets/media/image71.png
+docs/user-guide/assets/media/image72.png
+docs/user-guide/assets/media/image73.png
+docs/user-guide/assets/media/image74.png
+docs/user-guide/assets/media/image75.png
+docs/user-guide/assets/media/image76.png
+docs/user-guide/assets/media/image77.png
+docs/user-guide/assets/media/image78.png
+docs/user-guide/assets/media/image79.png
+docs/user-guide/assets/media/image80.png
+docs/user-guide/assets/media/image81.png
+docs/user-guide/assets/media/image82.png
+docs/user-guide/assets/media/image83.png
+docs/user-guide/assets/media/image84.png
+docs/user-guide/assets/media/image85.png
+docs/user-guide/assets/media/image86.png
+docs/user-guide/assets/media/image87.png
+docs/user-guide/assets/media/image88.png
+docs/user-guide/assets/media/image89.png
+docs/user-guide/assets/media/image90.png
+docs/user-guide/assets/media/image91.png
+docs/user-guide/assets/media/image92.png
+docs/user-guide/assets/media/image93.png
+docs/user-guide/assets/media/image94.png
+docs/user-guide/assets/media/image95.png
+docs/user-guide/assets/media/image96.png
+docs/user-guide/assets/media/image97.png
+docs/user-guide/assets/media/image98.png
+docs/user-guide/assets/media/image99.png
+docs/user-guide/assets/media/image100.png
+docs/user-guide/assets/media/image101.png
+docs/user-guide/assets/media/image102.png
+docs/user-guide/assets/media/image103.png
+docs/user-guide/assets/media/image104.png
+docs/user-guide/assets/media/image105.png
+docs/user-guide/assets/media/image106.png
+docs/user-guide/assets/media/image107.png
+docs/user-guide/assets/media/image108.png
+docs/user-guide/assets/media/image109.gif
+docs/user-guide/assets/media/image110.png
+docs/user-guide/assets/media/image111.png
+docs/user-guide/assets/media/image112.png
+docs/user-guide/assets/media/image113.png
+docs/user-guide/assets/media/image114.png
+release-notes/3.6.1/search-actions.mp4
+jaer3.mp4
+deviceSettings/PropheseeIMX636HD/flies.xml
+deviceSettings/Davis346/davis346-imu-2k-dps.xml

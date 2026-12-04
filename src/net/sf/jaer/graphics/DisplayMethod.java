@@ -49,6 +49,8 @@ public abstract class DisplayMethod implements PropertyChangeListener {
     private ArrayList<FrameAnnotater> annotators = new ArrayList<>();
     private String statusChangeString = null;
     private long statusChangeStartTimeMillis = 0;
+    /** If &gt; 0, overlay expires at this wall time instead of the default wrap-scaled duration. */
+    private long statusChangeUntilMillis = 0;
     private int statusChangeDisplayTimeMillis;
     /**
      * Provides PropertyChangeSupport for all DisplayMethods
@@ -98,6 +100,14 @@ public abstract class DisplayMethod implements PropertyChangeListener {
      * @param drawable the GL context
      */
     abstract public void display(GLAutoDrawable drawable);
+
+    /**
+     * Window moved to another screen or the GL context is otherwise unreliable.
+     * Drop JOGL {@link TextRenderer} fields without calling {@code dispose()}
+     * (that native call can SIGSEGV). Next {@link #display} constructs new ones.
+     */
+    public void onGlContextUnreliable() {
+    }
 
     public String getDescription() {
         return this.getClass().getSimpleName();
@@ -189,6 +199,14 @@ public abstract class DisplayMethod implements PropertyChangeListener {
     }
 
     /**
+     * Called when the chip's AEViewer is assigned. Display methods that add
+     * viewer menus should install them here if {@link #onRegistration()} ran
+     * before the viewer existed (preferred 3D method at startup).
+     */
+    public void onAeViewerAssigned() {
+    }
+
+    /**
      * shows the status change display centered over the image
      *
      * @param drawable the OpenGL context
@@ -198,57 +216,77 @@ public abstract class DisplayMethod implements PropertyChangeListener {
             return;
         }
         long now = System.currentTimeMillis();
-        final int WRAP_LEN = 24;
-        if ((now - statusChangeStartTimeMillis) > getStatusChangeDisplayTimeMillis() * (1 + (statusChangeString.length() / WRAP_LEN))) {
+        final int WRAP_LEN = 40;
+        if (isActionTextExpired(now, WRAP_LEN)) {
             statusChangeString = null;
             return;
         }
         String s = statusChangeString;
-        if (s.length() > WRAP_LEN) {
+        if (s.length() > WRAP_LEN && s.indexOf('\n') < 0) {
             s = WordUtils.wrap(s, WRAP_LEN);
         }
         String[] ss = s.split("\n");
-        int nlines = ss.length;
-        int maxlenidx = Integer.MIN_VALUE;
-        int idx = 0;
-        for (String sss : ss) {
-            if (sss.length() > maxlenidx) {
-                maxlenidx = idx;
-                idx++;
+        int nlines = 0;
+        for (String line : ss) {
+            if (line != null && !line.isEmpty()) {
+                nlines++;
             }
+        }
+        if (nlines == 0) {
+            return;
         }
 
-        int fontsize = Math.round(8 * (chip.getSizeX() / 346f)); // heuristic to scale font based on empirical estimate for DAVIS346
-        // if font is too small, then make a larger one and scale all the drawing
-        float scale = 1;
-        if (fontsize < 10) {
-            fontsize *= 2;
-            scale = .5f;
-        }
-//        log.fine(String.format("Chose fontsize=%d and scale=%f for chip with %d horizontal pixels",fontsize,scale,chip.getSizeX()));
+        float fontsize = chipCanvas.overlayFontSize(8);
+        fontsize = DrawGL.fontSizeToFitWidth(fontsize, ss, Math.max(1, chip.getSizeX()) * 0.94f);
+        float adv = DrawGL.lineAdvance(fontsize);
+        float ht = adv * nlines;
+        float ypos = chipCanvas.getViewportCenterY() + (ht / 2f);
+        float xpos = chipCanvas.getViewportCenterX();
         GL2 gl = drawable.getGL().getGL2();
-        // we want status display to fill about 1/2 of width of chip area, so choose font size appropriately.
-        TextRenderer renderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, fontsize), true, true);
-        try {
-            gl.glPushMatrix();
-            gl.glScalef(scale, scale, scale); // everything is scaled (maybe) down by this, e.g. 0.5 for DVS128
-            Rectangle2D r = renderer.getBounds(ss[maxlenidx]); // get bounds of max width string
-            float h1 = (float) (r.getHeight() * scale); // height of this line
-            final float linespace = (float) (h1 * 1.5f); // line spacing as factor of line height
-            float ht = (float) h1 * nlines; // total height of multiline string
-            float w = (float) (r.getWidth() * scale); // width of widest line
-            float ypos = (float) (chip.getSizeY() / 2 / scale) + (ht / 2);
-            float xpos = (float) (chip.getSizeX() / 2) / scale; // xpos is center because alignment is 0.5 below
-//            log.info(String.format("ypos=%.1f",ypos));
-            float y = ypos;
-            for (String sss : ss) {
-                DrawGL.drawStringDropShadow(fontsize, xpos, y, .5f, Color.white, sss); // use alignment 0.5f to center, font size determined by chip pixels
-                y -= linespace;
-            }
-            gl.glPopMatrix();
-        } catch (GLException e) {
-            log.warning("caught " + e + " when trying to render text into the current OpenGL context");
+        chipCanvas.beginHudChipScale(gl, xpos, chipCanvas.getViewportCenterY());
+        DrawGL.drawLinesDropShadow(fontsize, xpos, ypos, .5f, Color.white, ss);
+        chipCanvas.endHudChipScale(gl);
+    }
+
+    /**
+     * True while a {@link #showActionText(String)} overlay is still within its display time.
+     */
+    public boolean isActionTextShowing() {
+        if (statusChangeString == null || statusChangeDisplayTimeMillis <= 0) {
+            return false;
         }
+        return !isActionTextExpired(System.currentTimeMillis(), 40);
+    }
+
+    private boolean isActionTextExpired(long now, int wrapLen) {
+        if (statusChangeUntilMillis > 0) {
+            return now > statusChangeUntilMillis;
+        }
+        return (now - statusChangeStartTimeMillis) > getStatusChangeDisplayTimeMillis()
+                * (1 + (statusChangeString.length() / wrapLen));
+    }
+
+    /** Drops the centered action overlay immediately. */
+    public void clearActionText() {
+        statusChangeString = null;
+        statusChangeUntilMillis = 0;
+    }
+
+    /**
+     * How long {@link #showActionText(String, int)} keeps {@code text} on screen.
+     * {@code durationMs} &gt; 0 is used as-is; otherwise the default short time
+     * scaled by text length (same formula as {@link #isActionTextShowing()}).
+     */
+    public int actionTextVisibleMs(String text, int durationMs) {
+        if (durationMs > 0) {
+            return durationMs;
+        }
+        int base = getStatusChangeDisplayTimeMillis();
+        if (base <= 0) {
+            return 0;
+        }
+        int len = text == null ? 0 : text.length();
+        return base * (1 + (len / 40));
     }
 
     /**
@@ -258,9 +296,20 @@ public abstract class DisplayMethod implements PropertyChangeListener {
      * @param text
      */
     public void showActionText(String text) {
-//        if(statusChangeString!=null) text=statusChangeString+", "+text;
+        showActionText(text, 0);
+    }
+
+    /**
+     * Shows centered overlay text.
+     *
+     * @param text overlay
+     * @param durationMs if &gt; 0, keep the overlay for this many milliseconds
+     * (no wrap-length scaling); otherwise the default short duration
+     */
+    public void showActionText(String text, int durationMs) {
         statusChangeStartTimeMillis = System.currentTimeMillis();
         statusChangeString = text;
+        statusChangeUntilMillis = durationMs > 0 ? statusChangeStartTimeMillis + durationMs : 0;
     }
 
     /**

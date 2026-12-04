@@ -59,8 +59,13 @@ import net.sf.jaer.util.RemoteControlled;
  * @author rpgraca
  */
 public class SciDVSConfig extends DavisConfig implements DavisDisplayConfigInterface, DavisTweaks, ChipControlPanel, RemoteControlled {
+
+    private static final String LEGACY_PREFERENCE_PREFIX = "SciDVS.";
     // these pots for DVSTweaks
     protected AddressedIPotCF refrChAmp, lpBuf;
+
+    /** On-chip chip-control bit mirroring APS.GlobalShutter on the SciDVS package (FPGA_CHIPBIAS/147). */
+    protected SPIConfigBit chipGlobalShutter;
 
     public SciDVSConfig(final Chip chip) {
         super(chip);
@@ -77,15 +82,15 @@ public class SciDVSConfig extends DavisConfig implements DavisDisplayConfigInter
 
         ipots = new AddressedIPotArray(this);
 
-        ipots.addPot(new TowerOnChip6BitVDAC(this, "VgMfb", 0, 0,
-            "Gate voltage of the photoreceptor feedback transistor."));
-        ipots.addPot(new TowerOnChip6BitVDAC(this, "VCascPr", 1, 0,
-            "Gate voltage of Photoreceptor feedback amplifier cascode transistor."));
-        ipots.addPot(new TowerOnChip6BitVDAC(this, "ADC_RefHigh", 2, 0, "on-chip column-parallel APS ADC upper conversion limit"));
-        ipots.addPot(new TowerOnChip6BitVDAC(this, "ADC_RefLow", 3, 0, "on-chip column-parallel APS ADC ADC lower limit"));
-        ipots.addPot(new TowerOnChip6BitVDAC(this, "apsOverflowLevel", 4, 0,
-            "Sets reset level gate voltage of APS reset FET to prevent overflow causing DVS events"));
-        ipots.addPot(new TowerOnChip6BitVDAC(this, "AdcTestVoltage", 5, 0, "Voltage supply for testing the ADC"));
+		ipots.addPot(new TowerOnChip6BitVDAC(this, "VgMfb", 0, 0,
+			"Gate voltage of the photoreceptor feedback transistor."));
+		ipots.addPot(new TowerOnChip6BitVDAC(this, "VCascPr", 1, 0,
+			"Gate voltage of Photoreceptor feedback amplifier cascode transistor."));
+		ipots.addPot(new TowerOnChip6BitVDAC(this, "ADC_RefHigh", 2, 0, "on-chip column-parallel APS ADC upper conversion limit"));
+		ipots.addPot(new TowerOnChip6BitVDAC(this, "ADC_RefLow", 3, 0, "on-chip column-parallel APS ADC ADC lower limit"));
+		ipots.addPot(new TowerOnChip6BitVDAC(this, "apsOverflowLevel", 4, 0,
+			"Sets reset level gate voltage of APS reset FET to prevent overflow causing DVS events"));
+		ipots.addPot(new TowerOnChip6BitVDAC(this, "AdcTestVoltage", 5, 0, "Voltage supply for testing the ADC"));
 
         diff = SciDVSConfig.addAIPot(ipots, this, "DiffBn,8,n,normal,differencing amp");
         diffOff = SciDVSConfig.addAIPot(ipots, this, "OffBn,9,n,normal,DVS darker threshold");
@@ -98,20 +103,20 @@ public class SciDVSConfig extends DavisConfig implements DavisDisplayConfigInter
         SciDVSConfig.addAIPot(ipots, this, "IFThrBn,16,n,normal,Integrate and fire intensity neuron threshold");
         SciDVSConfig.addAIPot(ipots, this, "LocalBufBn,17,n,normal,Local buffer bias");
         SciDVSConfig.addAIPot(ipots, this, "PadFollBn,18,n,normal,Follower-pad buffer bias current");
-        SciDVSConfig.addAIPot(ipots, this, "ADCcompBp,19,p,normal,ADC comparator bias");
-        SciDVSConfig.addAIPot(ipots, this, "ColSelLowBn,20,n,normal,Column arbiter request pull-down");
-        SciDVSConfig.addAIPot(ipots, this, "DACBufBp,21,p,normal,Row request pull up");
-        SciDVSConfig.addAIPot(ipots, this, "ReadoutBufBP,22,p,normal,APS readout OTA follower bias");
-        SciDVSConfig.addAIPot(ipots, this, "AEPuYBp,23,p,normal,AER column pullup");
-        SciDVSConfig.addAIPot(ipots, this, "AEPdYBn,24,n,normal,Request encoder pulldown static current");
-        SciDVSConfig.addAIPot(ipots, this, "AEPuXBp,25,p,normal,AER row pullup");
+		SciDVSConfig.addAIPot(ipots, this, "ADCcompBp,19,p,normal,ADC comparator bias");
+		SciDVSConfig.addAIPot(ipots, this, "ColSelLowBn,20,n,normal,Column arbiter request pull-down");
+		SciDVSConfig.addAIPot(ipots, this, "DACBufBp,21,p,normal,Row request pull up");
+		SciDVSConfig.addAIPot(ipots, this, "ReadoutBufBP,22,p,normal,APS readout OTA follower bias");
+		SciDVSConfig.addAIPot(ipots, this, "AEPuYBp,23,p,normal,AER column pullup");
+		SciDVSConfig.addAIPot(ipots, this, "AEPdYBn,24,n,normal,Request encoder pulldown static current");
+		SciDVSConfig.addAIPot(ipots, this, "AEPuXBp,25,p,normal,AER row pullup");
 
 
         pr = SciDVSConfig.addAIPot(ipots, this, "PrBp,30,p,normal,Photoreceptor bias current");
         lpBuf = SciDVSConfig.addAIPot(ipots, this, "PrBufBp,31,p,normal,Photoreceptor buffer (low-pass) bias current");
         SciDVSConfig.addAIPot(ipots, this, "PrMirrBn,32,n,normal,Photoreceptor mirror amplifier bias current");
 
-        SciDVSConfig.addAIPot(ipots, this, "biasBuffer,34,n,normal,special buffer bias ");
+		SciDVSConfig.addAIPot(ipots, this, "biasBuffer,34,n,normal,special buffer bias ");
 
         setPotArray(ipots);
 
@@ -122,6 +127,10 @@ public class SciDVSConfig extends DavisConfig implements DavisDisplayConfigInter
         ssBiases[0] = ssp;
         ssBiases[1] = ssn;
 
+        // Replace, rather than retain, the DAVIS chip-chain controls registered by the
+        // superclass. Keeping them in allPreferencesList would load, store, and send both
+        // the obsolete DAVIS controls and the SciDVS replacements.
+        allPreferencesList.removeAll(chipControl);
         chipControl.clear();
         // Chip diagnostic chain
         chipControl.add(new SPIConfigInt("Chip.DigitalMux0", "Digital multiplexer 0 (debug).", CypressFX3.FPGA_CHIPBIAS, (short) 128, 4, 0, this));
@@ -143,103 +152,121 @@ public class SciDVSConfig extends DavisConfig implements DavisDisplayConfigInter
         chipControl.add(new SPIConfigBit("Chip.ResetShorted", "Keep all pixels in a group of 2x2 in reset state but one.", CypressFX3.FPGA_CHIPBIAS, (short) 142, false, this));
         chipControl.add(new SPIConfigBit("Chip.nDisableMirr", "Activate pre-amplifier.", CypressFX3.FPGA_CHIPBIAS, (short) 143, false, this));
         chipControl.add(new SPIConfigBit("Chip.ShortGroup", "Short-circuit pxels in groups of 2x2.", CypressFX3.FPGA_CHIPBIAS, (short) 144, true, this));
-        chipControl.add(new SPIConfigBit("Chip.SelectGrayCounter", "Select internal gray counter, if disabled, external gray code is used.", CypressFX3.FPGA_CHIPBIAS, (short) 145, true, this));
+		chipControl.add(new SPIConfigBit("Chip.SelectGrayCounter", "Select internal gray counter, if disabled, external gray code is used.", CypressFX3.FPGA_CHIPBIAS, (short) 145, true, this));
         chipControl.add(new SPIConfigBit("Chip.TestADC", "Pass ADC Test Voltage to internal ADC instead of pixel voltage.", CypressFX3.FPGA_CHIPBIAS, (short) 146, false, this));
+        chipGlobalShutter = new SPIConfigBit("Chip.GlobalShutter", "Global shutter vs rolling shutter (mirrors APS.GlobalShutter on-chip).", CypressFX3.FPGA_CHIPBIAS, (short) 147, true, this);
+        chipControl.add(chipGlobalShutter);
 
         for (final SPIConfigValue cfgVal : chipControl) {
-
             cfgVal.addObserver(this);
             allPreferencesList.add(cfgVal);
         }
 
-        // SciDVS GlobalShutter chip-chain fix. DavisConfig's super-constructor
-        // installs a globalShutter observer that writes FPGA_CHIPBIAS param 142
-        // on every APS.GlobalShutter toggle. On the DAVIS chip 142 IS
-        // GlobalShutter, but on SciDVS param 142 is ResetShorted (see the
-        // Chip.ResetShorted control above) and GlobalShutter is param 147. The
-        // inherited observer therefore CORRUPTS ResetShorted on every
-        // APS.GlobalShutter toggle.
-        //
-        // We cannot remove just the parent's anonymous observer, and
-        // deleteObservers() would also drop the SPIConfigBit's biasgen/GUI
-        // observers (which send the real FPGA_APS param-7 write and update the
-        // UI). So instead we ADD two observers that run after the parent's:
-        //   1. write the CORRECT SciDVS GlobalShutter chip-chain param (147);
-        //   2. re-assert the correct ResetShorted (142) value to UNDO the
-        //      parent's spurious 142 write.
-        // (The FX10 firmware also mirrors APS module-2 param-7 onto chip-chain
-        // 147, so the silicon GS bit stays correct regardless.)
+        // Constructor must align the on-chip bit with APS.GlobalShutter, the source of
+        // truth, overriding any stale Chip.GlobalShutter value persisted in prefs.
+        // No hardware write results: at construction the hardware interface is not yet
+        // attached and update() takes the null-hardware / batch guards.
+        chipGlobalShutter.set(globalShutter.isSet());
+
+        // Keep Chip.GlobalShutter synchronized with APS.GlobalShutter even during batch
+        // edit, so the value never drifts from APS. Hardware writes stay suppressed
+        // because update()/updateHW() all early-return on isBatchEditOccurring().
         globalShutter.addObserver(new Observer() {
             @Override
-            public void update(final Observable gsObs, final Object arg) {
-                if ((getHardwareInterface() != null) && (getHardwareInterface() instanceof CypressFX3)) {
-                    final CypressFX3 fx3HwIntf = (CypressFX3) getHardwareInterface();
-                    try {
-                        final SPIConfigBit gsBit = (SPIConfigBit) gsObs;
-                        // SciDVS GlobalShutter is chip-chain param 147, NOT 142.
-                        fx3HwIntf.spiConfigSend(CypressFX3.FPGA_CHIPBIAS, (short) 147, (gsBit.isSet()) ? (1) : (0));
-                        // Undo the parent observer's 142 (ResetShorted) write by
-                        // restoring ResetShorted to its own configured value.
-                        for (final SPIConfigValue cv : chipControl) {
-                            if ((cv instanceof SPIConfigBit) && "Chip.ResetShorted".equals(cv.getName())) {
-                                final SPIConfigBit rs = (SPIConfigBit) cv;
-                                fx3HwIntf.spiConfigSend(CypressFX3.FPGA_CHIPBIAS, (short) 142, rs.isSet() ? (1) : (0));
-                                break;
-                            }
-                        }
-                    } catch (final HardwareInterfaceException e) {
-                        Biasgen.log.warning("On SciDVS GS update() caught " + e.toString());
-                    }
-                }
+            public void update(final Observable o, final Object arg) {
+                chipGlobalShutter.set(((SPIConfigBit) o).isSet());
             }
         });
     }
-    /**
-    * Applies the same bit inversion and rearrangement that was done by FPGA but there is not enough space forr it in fx2.
-    */
-    private static int adjustBiasBits_SciDVSFX2(int param) {
-        int b0 = (param >> 8) & 0xFF;   // corresponds to currentBiasArray[biasAddress][2]
-        int b1 = (param >> 0) & 0xFF;   // corresponds to currentBiasArray[biasAddress][3]
-    
-        int inv_b1 = (~b1) & 0xFF;
-        int inv_b0 = (~b0) & 0xFF;
-    
-        int tmpBiasValue_first =
-                ((inv_b1 & 0x40) << 8) |   // bit6 → bit14
-                ((inv_b1 & 0x80) << 6) |   // bit7 → bit13
-                ((inv_b0 & 0x01) << 12);   // bit0 → bit12
-    
-        int tmpBiasValue_second = b1 & 0x3F; // lower 6 bits
-    
-        int reshaped = (tmpBiasValue_first | tmpBiasValue_second) & 0xFFFF;
-        return reshaped;
-    }
-
 
     @Override
-    public synchronized void update(final Observable observable, final Object object) {
-        super.update(observable, object);
-
-        if ((getHardwareInterface() != null) && (getHardwareInterface() instanceof CypressFX3)) {
-            final CypressFX3 fx3HwIntf = (CypressFX3) getHardwareInterface();
-
-            try {
-                if (observable instanceof TowerOnChip6BitVDAC) {
-                    int adjustedBiasBits;
-                    final TowerOnChip6BitVDAC vdPot = (TowerOnChip6BitVDAC) observable;
-                    if (fx3HwIntf.getPID() == SciDVSHardwareInterface.PID_FX2_GAER) {
-                        adjustedBiasBits = adjustBiasBits_SciDVSFX2(vdPot.computeBinaryRepresentation());
-                    } else {
-                        adjustedBiasBits = vdPot.computeBinaryRepresentation();
-                    }
-                            
-
-					fx3HwIntf.spiConfigSend(CypressFX3.FPGA_CHIPBIAS, (short) vdPot.getAddress(), adjustedBiasBits);
-                }
-            }
-            catch (final HardwareInterfaceException e) {
-                Biasgen.log.warning("On update() caught " + e.toString());
-            }
+    public void loadPreferences() {
+        migrateLegacyPreferenceKeys();
+        super.loadPreferences();
+        // DavisConfig invokes this override from its constructor before the SciDVS fields
+        // are initialized. Once they exist, APS.GlobalShutter is the source of truth for
+        // the corresponding on-chip bit, including after imported preferences are loaded.
+        if ((chipGlobalShutter != null) && (globalShutter != null)) {
+            chipGlobalShutter.set(globalShutter.isSet());
         }
     }
+
+    /**
+     * The SciDVS profile was historically exported from a shared package node,
+     * where keys were namespaced with {@code SciDVS.}. The current chip-specific
+     * node already provides that namespace, while the live configuration objects
+     * read keys such as {@code DVS.Run} and {@code APS.Exposure}. Normalize an
+     * imported or migrated profile before any configuration object reads it.
+     * Existing canonical values win over legacy aliases.
+     */
+    private void migrateLegacyPreferenceKeys() {
+        try {
+            for (final String key : getChip().getPrefs().keys()) {
+                if (!key.startsWith(LEGACY_PREFERENCE_PREFIX)) {
+                    continue;
+                }
+                final String canonicalKey = key.substring(LEGACY_PREFERENCE_PREFIX.length());
+                if (getChip().getPrefs().get(canonicalKey, null) == null) {
+                    getChip().getPrefs().put(canonicalKey, getChip().getPrefs().get(key, ""));
+                }
+                getChip().getPrefs().remove(key);
+            }
+        } catch (final Exception e) {
+            Biasgen.log.warning("Could not normalize legacy SciDVS preferences: " + e);
+        }
+    }
+
+	/**
+	 * Applies the bit inversion and rearrangement that the FPGA does on the other
+	 * boards; the SciDVS FX2 G-AER board (PID 0x841C) has no room for it.
+	 */
+	private static int adjustBiasBits_SciDVSFX2(final int param) {
+		final int b0 = (param >> 8) & 0xFF;
+		final int b1 = param & 0xFF;
+		final int invB1 = (~b1) & 0xFF;
+		final int invB0 = (~b0) & 0xFF;
+		final int first = ((invB1 & 0x40) << 8) // bit6 -> bit14
+			| ((invB1 & 0x80) << 6) // bit7 -> bit13
+			| ((invB0 & 0x01) << 12); // bit0 -> bit12
+		return (first | (b1 & 0x3F)) & 0xFFFF;
+	}
+
+	@Override
+	public synchronized void update(final Observable observable, final Object object) {
+		super.update(observable, object);
+		if (isBatchEditOccurring()) {
+			return;
+		}
+
+		if ((getHardwareInterface() != null) && (getHardwareInterface() instanceof CypressFX3)) {
+			final CypressFX3 fx3HwIntf = (CypressFX3) getHardwareInterface();
+
+			try {
+				if (observable instanceof TowerOnChip6BitVDAC) {
+					final TowerOnChip6BitVDAC vdPot = (TowerOnChip6BitVDAC) observable;
+
+					int biasBits = vdPot.computeBinaryRepresentation();
+					if (fx3HwIntf.getPID() == SciDVSHardwareInterface.PID_FX2_GAER) {
+						biasBits = adjustBiasBits_SciDVSFX2(biasBits);
+					}
+					fx3HwIntf.spiConfigSend(CypressFX3.FPGA_CHIPBIAS, (short) vdPot.getAddress(), biasBits);
+				}
+			}
+			catch (final HardwareInterfaceException e) {
+				Biasgen.log.warning("On update() caught " + e.toString());
+			}
+		}
+	}
+
+	/**
+	 * The parent (ordinary DAVIS) would keep the legacy chip-chain address 142 in
+	 * sync with APS.GlobalShutter. On SciDVS that address is Chip.ResetShorted, so
+	 * the legacy write would corrupt it. Instead synchronize the real on-chip
+	 * Chip.GlobalShutter bit (FPGA_CHIPBIAS/147), leaving ResetShorted untouched.
+	 * The SPIConfigBit.set only notifies on change, so no redundant hardware write.
+	 */
+	@Override
+	protected void updateGlobalShutterChipBias(final SPIConfigBit gsBit) {
+		chipGlobalShutter.set(gsBit.isSet());
+	}
 }

@@ -6,8 +6,8 @@ import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.ApsDvsEventPacket;
+import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.orientation.ApsDvsMotionOrientationEvent;
-import net.sf.jaer.event.orientation.ApsDvsOrientationEvent;
 import net.sf.jaer.event.EventPacket;
 import net.sf.jaer.event.orientation.OrientationEventInterface;
 import net.sf.jaer.event.PolarityEvent;
@@ -48,6 +48,8 @@ public class DirectionSelectiveFlow extends AbstractMotionFlow {
         oriFilter.setShowRawInputEnabled(false); // So that the orientation filter 
         // returns the orientation events, 
         // not the input packet.
+        // The viewer packet is chosen by displayRawInput, not this enclosed flag.
+        oriFilter.hideProperty("showRawInputEnabled");
         setEnclosedFilter(oriFilter);
         setPropertyTooltip("Dir. Selective", "minDtThreshold", "min delta time (us) "
                 + "for past events allowed for selecting a particular direction. "
@@ -59,26 +61,52 @@ public class DirectionSelectiveFlow extends AbstractMotionFlow {
         if (!super.extractEventInfo(ein)) {
             return false;
         }
-        if (!(ein instanceof OrientationEventInterface)) {
+        if (!(ein instanceof OrientationEventInterface oei) || !oei.isHasOrientation()) {
             return false;
         }
         polValue = e.getPolarity() == PolarityEvent.Polarity.On ? 0 : 4;
-        ori = ((OrientationEventInterface) ein).getOrientation();
-        // Type information here is mixture of input orientation and polarity, 
-        // in order to match both characteristics.
-        type = (byte) (ori + polValue);
-        return true;
+        ori = oei.getOrientation();
+        // Type is orientation + polarity. Independent FlyEye clocks are not
+        // comparable, so fold camera into the lastTimesMap plane (16 types).
+        int camOff = 0;
+        int nTypes = 8;
+        if (independentTimestampCameras()) {
+            int cam = flyEyeCameraIndex(e);
+            if (cam >= 0) {
+                nTypes = 16;
+                camOff = cam * 8;
+            }
+        }
+        type = ori + polValue + camOff;
+        if (lastTimesMap == null || lastTimesMap.length == 0
+                || lastTimesMap[0][0].length != nTypes) {
+            ensureLastTimesMapTypes(nTypes);
+        }
+        return !recordLastTimes();
     }
 
-    synchronized void writeOutputEvent(byte motionDir, Object ein) {
+    @Override
+    protected boolean recordsLastTimesInExtractEventInfo() {
+        return false;
+    }
+
+    /**
+     * Writes one motion event for a passing input event. Protected so
+     * subclasses (e.g. FlyMotion) can hook per-event flow output; after the
+     * super call, {@code vx, vy, v} hold this event's flow and {@code ts} its
+     * (gap-adjusted) timestamp.
+     */
+    protected synchronized void writeOutputEvent(byte motionDir, Object ein) {
         super.processGoodEvent();
-        eout.copyFrom((ApsDvsOrientationEvent) ein);
+        eout.copyFrom((BasicEvent) ein);
         eout.direction = motionDir;
         eout.dir = ApsDvsMotionOrientationEvent.unitDirs[motionDir];
     }
 
     @Override
     synchronized public EventPacket filterPacket(EventPacket in) {
+        // Keep the DVS/APS packet for displayRawInput; oriFilter returns orientation events.
+        final EventPacket dvsIn = in;
         in = oriFilter.filterPacket(in);  // compute orientation events.
         DvsMotionOrientationEvent.Dir d1, d2;
         int dt1, dt2, n1, n2, s;
@@ -242,7 +270,7 @@ public class DirectionSelectiveFlow extends AbstractMotionFlow {
             }
         }
         getMotionFlowStatistics().updatePacket(countIn, countOut, ts);
-        return isDisplayRawInput() ? in : dirPacket;
+        return isDisplayRawInput() ? dvsIn : dirPacket;
     }
 
     // <editor-fold defaultstate="collapsed" desc="getter/setter for --MinDtThreshold--">

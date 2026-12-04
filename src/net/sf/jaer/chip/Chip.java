@@ -11,14 +11,21 @@ package net.sf.jaer.chip;
 
 import java.beans.PropertyChangeSupport;
 import java.io.BufferedInputStream;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collections;
 import java.util.Observable;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
+
+import javax.swing.JFrame;
+import javax.swing.JOptionPane;
+import javax.swing.SwingUtilities;
 
 import net.sf.jaer.Description;
 import net.sf.jaer.JaerConstants;
@@ -68,6 +75,23 @@ public class Chip extends Observable {
      * preferred values have been loaded at least once for this Chip.
      */
     public static final String PREFERENCES_LOADED_ONCE_KEY = "defaultPreferencesWereLoaded";
+
+    /**
+     * Preferences key: first live hardware open for this chip already finished
+     * first-use UX (default prefs import + Hardware Configuration panel).
+     * Set only after that import runs. A prefs node that exists for filters
+     * alone, or this flag set before the import, must not skip shipped biases
+     * when every pot is still zero.
+     */
+    public static final String FIRST_HARDWARE_USE_HANDLED_KEY = "firstHardwareUseHandled";
+
+    /**
+     * Machine/session UX flags on the chip prefs node that must not be written
+     * into Hardware Configuration Save / deviceSettings XML. They are not device
+     * configuration; exporting them would skip first-use for anyone who loads the file.
+     */
+    public static final Set<String> HARDWARE_PREFS_EXPORT_EXCLUDED_KEYS = Collections.unmodifiableSet(
+            Set.of(PREFERENCES_LOADED_ONCE_KEY, FIRST_HARDWARE_USE_HANDLED_KEY));
 
     /**
      * The default preferences file location for initial import of preferred
@@ -144,6 +168,8 @@ public class Chip extends Observable {
      * Chip2D
      */
     private Object lastData = null;
+    /** jAER 3.0: last typed packet bundle from ViewLoop (may be null on older paths). */
+    private net.sf.jaer.event.PacketBundle lastBundle = null;
 
     /**
      * Creates a new instance of Chip
@@ -177,11 +203,16 @@ public class Chip extends Observable {
             log.fine(result.message());
         }
 
-        try {
-            remoteControl = new RemoteControl();
-            log.info("Created " + remoteControl + " for control of " + this);
-        } catch (IOException e) {
-            log.warning("couldn't make remote control for " + this + " : " + e);
+        if (RemoteControl.isEnabledPref()) {
+            try {
+                remoteControl = new RemoteControl(RemoteControl.getChipPortPref());
+                log.info("Created " + remoteControl + " for control of " + this);
+            } catch (IOException e) {
+                log.warning("couldn't make remote control for " + this + " : " + e);
+            }
+        } else {
+            remoteControl = null;
+            log.fine("RemoteControl disabled for " + this + " (Preferences " + RemoteControl.PREF_ENABLED + "=false)");
         }
         defaultFirmwareBixFileForBlankDevice = getPrefs().get(DEFAULT_FIRMWARE_BIX_FILE_FOR_BLANK_DEVICE, null);
     }
@@ -210,6 +241,39 @@ public class Chip extends Observable {
     }
 
     /**
+     * Sets the default preferences path to
+     * {@code deviceSettings/<familyFolder>/<ChipSimpleName>.xml}.
+     *
+     * @param familyFolder short family folder under {@code deviceSettings/}
+     *            (e.g. {@code Davis240}, {@code Davis346}, {@code DVS128})
+     */
+    protected void setDefaultPreferencesFileForFamily(String familyFolder) {
+        if (familyFolder == null || familyFolder.isEmpty()) {
+            setDefaultPreferencesFile(null);
+            return;
+        }
+        setDefaultPreferencesFile("deviceSettings/" + familyFolder + "/" + getClass().getSimpleName() + ".xml");
+    }
+
+    /**
+     * Resolves the default preferences file path: explicit
+     * {@link #getDefaultPreferencesFile()}, else conventional
+     * {@code deviceSettings/<SimpleName>/<SimpleName>.xml} if that file exists.
+     *
+     * @return path string, or null if none
+     */
+    public String resolveDefaultPreferencesFile() {
+        if (defaultPreferencesFile != null && !defaultPreferencesFile.isEmpty()) {
+            return defaultPreferencesFile;
+        }
+        String conventional = "deviceSettings/" + getClass().getSimpleName() + "/" + getClass().getSimpleName() + ".xml";
+        if (new File(conventional).isFile()) {
+            return conventional;
+        }
+        return null;
+    }
+
+    /**
      * Check if this Chip has default preferences, and if so and they have not
      * yet been loaded, loads them into the Preferences node for this Chip.
      * <p>
@@ -219,32 +283,100 @@ public class Chip extends Observable {
      * written to signal that preferences were loaded at least once. To use this
      * method for existing Chip classes, the Chip's constructor can also call
      * the Biasgen isInitalized method to check if any Pot has been set to a
-     * non-zero value.
+     * non-zero value. Prefer calling from first hardware open (AEViewer) after
+     * biasgen is built.
      *
-     * @see ch.unizh.ini.jaer.chip.retina.DVS128 for an example of use
+     * @return true if a default preferences file was imported
      * @see #getDefaultPreferencesFile()
+     * @see #resolveDefaultPreferencesFile()
+     * @see #loadMissingDefaultBiases()
      */
-    protected void maybeLoadDefaultPreferences() {
-        if ((getDefaultPreferencesFile() != null) && !isDefaultPreferencesLoadedOnce()) {
-            InputStream is = null;
-            try {
-                log.warning("no default preferences were loaded so far - importing from " + getDefaultPreferencesFile() + " to Preferences node " + getPrefs());
-
-                is = new BufferedInputStream(new FileInputStream(getDefaultPreferencesFile()));
-                Preferences.importPreferences(is);  // this uses the Preferences object to load all preferences from the input stream which an xml file
-                getPrefs().putBoolean(PREFERENCES_LOADED_ONCE_KEY, true);
-            } catch (Exception ex) {
-                Logger.getLogger(Chip.class.getName()).log(Level.SEVERE, null, ex);
-            } finally {
-                try {
-                    if (is != null) {
-                        is.close();
-                    }
-                } catch (IOException ex) {
-                    Logger.getLogger(Chip.class.getName()).log(Level.SEVERE, null, ex);
-                }
-            }
+    public boolean maybeLoadDefaultPreferences() {
+        String path = resolveDefaultPreferencesFile();
+        if (path == null || isDefaultPreferencesLoadedOnce()) {
+            return false;
         }
+        File file = new File(path);
+        if (!file.isFile()) {
+            log.warning("default preferences file not found for " + getClass().getSimpleName() + ": " + path);
+            return false;
+        }
+        try (InputStream is = new BufferedInputStream(new FileInputStream(file))) {
+            log.info("importing initial preferences for " + getClass().getSimpleName() + " from " + path
+                    + " into Preferences node " + getPrefs().absolutePath());
+            // Prefer Biasgen.importPreferences: batches USB configuration instead of sending
+            // on every preferenceChange during Preferences.importPreferences (which wedges USB/EDT).
+            if (biasgen != null) {
+                biasgen.importPreferences(is);
+            } else {
+                Preferences.importPreferences(is);
+            }
+            getPrefs().putBoolean(PREFERENCES_LOADED_ONCE_KEY, true);
+            return true;
+        } catch (Exception ex) {
+            log.log(Level.SEVERE, "failed to import default preferences from " + path, ex);
+            return false;
+        }
+    }
+
+    /**
+     * Import shipped {@code deviceSettings} biases when this chip has never
+     * loaded them and every pot is still zero. Used when the sensor is chosen
+     * with no camera open; a later live open still sends the loaded values.
+     *
+     * @return true if a default preferences file was imported
+     */
+    public boolean loadMissingDefaultBiases() {
+        if (biasgen == null || biasgen.isInitialized() || isDefaultPreferencesLoadedOnce()) {
+            return false;
+        }
+        if (resolveDefaultPreferencesFile() == null) {
+            return false;
+        }
+        log.info("loading shipped default biases for " + getClass().getSimpleName()
+                + " (no saved bias values)");
+        return maybeLoadDefaultPreferences();
+    }
+
+    /**
+     * Shows an informational dialog that initial preferences were loaded from a
+     * default deviceSettings XML file.
+     *
+     * @param parent parent frame (may be null)
+     * @param path path that was imported
+     */
+    public void showDefaultPreferencesLoadedDialog(final JFrame parent, final String path) {
+        final String chipName = getClass().getSimpleName();
+        final String message = "<html>Initial hardware preferences for <b>" + chipName
+                + "</b> were loaded from<p><code>" + path + "</code>."
+                + "<p>The Hardware Configuration panel will open so you can review biases and other options."
+                + "<p>You can change settings later via that panel (File → Load/Save settings).</html>";
+        final String title = "Initial preferences loaded for " + chipName;
+        Runnable r = () -> {
+            // Prefer simple JOptionPane: WarningDialogWithDontShowPreference can be suppressed and
+            // is easier to miss when BiasgenFrame construction races the EDT.
+            log.info("showing initial-preferences dialog for " + chipName + " loaded from " + path);
+            JOptionPane.showMessageDialog(parent, message, title, JOptionPane.INFORMATION_MESSAGE);
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
+    /**
+     * @return true if first live hardware-open UX already ran for this chip
+     */
+    public boolean isFirstHardwareUseHandled() {
+        return getPrefs().getBoolean(FIRST_HARDWARE_USE_HANDLED_KEY, false);
+    }
+
+    /**
+     * Marks that first live hardware-open UX has run for this chip.
+     */
+    public void setFirstHardwareUseHandled(boolean handled) {
+        getPrefs().putBoolean(FIRST_HARDWARE_USE_HANDLED_KEY, handled);
     }
 
     /**
@@ -277,6 +409,14 @@ public class Chip extends Observable {
      * @return the hardware interface
      */
     public HardwareInterface getHardwareInterface() {
+        return this.hardwareInterface;
+    }
+
+    /**
+     * Bound interface with no side effects. {@link #getHardwareInterface()} on
+     * FlyEye claims a DVS128 pair; claim checks must use this instead.
+     */
+    public HardwareInterface getAssignedHardwareInterface() {
         return this.hardwareInterface;
     }
 
@@ -320,6 +460,17 @@ public class Chip extends Observable {
      */
     public void setLastData(Object lastData) {
         this.lastData = lastData;
+    }
+
+    /**
+     * jAER 3.0: last {@link net.sf.jaer.event.PacketBundle} from the view loop.
+     */
+    public net.sf.jaer.event.PacketBundle getLastBundle() {
+        return lastBundle;
+    }
+
+    public void setLastBundle(net.sf.jaer.event.PacketBundle lastBundle) {
+        this.lastBundle = lastBundle;
     }
 
     /**
@@ -395,7 +546,7 @@ public class Chip extends Observable {
      * been initialized. A Chip can set this path relative to the startup folder
      * (in jAER the startup folder is host/java) to automatically have
      * preferences imported on first use. For example set the file path to
-     * "biasgenSettings/DVS128/DVS128Fast.xml".
+     * "deviceSettings/DVS128/DVS128Fast.xml".
      *
      * @return the defaultPreferencesFile
      */

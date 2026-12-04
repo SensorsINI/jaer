@@ -11,16 +11,15 @@ import java.util.logging.Logger;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.usb4java.Device;
 import org.usb4java.DeviceDescriptor;
-import org.usb4java.DeviceHandle;
 import org.usb4java.DeviceList;
 import org.usb4java.LibUsb;
 
-import net.sf.jaer.graphics.AEViewer;
-
 import net.sf.jaer.hardwareinterface.HardwareInterfaceFactoryInterface;
+import net.sf.jaer.hardwareinterface.usb.LibUsbHotplug;
+import net.sf.jaer.hardwareinterface.usb.MacosLibusbHelp;
 import net.sf.jaer.hardwareinterface.usb.USBInterface;
-import org.usb4java.Context;
-import org.usb4java.HotplugCallback;
+import net.sf.jaer.hardwareinterface.usb.UsbHardwareRegistry;
+import net.sf.jaer.hardwareinterface.usb.UsbIds;
 import org.usb4java.LibUsbException;
 
 public class LibUsb3HardwareInterfaceFactory implements HardwareInterfaceFactoryInterface {
@@ -39,10 +38,6 @@ public class LibUsb3HardwareInterfaceFactory implements HardwareInterfaceFactory
     private final Map<ImmutablePair<Short, Short>, Class<?>> vidPidToClassMap = new HashMap<>();
     private final List<Device> compatibleDevicesList = new ArrayList<>();
 
-    /** PIDs shared between SciDVS and DAVIS that need runtime auto-detection */
-    private static final java.util.Set<Short> AUTO_DETECT_PIDS = new java.util.HashSet<>(
-            java.util.Arrays.asList(SciDVSHardwareInterface.PID_FX3, DAViSFX3HardwareInterface.PID_FX2));
-
     private LibUsb3HardwareInterfaceFactory() throws LibUsbException {
 
         // Initialize LibUsb.
@@ -52,11 +47,9 @@ public class LibUsb3HardwareInterfaceFactory implements HardwareInterfaceFactory
             if (result != LibUsb.SUCCESS) {
                 throw new LibUsbException("Unable to initialize libusb", result);
             }
-
-            if (!LibUsb.hasCapability(LibUsb.CAP_HAS_HOTPLUG)) {
-                log.warning("LibUsb cannot register HotPlug callbacks on this platform");
-            }
+            LibUsbHotplug.ensureStarted();
         } catch (UnsatisfiedLinkError | LibUsbException ule) {
+            MacosLibusbHelp.maybeShowDialog(ule);
             UnsatisfiedLinkError u = new UnsatisfiedLinkError("Failed to initialize libusb4java!"
                     + "\nOn OS-X you might need to install with brew install libusb."
                     + "\nOn Linux, do you have noexec on your /tmp?\n"
@@ -65,16 +58,18 @@ public class LibUsb3HardwareInterfaceFactory implements HardwareInterfaceFactory
             throw u;
         }
 
-        // Build a mapping of VID/PID pairs and corresponding HardwareInterfaces.
+        // Build a mapping of VID/PID pairs and corresponding
+        // HardwareInterfaces.
+        // Classic FX3 vs Mini/Micro CX3 share 152a:8419; getInterface picks
+        // the class from bcdDevice (no LibUsb.open).
         addDeviceToMap(CypressFX3.VID, DVXplorerFX3HardwareInterface.PID_FX3, DVXplorerFX3HardwareInterface.class);
 
-        // Shared PIDs (0x841A FX3, 0x841B FX2): register as DAVIS by default.
-        // Actual class is resolved at runtime in getInterface() by reading the
-        // USB product string to distinguish SciDVS from DAVIS.
+        // Includes SciDVS boards that share these PIDs (they decode G-AER inside DAViSFX3HardwareInterface).
         addDeviceToMap(CypressFX3.VID, DAViSFX3HardwareInterface.PID_FX3, DAViSFX3HardwareInterface.class);
+
         addDeviceToMap(CypressFX3.VID, DAViSFX3HardwareInterface.PID_FX2, DAViSFX3HardwareInterface.class);
 
-        // Unique SciDVS PID — always SciDVS
+        // SciDVS board with FX2 and G-AER read-out (own PID, so no ambiguity with Davis346).
         addDeviceToMap(CypressFX3.VID, SciDVSHardwareInterface.PID_FX2_GAER, SciDVSHardwareInterface.class);
 
         // SciDVS camera on Infineon EZ-USB FX10 controller (VID 152A / PID 841E)
@@ -86,94 +81,18 @@ public class LibUsb3HardwareInterfaceFactory implements HardwareInterfaceFactory
         refreshCompatibleDevicesList();
     }
 
-    /**
-     * Read the USB product string from a device. Returns null on failure.
-     */
-    private String getProductString(final Device dev) {
-        final DeviceDescriptor desc = new DeviceDescriptor();
-        LibUsb.getDeviceDescriptor(dev, desc);
-        if (desc.iProduct() == 0) {
-            return null;
-        }
-        final DeviceHandle handle = new DeviceHandle();
-        int rc = LibUsb.open(dev, handle);
-        if (rc != LibUsb.SUCCESS) {
-            return null;
-        }
-        try {
-            return LibUsb.getStringDescriptor(handle, desc.iProduct());
-        } finally {
-            LibUsb.close(handle);
-        }
-    }
-
-    /**
-     * For shared PIDs, determine the correct hardware interface class by
-     * reading the USB product string at runtime.
-     */
-    private Class<?> resolveClass(final Device dev, final short pid, final Class<?> defaultCls) {
-        if (!AUTO_DETECT_PIDS.contains(pid)) {
-            return defaultCls;
-        }
-        String product = getProductString(dev);
-        if (product != null && product.toLowerCase().contains("scidvs")) {
-            log.info("Auto-detected SciDVS device (product string: " + product + ")");
-            return SciDVSHardwareInterface.class;
-        }
-        log.info("Auto-detected DAVIS device (product string: " + (product != null ? product : "N/A") + ")");
-        return defaultCls;
-    }
-
     private void addDeviceToMap(final short VID, final short PID, final Class<?> cls) {
         vidPidToClassMap.put(new ImmutablePair<>(VID, PID), cls);
-        if (LibUsb.hasCapability(LibUsb.CAP_HAS_HOTPLUG)) {
-            HotplugCallback callback = (Context cntxt, Device device, int event, Object userData) -> {
-                DeviceDescriptor descriptor = new DeviceDescriptor();
-                int errCode = LibUsb.getDeviceDescriptor(device, descriptor);
-                if (errCode != LibUsb.SUCCESS) {
-                    log.warning(String.format("Unable to read device descriptor: got error code %d", errCode));
-                } else {
-                    log.info(String.format("LibUsb: %s VID:PID=%04x:%04x",
-                            event == LibUsb.HOTPLUG_EVENT_DEVICE_ARRIVED ? "Connected" : "Disconnected",
-                            descriptor.idVendor(), descriptor.idProduct()));
-                }
-                return 0;
-            };
-            int errCode = LibUsb.hotplugRegisterCallback(null,
-                    LibUsb.HOTPLUG_EVENT_DEVICE_ARRIVED | LibUsb.HOTPLUG_EVENT_DEVICE_LEFT,
-                    LibUsb.HOTPLUG_ENUMERATE,
-                    VID, PID, LibUsb.HOTPLUG_MATCH_ANY,
-                    callback, null, null);
-            if (errCode != LibUsb.SUCCESS) {
-                log.warning(String.format("Could not register LibUsb hot plug callback for VID=%d, PID=%d, got error code %d", VID, PID, errCode));
-            }
-        }
+        UsbHardwareRegistry.instance().register(VID, PID, cls);
+        LibUsbHotplug.register(VID, PID);
     }
 
     private void refreshCompatibleDevicesList() {
         // Temporary storage to allow modification.
         final List<Device> tmpDrain = new ArrayList<>(buildCompatibleDevicesList());
-
-        // Replace with new data in a non-destructive way, by not touching
-        // values that were already present.
-        final List<Device> removals = new ArrayList<>();
-
-        for (final Device element : compatibleDevicesList) {
-            if (tmpDrain.contains(element)) {
-                tmpDrain.remove(element);
-            } else {
-                removals.add(element);
-                LibUsb.unrefDevice(element);
-            }
-        }
-
-        // Remove all items that need to be deleted and add all the new ones in
-        // only one call each.
-        compatibleDevicesList.removeAll(removals);
-        compatibleDevicesList.addAll(tmpDrain);
-
-        // Consume newContent fully.
-        tmpDrain.clear();
+        // Device.equals is native-pointer identity; match bus/addr or a rescan
+        // unrefs the Device a LIVE CypressFX3 still holds (AEViewer #1 DVX bind loop).
+        UsbIds.mergeLibUsbDeviceScan(compatibleDevicesList, tmpDrain);
     }
 
     private List<Device> buildCompatibleDevicesList() {
@@ -188,23 +107,13 @@ public class LibUsb3HardwareInterfaceFactory implements HardwareInterfaceFactory
             LibUsb.getDeviceDescriptor(dev, devDesc);
 
             final ImmutablePair<Short, Short> vidPid = new ImmutablePair<>(devDesc.idVendor(), devDesc.idProduct());
-
-            // Check that the device is not already bound to any other driver.
-            final DeviceHandle devHandle = new DeviceHandle();
-            int status = LibUsb.open(dev, devHandle);
-            if (status != LibUsb.SUCCESS) {
-                continue; // Skip device.
+            if (!vidPidToClassMap.containsKey(vidPid)) {
+                continue;
             }
 
-            status = LibUsb.kernelDriverActive(devHandle, 0); // returns ERROR_NOT_SUPPORTED on windows, where we cannot determine if something else has claimed the device
-
-            LibUsb.close(devHandle);
-            if (((status == LibUsb.ERROR_NOT_SUPPORTED) || (status == LibUsb.SUCCESS)) && vidPidToClassMap.containsKey(vidPid)) {
-                // This is a VID/PID combination we support, so let's add the
-                // device to the compatible
-                // devices list and increase its reference count.
-                compatibleDevicesListLocal.add(LibUsb.refDevice(dev));
-            }
+            // List by VID/PID only. LibUsb.open during scan races with a live
+            // handle on Windows (ACCESS spam / WinUSB hang on the EDT).
+            compatibleDevicesListLocal.add(LibUsb.refDevice(dev));
         }
 
         LibUsb.freeDeviceList(devList, true);
@@ -262,7 +171,10 @@ public class LibUsb3HardwareInterfaceFactory implements HardwareInterfaceFactory
 
         final ImmutablePair<Short, Short> vidPid = new ImmutablePair<>(devDesc.idVendor(), devDesc.idProduct());
 
-        final Class<?> cls = resolveClass(dev, devDesc.idProduct(), vidPidToClassMap.get(vidPid));
+        Class<?> cls = vidPidToClassMap.get(vidPid);
+        if (vidPid.left == CypressFX3.VID && vidPid.right == DVXplorerFX3HardwareInterface.PID_FX3) {
+            cls = DVXplorerFX3HardwareInterface.hardwareClassForBcdDevice(devDesc.bcdDevice());
+        }
 
         Constructor<?> constr = null;
         try {

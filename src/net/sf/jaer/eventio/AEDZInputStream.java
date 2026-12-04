@@ -1,10 +1,20 @@
 /*
  * AEDZInputStream.java
  *
- * Reads AEDZ format files: byte-transposed + zstd compressed AEDAT2 events.
+ * Reads AEDZ format files: byte-transposed + zstd compressed AEDAT-2 events.
  * The AEDZ format stores events in chunks, each compressed with zstd after
- * byte-transposition. This reader decompresses chunks on demand and caches
- * them for performance.
+ * byte-transposition. This reader decompresses chunks on demand (caching the
+ * most recent one) and implements AEFileInputStreamInterface for integration
+ * with AEViewer/AEPlayer.
+ *
+ * Robustness contract: every length, offset, event count and compressed size is
+ * validated AGAINST THE ACTUAL FILE before any allocation or decompression.
+ * A malformed or truncated file must surface as a controlled IOException —
+ * never an ArrayIndexOutOfBoundsException, NegativeArraySizeException,
+ * OutOfMemoryError, or unchecked Buffer/Channel exception. Both the legacy
+ * 12-byte chunk index (offset + n_events) and the extended 20-byte index
+ * (offset + n_events + first_ts + last_ts) are accepted; an index region whose
+ * size matches neither is rejected deterministically.
  */
 package net.sf.jaer.eventio;
 
@@ -20,7 +30,6 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.TreeSet;
-import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import com.github.luben.zstd.Zstd;
@@ -33,12 +42,20 @@ import net.sf.jaer.aemonitor.AEPacketRaw;
  *
  * @author jAER
  */
-public class AEDZInputStream implements AEFileInputStreamInterface {
+public class AEDZInputStream implements AEFileInputStreamInterface, java.io.Closeable {
 
     private static final Logger log = Logger.getLogger("net.sf.jaer");
 
-    private static final byte[] MAGIC = new byte[]{'A', 'E', 'D', 'Z', 0x00, 0x01, 0x00, 0x00};
-    private static final byte[] FOOTER_MAGIC = new byte[]{'A', 'E', 'D', 'Z'};
+    static final byte[] MAGIC = new byte[]{'A', 'E', 'D', 'Z', 0x00, 0x01, 0x00, 0x00};
+    static final byte[] FOOTER_MAGIC = new byte[]{'A', 'E', 'D', 'Z'};
+    static final int INDEX_ENTRY_LEGACY = 12, INDEX_ENTRY_EXTENDED = 20;
+    static final int N_PLANES = 8;
+    static final int PLANE_SIZES_LEN = N_PLANES * 4;
+
+    /** Upper bound on a single chunk's event count; matches the writer's fixed chunk size. */
+    static final int MAX_CHUNK_EVENTS = 65536;
+    /** Upper bound on decompressed plane length (== chunk event count). */
+    static final int MAX_PLANE_LEN = MAX_CHUNK_EVENTS;
 
     private final PropertyChangeSupport support = new PropertyChangeSupport(this);
 
@@ -100,16 +117,45 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
     public AEDZInputStream(File file) throws IOException {
         this.file = file;
         this.raf = new RandomAccessFile(file, "r");
-        readFile();
+        try {
+            readFile();
+        } catch (IOException e) {
+            // Never leak the open handle on a malformed file.
+            try {
+                raf.close();
+            } catch (IOException ignored) {
+            }
+            raf = null;
+            throw e;
+        } catch (RuntimeException e) {
+            // Parsing/decompression implementation exceptions are part of the
+            // malformed-input boundary, never an unchecked public-file result.
+            try {
+                raf.close();
+            } catch (IOException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            raf = null;
+            throw new IOException("Malformed AEDZ file: " + e.getMessage(), e);
+        }
         parseAbsoluteStartingTime();
     }
 
     /**
-     * Read and parse the entire AEDZ file structure.
+     * Read and parse the entire AEDZ file structure, validating every length and
+     * offset against the real file before allocation or decompression.
      */
     private void readFile() throws IOException {
-        // Read and verify magic
+        long fileLen = raf.length();
+
+        // ---- Minimum structural length: header (8+8+4+1+4+4) + footer (24) = 53 bytes.
+        if (fileLen < 8 + 8 + 4 + 1 + 4 + 4 + 24) {
+            throw new IOException("AEDZ file too short: " + fileLen + " bytes");
+        }
+
+        // ---- Magic and version.
         byte[] magic = new byte[8];
+        raf.seek(0);
         raf.readFully(magic);
         for (int i = 0; i < 8; i++) {
             if (magic[i] != MAGIC[i]) {
@@ -117,7 +163,7 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
             }
         }
 
-        // Read header fields (little-endian)
+        // ---- Header fields (little-endian).
         byte[] buf8 = new byte[8];
         byte[] buf4 = new byte[4];
 
@@ -131,62 +177,98 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
 
         raf.readFully(buf4);
         int aedatHeaderLen = getIntLE(buf4, 0);
-
+        if (aedatHeaderLen < 0) {
+            throw new IOException("Negative AEDAT header length: " + aedatHeaderLen);
+        }
+        // header region: after magic(8)+n_events(8)+n_chunks(4)+flags(1)+hlen(4)
+        long headerEnd = 8L + 8 + 4 + 1 + 4 + aedatHeaderLen;
+        if (headerEnd > fileLen) {
+            throw new IOException("AEDAT header length " + aedatHeaderLen + " exceeds file size " + fileLen);
+        }
         aedatHeader = new byte[aedatHeaderLen];
         raf.readFully(aedatHeader);
 
         raf.readFully(buf4);
         int trailingLen = getIntLE(buf4, 0);
+        if (trailingLen < 0) {
+            throw new IOException("Negative trailing length: " + trailingLen);
+        }
+        long dataStart = 8L + 8 + 4 + 1 + 4 + aedatHeaderLen + 4;
         if (trailingLen > 0) {
+            long trailingEnd = dataStart + trailingLen;
+            if (trailingEnd > fileLen) {
+                throw new IOException("Trailing length " + trailingLen + " exceeds file size " + fileLen);
+            }
             trailing = new byte[trailingLen];
             raf.readFully(trailing);
         } else {
             trailing = new byte[0];
         }
 
-        // Read footer to get index offset
-        long fileLen = raf.length();
-        raf.seek(fileLen - 4 - 4 - 8 - 8); // footer_magic(4) + crc32(4) + summary_offset(8) + index_offset(8)
-        byte[] footerBuf = new byte[4 + 4 + 8 + 8];
-        // Actually: index_offset(8) + summary_offset(8) + crc32(4) + footer_magic(4)
+        // ---- Footer (in the last 24 bytes).
+        if (fileLen < 24) {
+            throw new IOException("AEDZ file too short for footer");
+        }
+        raf.seek(fileLen - 24);
+        byte[] footerBuf = new byte[24];
         raf.readFully(footerBuf);
         indexOffset = getLongLE(footerBuf, 0);
         summaryOffset = getLongLE(footerBuf, 8);
         crc32Value = getIntLE(footerBuf, 16);
-
-        // Verify footer magic
         if (footerBuf[20] != 'A' || footerBuf[21] != 'E' || footerBuf[22] != 'D' || footerBuf[23] != 'Z') {
             throw new IOException("Bad AEDZ footer magic");
         }
 
-        // Read chunk index — detect format: 12 bytes (legacy) or 20 bytes
-        // (extended, with first_ts/last_ts per chunk as written by eventually)
-        chunkOffsets = new long[nChunks];
-        chunkEventCounts = new int[nChunks];
-        chunkEventStarts = new long[nChunks];
+        // ---- Validate footer offsets (bounds and ordering).
+        if (indexOffset < 0 || summaryOffset < 0) {
+            throw new IOException("Negative AEDZ footer offset: index=" + indexOffset + " summary=" + summaryOffset);
+        }
+        if (indexOffset > summaryOffset) {
+            throw new IOException("AEDZ index offset " + indexOffset + " after summary offset " + summaryOffset);
+        }
+        // summary block must be at least 4 bytes (summary_len); footer occupies the last 24.
+        if (summaryOffset + 4 + 24 > fileLen) {
+            throw new IOException("AEDZ summary offset " + summaryOffset + " overruns file size " + fileLen);
+        }
 
-        long indexSize = summaryOffset - indexOffset;
-        int entrySize;
-        if (nChunks > 0 && indexSize == (long) nChunks * 20) {
-            entrySize = 20; // extended format: offset(8) + n_events(4) + first_ts(4) + last_ts(4)
+        // ---- Chunk event totals must be nonnegative and internally consistent
+        // ---- with the header counts before we trust nChunks for index sizing.
+        if (totalEvents < 0) {
+            throw new IOException("Negative total event count: " + totalEvents);
+        }
+        if (nChunks < 0) {
+            throw new IOException("Negative chunk count: " + nChunks);
+        }
+
+        // ---- Read the chunk index; accept exactly the legacy 12-byte or the
+        // ---- extended 20-byte record, rejecting anything else deterministically.
+        long indexRegionLen = summaryOffset - indexOffset;
+        if (nChunks == 0) {
+            if (totalEvents != 0) {
+                throw new IOException("Zero chunks but totalEvents=" + totalEvents);
+            }
+            if (indexRegionLen != 0) {
+                throw new IOException("Zero chunks but non-empty index region: " + indexRegionLen + " bytes");
+            }
         } else {
-            entrySize = 12; // legacy format: offset(8) + n_events(4)
+            long legacyBytes = (long) nChunks * INDEX_ENTRY_LEGACY;
+            long extendedBytes = (long) nChunks * INDEX_ENTRY_EXTENDED;
+            if (indexRegionLen == legacyBytes) {
+                readChunkIndex(INDEX_ENTRY_LEGACY);
+            } else if (indexRegionLen == extendedBytes) {
+                readChunkIndex(INDEX_ENTRY_EXTENDED);
+            } else {
+                throw new IOException("AEDZ index region " + indexRegionLen + " bytes does not match "
+                        + nChunks + " chunks at 12 (" + legacyBytes + ") or 20 (" + extendedBytes + ") bytes per entry");
+            }
         }
 
-        raf.seek(indexOffset);
-        byte[] indexBuf = new byte[nChunks * entrySize];
-        raf.readFully(indexBuf);
-
-        long cumEvents = 0;
-        for (int i = 0; i < nChunks; i++) {
-            chunkOffsets[i] = getLongLE(indexBuf, i * entrySize);
-            chunkEventCounts[i] = getIntLE(indexBuf, i * entrySize + 8);
-            // Extended format has first_ts(4) + last_ts(4) at offset 12..19 — skip them
-            chunkEventStarts[i] = cumEvents;
-            cumEvents += chunkEventCounts[i];
+        // ---- totalEvents must agree with the sum of chunk event counts.
+        if (sumChunkEvents() != totalEvents) {
+            throw new IOException("AEDZ totalEvents=" + totalEvents + " inconsistent with chunk event sum=" + sumChunkEvents());
         }
 
-        // Read first and last timestamps
+        // ---- First and last timestamps by decoding the relevant chunks.
         if (totalEvents > 0) {
             decodeChunk(0);
             firstTimestamp = cachedTs[0];
@@ -201,51 +283,158 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
     }
 
     /**
-     * Decode a chunk by index, caching the result.
+     * Read the chunk index at {@link #indexOffset} with the given record size,
+     * validating every offset against the real file.
+     */
+    private void readChunkIndex(int entrySize) throws IOException {
+        long expectedRegion = (long) nChunks * entrySize;
+        if (expectedRegion > Integer.MAX_VALUE) {
+            throw new IOException("AEDZ index region too large: " + expectedRegion + " bytes");
+        }
+        chunkOffsets = new long[nChunks];
+        chunkEventCounts = new int[nChunks];
+        chunkEventStarts = new long[nChunks];
+
+        byte[] indexBuf = new byte[(int) expectedRegion];
+        raf.seek(indexOffset);
+        raf.readFully(indexBuf);
+
+        long cumEvents = 0;
+        for (int i = 0; i < nChunks; i++) {
+            long off = getLongLE(indexBuf, i * entrySize);
+            int nEv = getIntLE(indexBuf, i * entrySize + 8);
+            if (off < 0) {
+                throw new IOException("Negative chunk " + i + " offset: " + off);
+            }
+            if (nEv < 0) {
+                throw new IOException("Negative chunk " + i + " event count: " + nEv);
+            }
+            if (nEv == 0) {
+                throw new IOException("Chunk " + i + " has zero events");
+            }
+            if (nEv > MAX_CHUNK_EVENTS) {
+                throw new IOException("Chunk " + i + " event count " + nEv + " exceeds max " + MAX_CHUNK_EVENTS);
+            }
+            // Chunk must lie within the data region strictly before the index.
+            // Worst-case chunk header is 8 + 32 = 40 bytes; the actual compressed
+            // size is read at decode time and bounded there too. Here we require
+            // at least the header to fit.
+            long chunkHdr = off + 8L + PLANE_SIZES_LEN;
+            if (chunkHdr > indexOffset) {
+                throw new IOException("Chunk " + i + " header at " + off + " overruns index at " + indexOffset);
+            }
+            // No overflow when accumulating event starts.
+            long newCum = cumEvents + nEv;
+            if (newCum < cumEvents) {
+                throw new IOException("Event count overflow at chunk " + i);
+            }
+            chunkOffsets[i] = off;
+            chunkEventCounts[i] = nEv;
+            chunkEventStarts[i] = cumEvents;
+            cumEvents = newCum;
+        }
+    }
+
+    private long sumChunkEvents() {
+        long s = 0;
+        for (int i = 0; i < nChunks; i++) {
+            s += chunkEventCounts[i];
+        }
+        return s;
+    }
+
+    /**
+     * Decode a chunk by index, caching the result. All lengths are validated
+     * against the real file and the chunk header before allocation or
+     * decompression.
      */
     private void decodeChunk(int chunkIdx) throws IOException {
         if (chunkIdx == cachedChunkIndex) {
             return; // already cached
         }
+        if (chunkIdx < 0 || chunkIdx >= nChunks) {
+            throw new IOException("Chunk index " + chunkIdx + " out of range [0," + nChunks + ")");
+        }
+        long fileLen = raf.length();
+        long off = chunkOffsets[chunkIdx];
 
-        raf.seek(chunkOffsets[chunkIdx]);
-
+        // Chunk header: n_events(4) + compressed_size(4).
+        if (off + 8 > indexOffset) {
+            throw new IOException("Chunk " + chunkIdx + " header at " + off + " overruns index at " + indexOffset);
+        }
+        raf.seek(off);
         byte[] hdr = new byte[8];
         raf.readFully(hdr);
         int nEvents = getIntLE(hdr, 0);
         int compressedSize = getIntLE(hdr, 4);
 
+        if (nEvents != chunkEventCounts[chunkIdx]) {
+            throw new IOException("Chunk " + chunkIdx + " header n_events " + nEvents
+                    + " disagrees with index " + chunkEventCounts[chunkIdx]);
+        }
+        if (compressedSize < PLANE_SIZES_LEN) {
+            throw new IOException("Chunk " + chunkIdx + " compressed_size " + compressedSize
+                    + " too small to hold plane sizes (" + PLANE_SIZES_LEN + ")");
+        }
+        // compressed_size must fit in the region before the index/footer.
+        long chunkEnd = off + 8L + compressedSize;
+        if (chunkEnd > indexOffset) {
+            throw new IOException("Chunk " + chunkIdx + " payload ends at " + chunkEnd + " beyond index " + indexOffset);
+        }
+
         byte[] chunkData = new byte[compressedSize];
         raf.readFully(chunkData);
 
-        // Read 8 plane sizes
-        int[] planeSizes = new int[8];
-        for (int p = 0; p < 8; p++) {
-            planeSizes[p] = getIntLE(chunkData, p * 4);
+        // Read and validate the 8 plane sizes.
+        int[] planeSizes = new int[N_PLANES];
+        int planeSum = 0;
+        for (int p = 0; p < N_PLANES; p++) {
+            int ps = getIntLE(chunkData, p * 4);
+            if (ps < 0) {
+                throw new IOException("Chunk " + chunkIdx + " plane " + p + " negative size " + ps);
+            }
+            planeSizes[p] = ps;
+            planeSum += ps;
+            if (planeSum < 0) {
+                throw new IOException("Chunk " + chunkIdx + " plane size sum overflow");
+            }
+        }
+        // Plane-size sum must be exactly the compressed payload after the 32-byte sizes block.
+        long payloadLen = compressedSize - PLANE_SIZES_LEN;
+        if ((long) planeSum != payloadLen) {
+            throw new IOException("Chunk " + chunkIdx + " plane sizes sum " + planeSum
+                    + " != compressed payload " + payloadLen);
         }
 
-        // Decompress each plane
-        int offset = 32; // 8 * 4 bytes for plane sizes
-        byte[][] planes = new byte[8][];
-        for (int p = 0; p < 8; p++) {
-            byte[] compPlane = new byte[planeSizes[p]];
-            System.arraycopy(chunkData, offset, compPlane, 0, planeSizes[p]);
-            planes[p] = Zstd.decompress(compPlane, nEvents);
-            offset += planeSizes[p];
+        // Decompress each plane; the decompressed length must be exactly nEvents.
+        int offset = PLANE_SIZES_LEN;
+        byte[][] planes = new byte[N_PLANES][];
+        for (int p = 0; p < N_PLANES; p++) {
+            int ps = planeSizes[p];
+            if (offset + ps > chunkData.length) {
+                throw new IOException("Chunk " + chunkIdx + " plane " + p + " data overruns chunk");
+            }
+            if (ps == 0) {
+                // a zero-length compressed plane is only valid if nEvents == 0, which we forbid;
+                // reject to avoid a silent zero-filled plane.
+                throw new IOException("Chunk " + chunkIdx + " plane " + p + " has zero compressed length");
+            }
+            byte[] compPlane = new byte[ps];
+            System.arraycopy(chunkData, offset, compPlane, 0, ps);
+            planes[p] = decompressPlane(compPlane, nEvents, chunkIdx, p);
+            offset += ps;
         }
 
-        // Un-transpose addresses: reconstruct Java ints from LE byte planes
-        // Plane 0 has LSB (byte 0), plane 3 has MSB (byte 3)
-        // Reconstruct: int = byte0 | (byte1 << 8) | (byte2 << 16) | (byte3 << 24)
-        cachedAddr = new int[nEvents];
+        // Un-transpose addresses: little-endian byte planes, plane0 = LSB.
+        int[] addr = new int[nEvents];
         for (int i = 0; i < nEvents; i++) {
-            cachedAddr[i] = (planes[0][i] & 0xFF)
+            addr[i] = (planes[0][i] & 0xFF)
                     | ((planes[1][i] & 0xFF) << 8)
                     | ((planes[2][i] & 0xFF) << 16)
                     | ((planes[3][i] & 0xFF) << 24);
         }
 
-        // Un-transpose delta-timestamps (same LE byte order)
+        // Un-transpose delta-timestamps.
         int[] dts = new int[nEvents];
         for (int i = 0; i < nEvents; i++) {
             dts[i] = (planes[4][i] & 0xFF)
@@ -254,21 +443,45 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
                     | ((planes[7][i] & 0xFF) << 24);
         }
 
-        // Reconstruct timestamps from cumulative sum of deltas
-        cachedTs = new int[nEvents];
-        cachedTs[0] = dts[0]; // absolute base timestamp
+        // Reconstruct timestamps from the cumulative sum of deltas (wrap naturally).
+        int[] ts = new int[nEvents];
+        ts[0] = dts[0];
         for (int i = 1; i < nEvents; i++) {
-            cachedTs[i] = cachedTs[i - 1] + dts[i]; // wraps naturally
+            ts[i] = ts[i - 1] + dts[i];
         }
 
+        cachedAddr = addr;
+        cachedTs = ts;
         cachedChunkIndex = chunkIdx;
+    }
+
+    /**
+     * Decompress one plane and require the decompressed length to be exactly
+     * {@code expected} (the chunk event count), rejecting any mismatch.
+     */
+    private byte[] decompressPlane(byte[] compPlane, int expected, int chunkIdx, int planeIdx) throws IOException {
+        byte[] result = new byte[expected];
+        try {
+            long actual = Zstd.decompress(result, compPlane);
+            if (actual != expected) {
+                throw new IOException("Chunk " + chunkIdx + " plane " + planeIdx
+                        + " decompressed to " + actual + " bytes, expected " + expected);
+            }
+        } catch (RuntimeException e) {
+            // zstd-jni surfaces corrupt streams as RuntimeException; wrap into IOException
+            // so malformed data is never delivered as an unchecked exception.
+            throw new IOException("Chunk " + chunkIdx + " plane " + planeIdx + " decompression failed: " + e.getMessage(), e);
+        }
+        return result;
     }
 
     /**
      * Find which chunk contains event number n (0-based global event index).
      */
     private int findChunkForEvent(long eventIdx) {
-        // Binary search on chunkEventStarts
+        if (nChunks == 0 || eventIdx < 0) {
+            return 0;
+        }
         int lo = 0, hi = nChunks - 1;
         while (lo < hi) {
             int mid = (lo + hi + 1) / 2;
@@ -285,9 +498,16 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
      * Read a single event at the given global position.
      */
     private void readEvent(long eventIdx, int[] addrOut, int[] tsOut, int outIdx) throws IOException {
+        if (eventIdx < 0 || eventIdx >= totalEvents) {
+            throw new IOException("Event index " + eventIdx + " out of range [0," + totalEvents + ")");
+        }
         int chunkIdx = findChunkForEvent(eventIdx);
         decodeChunk(chunkIdx);
         int localIdx = (int) (eventIdx - chunkEventStarts[chunkIdx]);
+        if (localIdx < 0 || localIdx >= cachedAddr.length || localIdx >= cachedTs.length) {
+            throw new IOException("Event index " + eventIdx + " maps outside chunk " + chunkIdx
+                    + " at local index " + localIdx);
+        }
         addrOut[outIdx] = cachedAddr[localIdx];
         tsOut[outIdx] = cachedTs[localIdx];
     }
@@ -301,11 +521,14 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
             support.firePropertyChange(AEInputStream.EVENT_INIT, 0, 0);
         }
 
-        int an = Math.abs(n);
         int cap = packet.getCapacity();
-        if (an > cap) {
-            an = cap;
-            n = (n > 0) ? cap : -cap;
+        int requested = (int) Math.min(Math.abs((long) n), (long) cap);
+
+        // An empty recording has no events to read regardless of the repeat flag:
+        // return an empty packet rather than rewind-looping into a read.
+        if (totalEvents == 0) {
+            AEPacketRaw empty = new AEPacketRaw(0);
+            return empty;
         }
 
         int[] addr = packet.getAddresses();
@@ -315,22 +538,19 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
 
         try {
             if (n > 0) {
-                for (int i = 0; i < n; i++) {
-                    if (position >= totalEvents) {
-                        if (repeat) {
-                            position = markIn;
-                            support.firePropertyChange(AEInputStream.EVENT_REWOUND, totalEvents, 0);
-                        } else {
-                            throw new EOFException("end of AEDZ file");
-                        }
+                for (int i = 0; i < requested; i++) {
+                    long lower = lowerReadBound();
+                    long upper = upperReadBound();
+                    if (position < lower) {
+                        position = lower;
                     }
-                    if (markOutSet && position >= markOut) {
-                        if (repeat) {
-                            position = markIn;
-                            support.firePropertyChange(AEInputStream.EVENT_REWOUND, markOut, markIn);
-                        } else {
+                    if (position >= upper) {
+                        if (!repeat || upper <= lower) {
                             break;
                         }
+                        long boundary = position;
+                        position = lower;
+                        support.firePropertyChange(AEInputStream.EVENT_REWOUND, boundary, position);
                     }
                     readEvent(position, addr, ts, i);
                     mostRecentTimestamp = ts[i];
@@ -338,18 +558,27 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
                     position++;
                     count++;
                 }
-            } else {
-                n = -n;
-                for (int i = 0; i < n; i++) {
-                    if (position <= 0) {
-                        if (repeat) {
-                            position = markOutSet ? markOut : totalEvents;
-                        } else {
+            } else if (n < 0) {
+                for (int i = 0; i < requested; i++) {
+                    long lower = lowerReadBound();
+                    long upper = upperReadBound();
+                    if (position > upper) {
+                        position = upper;
+                    }
+                    if (position <= lower) {
+                        if (!repeat || upper <= lower) {
                             break;
                         }
+                        long boundary = position;
+                        position = upper;
+                        support.firePropertyChange(AEInputStream.EVENT_REWOUND, boundary, position);
                     }
-                    position--;
-                    readEvent(position, addr, ts, i);
+                    long eventPosition = position - 1;
+                    if (eventPosition < lower) {
+                        break;
+                    }
+                    readEvent(eventPosition, addr, ts, i);
+                    position = eventPosition;
                     mostRecentTimestamp = ts[i];
                     currentStartTimestamp = ts[i];
                     count++;
@@ -371,7 +600,8 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
             support.firePropertyChange(AEInputStream.EVENT_INIT, 0, 0);
         }
 
-        int endTimestamp = currentStartTimestamp + dt;
+        int windowStartTimestamp = currentStartTimestamp;
+        int endTimestamp = windowStartTimestamp + dt;
         currentStartTimestamp = endTimestamp;
 
         int[] addr = packet.getAddresses();
@@ -380,43 +610,52 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
         int count = 0;
         boolean rewound = false;
 
+        if (totalEvents == 0 || dt == 0) {
+            packet.setNumEvents(0);
+            support.firePropertyChange(AEInputStream.EVENT_POSITION, oldPosition, position);
+            return packet;
+        }
+
         try {
             if (dt > 0) {
                 while (count < addr.length) {
-                    // Handle end of file / mark out
-                    if (position >= totalEvents || (markOutSet && position >= markOut)) {
-                        if (repeat) {
-                            long oldPos = position;
-                            position = markIn;
-                            // Reset time tracking to match rewound position
-                            if (position < totalEvents) {
-                                int chunkIdx = findChunkForEvent(position);
-                                decodeChunk(chunkIdx);
-                                int localIdx = (int) (position - chunkEventStarts[chunkIdx]);
-                                currentStartTimestamp = cachedTs[localIdx];
-                                endTimestamp = currentStartTimestamp + dt;
-                                mostRecentTimestamp = currentStartTimestamp;
-                            }
-                            rewound = true;
-                            support.firePropertyChange(AEInputStream.EVENT_REWOUND, oldPos, position);
-                            break; // return empty packet on rewind, next call gets fresh data
-                        } else {
+                    long lower = lowerReadBound();
+                    long upper = upperReadBound();
+                    if (position < lower) {
+                        position = lower;
+                    }
+                    if (position >= upper) {
+                        if (!repeat || upper <= lower) {
+                            break;
+                        }
+                        long oldPos = position;
+                        position = lower;
+                        if (position < upper) {
+                            currentStartTimestamp = timestampAt(position);
+                            mostRecentTimestamp = currentStartTimestamp;
+                        }
+                        rewound = true;
+                        support.firePropertyChange(AEInputStream.EVENT_REWOUND, oldPos, position);
+                        break; // do not mix events from opposite sides of a rewind
+                    }
+
+                    // Peek at next event timestamp
+                    int eventTs = timestampAt(position);
+
+                    if (!isInForwardTimeWindow(windowStartTimestamp, eventTs, dt)) {
+                        break;
+                    }
+                    if (count > 0) {
+                        int previous = ts[count - 1];
+                        if (isForwardTimestampWrap(previous, eventTs)) {
+                            support.firePropertyChange(AEInputStream.EVENT_WRAPPED_TIME, previous, eventTs);
+                        } else if (nonMonotonicTimeExceptionsChecked && eventTs < previous) {
+                            support.firePropertyChange(AEInputStream.EVENT_NON_MONOTONIC_TIMESTAMP, previous, eventTs);
                             break;
                         }
                     }
 
-                    // Peek at next event timestamp
-                    int chunkIdx = findChunkForEvent(position);
-                    decodeChunk(chunkIdx);
-                    int localIdx = (int) (position - chunkEventStarts[chunkIdx]);
-                    int eventTs = cachedTs[localIdx];
-
-                    if (eventTs > endTimestamp) {
-                        break;
-                    }
-
-                    addr[count] = cachedAddr[localIdx];
-                    ts[count] = eventTs;
+                    readEvent(position, addr, ts, count);
                     mostRecentTimestamp = eventTs;
                     position++;
                     count++;
@@ -424,41 +663,101 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
 
                 // If no events matched the time window but we haven't reached EOF,
                 // snap currentStartTimestamp to the next event's timestamp.
-                // This prevents the pulsing problem where the time window drifts
-                // away from the actual event timestamps.
-                if (count == 0 && !rewound && position < totalEvents) {
-                    int chunkIdx = findChunkForEvent(position);
-                    decodeChunk(chunkIdx);
-                    int localIdx = (int) (position - chunkEventStarts[chunkIdx]);
-                    currentStartTimestamp = cachedTs[localIdx];
+                if (count == 0 && !rewound && position < upperReadBound()) {
+                    currentStartTimestamp = timestampAt(position);
                 }
             } else {
                 // Read backwards
-                while (count < addr.length && position > 0) {
-                    position--;
-                    int chunkIdx = findChunkForEvent(position);
-                    decodeChunk(chunkIdx);
-                    int localIdx = (int) (position - chunkEventStarts[chunkIdx]);
-                    int eventTs = cachedTs[localIdx];
-
-                    if (eventTs < endTimestamp) {
-                        position++;
+                while (count < addr.length) {
+                    long lower = lowerReadBound();
+                    long upper = upperReadBound();
+                    if (position > upper) {
+                        position = upper;
+                    }
+                    if (position <= lower) {
+                        if (!repeat || upper <= lower) {
+                            break;
+                        }
+                        long oldPos = position;
+                        position = upper;
+                        if (position > lower) {
+                            currentStartTimestamp = timestampAt(position - 1);
+                            mostRecentTimestamp = currentStartTimestamp;
+                        }
+                        rewound = true;
+                        support.firePropertyChange(AEInputStream.EVENT_REWOUND, oldPos, position);
                         break;
                     }
 
-                    addr[count] = cachedAddr[localIdx];
-                    ts[count] = eventTs;
+                    long eventPosition = position - 1;
+                    int eventTs = timestampAt(eventPosition);
+                    if (!isInBackwardTimeWindow(windowStartTimestamp, eventTs, dt)) {
+                        break;
+                    }
+                    if (count > 0) {
+                        int previous = ts[count - 1];
+                        if (isBackwardTimestampWrap(previous, eventTs)) {
+                            support.firePropertyChange(AEInputStream.EVENT_WRAPPED_TIME, previous, eventTs);
+                        } else if (nonMonotonicTimeExceptionsChecked && eventTs > previous) {
+                            support.firePropertyChange(AEInputStream.EVENT_NON_MONOTONIC_TIMESTAMP, previous, eventTs);
+                            break;
+                        }
+                    }
+
+                    readEvent(eventPosition, addr, ts, count);
+                    position = eventPosition;
                     mostRecentTimestamp = eventTs;
                     count++;
                 }
             }
-        } catch (Exception e) {
-            log.log(Level.WARNING, "Exception reading AEDZ: " + e.toString(), e);
+        } catch (RuntimeException e) {
+            throw new IOException("Unexpected AEDZ time-read failure at event " + position, e);
         }
 
         packet.setNumEvents(count);
         support.firePropertyChange(AEInputStream.EVENT_POSITION, oldPosition, position);
         return packet;
+    }
+
+    private long lowerReadBound() {
+        return markInSet ? markIn : 0;
+    }
+
+    private long upperReadBound() {
+        return markOutSet ? Math.min(markOut, totalEvents) : totalEvents;
+    }
+
+    private int timestampAt(long eventPosition) throws IOException {
+        if (eventPosition < 0 || eventPosition >= totalEvents) {
+            throw new IOException("Timestamp event index " + eventPosition
+                    + " out of range [0," + totalEvents + ")");
+        }
+        int chunkIdx = findChunkForEvent(eventPosition);
+        decodeChunk(chunkIdx);
+        int localIdx = (int) (eventPosition - chunkEventStarts[chunkIdx]);
+        if (localIdx < 0 || localIdx >= cachedTs.length) {
+            throw new IOException("Timestamp event index " + eventPosition
+                    + " maps outside chunk " + chunkIdx);
+        }
+        return cachedTs[localIdx];
+    }
+
+    private static boolean isInForwardTimeWindow(int start, int timestamp, int dt) {
+        long elapsed = Integer.toUnsignedLong(timestamp - start);
+        return elapsed <= (long) dt;
+    }
+
+    private static boolean isInBackwardTimeWindow(int start, int timestamp, int dt) {
+        long elapsed = Integer.toUnsignedLong(start - timestamp);
+        return elapsed <= -(long) dt;
+    }
+
+    private static boolean isForwardTimestampWrap(int previous, int timestamp) {
+        return previous > 0 && timestamp <= 0;
+    }
+
+    private static boolean isBackwardTimestampWrap(int previous, int timestamp) {
+        return previous < 0 && timestamp >= 0;
     }
 
     @Override
@@ -556,7 +855,12 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
 
     @Override
     public boolean toggleMarker() {
-        Long pos = Long.valueOf(position);
+        return toggleMarkerAt(position);
+    }
+
+    @Override
+    public boolean toggleMarkerAt(long eventPos) {
+        Long pos = Long.valueOf(eventPos);
         if (otherMarks.contains(pos)) {
             otherMarks.remove(pos);
             return false;
@@ -590,7 +894,9 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
 
     @Override
     public float getFractionalPosition() {
-        if (totalEvents == 0) return 0;
+        if (totalEvents == 0) {
+            return 0;
+        }
         return (float) position / totalEvents;
     }
 
@@ -601,8 +907,12 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
 
     @Override
     public synchronized void position(long n) {
-        if (n < 0) n = 0;
-        if (n > totalEvents) n = totalEvents;
+        if (n < 0) {
+            n = 0;
+        }
+        if (n > totalEvents) {
+            n = totalEvents;
+        }
         this.position = n;
         // Update mostRecentTimestamp if possible
         if (n > 0 && n <= totalEvents) {
@@ -616,6 +926,9 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
             } catch (IOException e) {
                 log.warning("Error seeking in AEDZ file: " + e);
             }
+        } else if (totalEvents > 0) {
+            mostRecentTimestamp = firstTimestamp;
+            currentStartTimestamp = firstTimestamp;
         }
     }
 
@@ -647,7 +960,7 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
     }
 
     @Override
-    public void clearMarks() {
+    public synchronized void clearMarks() {
         markIn = 0;
         markOut = Long.MAX_VALUE;
         markInSet = false;
@@ -656,56 +969,58 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
     }
 
     @Override
-    public long setMarkIn() {
-        if (markInSet) {
-            markIn = 0;
-            markInSet = false;
-        } else {
-            markIn = position;
-            markInSet = true;
+    public synchronized long setMarkIn() {
+        long here = position;
+        if (markOutSet && here >= markOut) {
+            return markIn;
         }
+        long old = markIn;
+        markIn = here;
+        markInSet = here > 0;
+        support.firePropertyChange(AEInputStream.EVENT_MARK_IN_SET, old, markIn);
         return markIn;
     }
 
     @Override
-    public long setMarkOut() {
-        if (markOutSet) {
-            markOut = Long.MAX_VALUE;
-            markOutSet = false;
-        } else {
-            markOut = position;
-            markOutSet = true;
+    public synchronized long setMarkOut() {
+        long here = position;
+        if (here <= lowerReadBound()) {
+            return getMarkOutPosition();
         }
+        long old = getMarkOutPosition();
+        markOut = here;
+        markOutSet = true;
+        support.firePropertyChange(AEInputStream.EVENT_MARK_OUT_SET, old, markOut);
         return markOut;
     }
 
     @Override
-    public long getMarkInPosition() {
+    public synchronized long getMarkInPosition() {
         return markIn;
     }
 
     @Override
-    public long getMarkOutPosition() {
+    public synchronized long getMarkOutPosition() {
         return markOutSet ? markOut : totalEvents;
     }
 
     @Override
-    public boolean isMarkInSet() {
+    public synchronized boolean isMarkInSet() {
         return markInSet;
     }
 
     @Override
-    public boolean isMarkOutSet() {
+    public synchronized boolean isMarkOutSet() {
         return markOutSet;
     }
 
     @Override
-    public void setRepeat(boolean repeat) {
+    public synchronized void setRepeat(boolean repeat) {
         this.repeat = repeat;
     }
 
     @Override
-    public boolean isRepeat() {
+    public synchronized boolean isRepeat() {
         return repeat;
     }
 
@@ -734,7 +1049,9 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
      * AEFileInputStream.
      */
     private void parseAbsoluteStartingTime() {
-        if (file == null) return;
+        if (file == null) {
+            return;
+        }
         String name = file.getName();
         try {
             // Try to parse date from filename like ClassName-2007-04-04T11-32-21-0700-0.aedz
@@ -757,8 +1074,6 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
                         // not a number suffix, keep as is
                     }
                 }
-                // Try to remove serial number suffix (e.g. -XXXXX)
-                // Parse with the jAER date format
                 try {
                     DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH-mm-ssZ")
                             .withResolverStyle(ResolverStyle.LENIENT);
@@ -766,7 +1081,6 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
                     absoluteStartingTimeMs = zdt.toInstant().toEpochMilli();
                     zoneId = zdt.getZone();
                 } catch (DateTimeParseException e) {
-                    // Could not parse, try from header
                     parseTimeFromHeader();
                 }
             }
@@ -779,7 +1093,9 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
      * Try to parse the creation time from the AEDAT header.
      */
     private void parseTimeFromHeader() {
-        if (aedatHeader == null) return;
+        if (aedatHeader == null) {
+            return;
+        }
         String headerStr = new String(aedatHeader);
         String[] lines = headerStr.split("\\r\\n|\\n|\\r");
         for (String line : lines) {
@@ -797,12 +1113,17 @@ public class AEDZInputStream implements AEFileInputStreamInterface {
     }
 
     /**
-     * Returns the original AEDAT2 header stored in the AEDZ file.
+     * Returns the original AEDAT-2 header stored in the AEDZ file.
      *
      * @return the header bytes
      */
     public byte[] getAedatHeader() {
         return aedatHeader;
+    }
+
+    /** @return the number of compressed chunks in this file */
+    public int getNumChunksRead() {
+        return nChunks;
     }
 
     @Override

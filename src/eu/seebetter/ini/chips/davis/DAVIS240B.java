@@ -16,13 +16,13 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  *
  * @author Tobi
  */
-@Description("The DAVIS240B camera")
-@DevelopmentStatus(DevelopmentStatus.Status.Stable)
+@Description("The DAVIS240B camera, 240x180, experimental, not produced")
+@DevelopmentStatus(DevelopmentStatus.Status.Experimental)
 public class DAVIS240B extends DAVIS240BaseCamera {
 
 	public DAVIS240B() {
 		setName("DAVIS240B");
-		setDefaultPreferencesFile("biasgenSettings/Davis240b/Davis240bBasic_GlobalShutter_ImuOn_AutoExposure.xml");
+		setDefaultPreferencesFileForFamily("Davis240");
 
 		setApsFirstPixelReadOut(new Point(getSizeX() - 1, getSizeY() - 1));
 		setApsLastPixelReadOut(new Point(0, 0));

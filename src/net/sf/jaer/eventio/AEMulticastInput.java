@@ -1,3 +1,10 @@
+/*
+ * Archival: UDP multicast AE input, kept for possible later IoT-camera work.
+ * Not wired in AEViewer (File → Remote). Last used for a prototype IoT camera.
+ *
+ * Copyright 2006 Tobi Delbruck, Inst. of Neuroinformatics, UNI-ETH Zurich
+ */
+
 package net.sf.jaer.eventio;
 
 import java.io.ByteArrayInputStream;
@@ -11,17 +18,28 @@ import java.net.UnknownHostException;
 import java.util.concurrent.Exchanger;
 import java.util.logging.Logger;
 
+import net.sf.jaer.Description;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.aemonitor.EventRaw;
 
 /** 
  * Receives input via multicast datagram packets from a server. This input is a Thread that reads the MulticastSocket in the background and
  * exchanges data with a consumer using a double buffer. It must be started like any thread.
- *Closing the AEMulticastInput interrupts the thread and joins it.
- 
- @author tobi
- 
+ * Closing the AEMulticastInput interrupts the thread and joins it.
+ * <p>
+ * Archival: not wired in AEViewer (File → Remote). Kept for possible later IoT-camera developments.
+ *
+ * @author tobi
  */
+@Description("""
+        <html>
+        <b>UDP multicast AE input</b><br>
+        Join the jAER multicast group (230.3.1.4) and receive datagrams from any sender on the LAN.<br>
+        Enable multicast <i>output</i> on the sending AEViewer. Several viewers can listen at once.<br>
+        <p>UDP multicast is unreliable and has no destination host — anyone on the subnet can receive.
+        Prefer unicast UDP for a single receiver, or TCP if delivery must be reliable.
+        </html>
+        """)
 public class AEMulticastInput extends Thread {
     MulticastSocket socket = null;
     InetAddress address = null;

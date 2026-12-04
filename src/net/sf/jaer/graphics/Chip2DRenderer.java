@@ -93,6 +93,8 @@ public class Chip2DRenderer implements Observer {
      * 3*(chip.getSizeX()).
      */
     protected FloatBuffer grayBuffer;
+    /** Last gray level written into {@link #grayBuffer}; avoids stale pixmap fill. */
+    private float grayBufferFillValue = Float.NaN;
 
     public Chip2DRenderer() {
     }
@@ -142,6 +144,9 @@ public class Chip2DRenderer implements Observer {
      * @see #getPixmapArray()
      */
     public int getPixMapIndex(int x, int y) {
+        if (x < 0 || y < 0 || x >= sizeX || y >= sizeY) {
+            return -1;
+        }
         return 3 * (x + (y * sizeX));
     }
 
@@ -188,6 +193,9 @@ public class Chip2DRenderer implements Observer {
      */
     public void setAnnotateColorRGB(int x, int y, float[] value) {
         int index = getPixMapIndex(x, y);
+        if (index < 0) {
+            return;
+        }
         pixmap.put(index, value[0]);
         pixmap.put(index + 1, value[1]);
         pixmap.put(index + 2, value[2]);
@@ -201,7 +209,9 @@ public class Chip2DRenderer implements Observer {
     protected void resetPixmapGrayLevel(float value) {
         checkPixmapAllocation();
         if (chip.getNumPixels() == 0) {
-            log.warning("chip has zero pixels; is the constuctor of Chip2DRenderer called before size of the AEChip is set?");
+            // Java runs Chip2D/AEChip (and AETemporalConstastRetina) constructors before the
+            // concrete chip can setSizeX/Y. Pixmap is filled later when size becomes finite.
+            log.fine("chip has zero pixels; pixmap gray fill skipped until chip size is set");
             return;
         }
         final int n = 3 * chip.getNumPixels();
@@ -210,12 +220,13 @@ public class Chip2DRenderer implements Observer {
             grayBuffer = FloatBuffer.allocate(n); // Buffers.newDirectFloatBuffer(n);
             madebuffer = true;
         }
-        if (madebuffer || (value != grayValue)) {
+        if (madebuffer || (value != grayBufferFillValue)) {
             grayBuffer.rewind();
             for (int i = 0; i < n; i++) {
                 grayBuffer.put(value);
             }
             grayBuffer.rewind();
+            grayBufferFillValue = value;
         }
         System.arraycopy(grayBuffer.array(), 0, pixmap.array(), 0, n);
         pixmap.rewind();
@@ -228,11 +239,40 @@ public class Chip2DRenderer implements Observer {
      * FloatBuffer is allocated before accessing it.
      *
      */
+    /**
+     * Ensures the pixmap buffer matches the current chip size and is ready for
+     * OpenGL upload (position 0, limit set).
+     */
+    public void ensurePixmapReadyForDisplay() {
+        checkPixmapAllocation();
+    }
+
     protected void checkPixmapAllocation() {
-        final int n = 3 * chip.getNumPixels();
-        if ((pixmap == null) || (pixmap.capacity() < n)) {
-            pixmap = FloatBuffer.allocate(n); // Buffers.newDirectFloatBuffer(n);
+        syncSizeFromChip();
+        final int n = 3 * sizeX * sizeY;
+        if (n <= 0) {
+            return;
         }
+        if ((pixmap == null) || (pixmap.capacity() != n)) {
+            pixmap = FloatBuffer.allocate(n); // Buffers.newDirectFloatBuffer(n);
+            resetPixmapGrayLevel(grayValue);
+        } else if (pixmap.limit() != n) {
+            pixmap.limit(n);
+            pixmap.position(0);
+        }
+    }
+
+    /**
+     * Keeps cached renderer dimensions aligned with the chip (DavisRenderer did
+     * this on every pixmap check; required when the renderer is constructed
+     * before chip size is set).
+     */
+    protected void syncSizeFromChip() {
+        if (chip == null) {
+            return;
+        }
+        sizeX = chip.getSizeX();
+        sizeY = chip.getSizeY();
     }
     /**
      * The gray value.

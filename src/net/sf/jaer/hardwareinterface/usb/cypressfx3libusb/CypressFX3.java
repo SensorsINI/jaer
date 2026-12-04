@@ -14,15 +14,16 @@ import java.nio.CharBuffer;
 import java.nio.IntBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetEncoder;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.prefs.Preferences;
 
 import javax.swing.JOptionPane;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 
 import org.usb4java.BufferUtils;
@@ -39,19 +40,31 @@ import net.sf.jaer.aemonitor.AEListener;
 import net.sf.jaer.aemonitor.AEMonitorInterface;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.aemonitor.AEPacketRawPool;
+import net.sf.jaer.event.PacketBundle;
+import net.sf.jaer.event.PacketBundlePool;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.chip.Chip;
 import net.sf.jaer.event.EventPacket;
 import net.sf.jaer.eventprocessing.EventFilter;
+import net.sf.jaer.eventprocessing.AcquisitionCycle;
 import net.sf.jaer.eventprocessing.FilterChain;
 import net.sf.jaer.hardwareinterface.BlankDeviceException;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 import net.sf.jaer.hardwareinterface.usb.HasUsbStatistics;
+import net.sf.jaer.hardwareinterface.usb.LibUsbLinkInfo;
+import net.sf.jaer.hardwareinterface.usb.LibUsbAsyncReaderRegistry;
+import net.sf.jaer.hardwareinterface.usb.LibUsbStringDescriptors;
+import net.sf.jaer.hardwareinterface.usb.UsbIds;
+import net.sf.jaer.hardwareinterface.usb.UsbLog;
 import net.sf.jaer.hardwareinterface.usb.ReaderBufferControl;
 import net.sf.jaer.hardwareinterface.usb.USBInterface;
 import net.sf.jaer.hardwareinterface.usb.USBPacketStatistics;
+import net.sf.jaer.hardwareinterface.usb.UsbAsyncBulkReaderLifecycle;
+import net.sf.jaer.hardwareinterface.usb.UsbAsyncBulkReaderLifecycle.Config;
+import net.sf.jaer.hardwareinterface.usb.UsbTransferSubmit;
 import net.sf.jaer.stereopsis.StereoPairHardwareInterface;
 import net.sf.jaer.util.MessageWithLink;
+import eu.seebetter.ini.chips.davis.Davis346BaseCamera;
 
 /**
  * Devices that use the CypressFX3 and the USBIO driver, e.g. the DVS retinas,
@@ -151,6 +164,8 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     protected final static short CONFIG_INTERFACE = 0;
     protected final static short CONFIG_ALT_SETTING = 0;
     protected final static int CONFIG_TRAN_SIZE = 512;
+    /** USB-thread acquisition-cycle filter. Replaces {@code realTimeFilter}. */
+    protected final AcquisitionCycle acquisitionCycle = new AcquisitionCycle();
     // following are to support realtime filtering
     // the AEPacketRaw is used only within this class. Each packet is extracted
     // using the chip extractor object from the
@@ -172,6 +187,13 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      * checked on every attempt to acquire events.
      */
     public static long NO_AE_REOPEN_TIMEOUT = 3000;
+    /** Vendor control-transfer timeout. 0 means wait forever and hangs WinUSB after an Interface switch. */
+    private static final long VENDOR_REQUEST_TIMEOUT_MS = 500L;
+    /** FINE logs one vendor controlTransfer in this many (DVX SPI open is hundreds). */
+    private static final int CONTROL_TRANSFER_FINE_EVERY = 50;
+    /** Successful controlTransfer slower than this is logged at INFO (hang breadcrumb). */
+    private static final long CONTROL_TRANSFER_SLOW_MS = 100L;
+    private int controlTransferFineCount;
     /**
      * Time in us of each timestamp count here on host, could be different on
      * board.
@@ -188,8 +210,7 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      * @see AEReader
      * @see #setAEBufferSize
      */
-    public static final int AE_BUFFER_SIZE = 600000; // 100k should handle 5Meps at
-    // 30FPS, but tobi increased to 600k to handle APS frames from Davis346B at 40FPS
+    public static final int AE_BUFFER_SIZE = Davis346BaseCamera.DEFAULT_AE_BUFFER_SIZE;
     /**
      * this is the size of the AEPacketRaw that are part of AEPacketRawPool that
      * double buffer the translated events between rendering and capture threads
@@ -207,6 +228,18 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      * The pool of raw AE packets, used for data transfer
      */
     protected AEPacketRawPool aePacketRawPool = new AEPacketRawPool(this);
+    /**
+     * jAER 3.0: typed PacketBundle pool filled by USB demux (DAVIS). Swapped with
+     * {@link #aePacketRawPool} on acquire.
+     */
+    protected PacketBundlePool packetBundlePool = new PacketBundlePool();
+    /** Last typed bundle from {@link #acquireAvailableEventsFromDriver()}. */
+    protected PacketBundle lastPacketBundle = new PacketBundle();
+    /**
+     * When true, {@link #acquireAvailablePacketBundle()} returns the USB-demuxed
+     * bundle (DAVIS, DVX, …). When false, returns null so ViewLoop uses extractBundle.
+     */
+    protected volatile boolean usbTypedDemuxActive = false;
     private String stringDescription = "CypressFX3"; // default which is
     private USBPacketStatistics usbPacketStatistics = new USBPacketStatistics();
 
@@ -219,14 +252,11 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      */
     private void populateDescriptors() {
         try {
-            int status;
-
             // getString device descriptor
-            if (deviceDescriptor == null) {
-                deviceDescriptor = new DeviceDescriptor();
-                status = LibUsb.getDeviceDescriptor(device, deviceDescriptor);
-                if (status != LibUsb.SUCCESS) {
-                    throw new HardwareInterfaceException("populateDescriptors(): getDeviceDescriptor: " + LibUsb.errorName(status));
+            if (!UsbIds.descriptorReadable(deviceDescriptor)) {
+                deviceDescriptor = UsbIds.readDeviceDescriptor(device);
+                if (deviceDescriptor == null) {
+                    throw new HardwareInterfaceException("populateDescriptors(): getDeviceDescriptor failed");
                 }
             }
 
@@ -236,29 +266,18 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
                 numberOfStringDescriptors = 2;
             }
 
-            stringDescriptor1 = LibUsb.getStringDescriptor(deviceHandle, (byte) 1);
-            if (stringDescriptor1 == null) {
-                throw new HardwareInterfaceException("populateDescriptors(): getStringDescriptor1");
+            // Never issue USB string-descriptor control transfers during open.
+            // On Windows WinUSB after a rapid Interface switch, both
+            // LibUsb.getStringDescriptor and controlTransfer(GET_DESCRIPTOR)
+            // hang with no usable timeout (jAER 11:14:01 — claimed in 1 ms,
+            // then 12 s open abandon, then retry of the same locked instance).
+            stringDescriptor1 = "Cypress";
+            stringDescriptor2 = friendlyUnopenedTypeName();
+            if (numberOfStringDescriptors == 3 && device != null) {
+                stringDescriptor3 = String.format("bus%d-addr%d",
+                        LibUsb.getBusNumber(device), LibUsb.getDeviceAddress(device));
             }
-
-            stringDescriptor2 = LibUsb.getStringDescriptor(deviceHandle, (byte) 2);
-            if (stringDescriptor2 == null) {
-                throw new HardwareInterfaceException("populateDescriptors(): getStringDescriptor2");
-            }
-
-            if (numberOfStringDescriptors == 3) {
-                stringDescriptor3 = LibUsb.getStringDescriptor(deviceHandle, (byte) 3);
-                if (stringDescriptor3 == null) {
-                    throw new HardwareInterfaceException("populateDescriptors(): getStringDescriptor3");
-                }
-            }
-
-            // build toString string
-            if (numberOfStringDescriptors == 3) {
-                stringDescription = (getStringDescriptors()[1] + " " + getStringDescriptors()[2]);
-            } else if (numberOfStringDescriptors == 2) {
-                stringDescription = (getStringDescriptors()[1] + ": Interface " + device);
-            }
+            stringDescription = UsbIds.unopenedLabel(this, stringDescriptor2);
         } catch (final BlankDeviceException bd) {
             stringDescription = "Blank Cypress FX2 : Interface " + device;
         } catch (final Exception e) {
@@ -277,14 +296,19 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      * packet is reused.
      */
     protected AEPacketRaw lastEventsAcquired = new AEPacketRaw();
+    /** After USB reset, do not retry AEReader start every ViewLoop tick. */
+    private volatile long aeReaderStartNotBeforeMs;
+    private static final long AE_READER_START_COOLDOWN_MS = 1500L;
+
     protected boolean inEndpointEnabled = false; // raphael: changed from
     // private to protected,
     // because i need to access
     // this member
     /**
-     * device open status
+     * device open status. Volatile so {@link #isOpen()} can be read without
+     * taking the USB monitor (EDT paint must not wait on a hung controlTransfer).
      */
-    private boolean isOpened = false;
+    private volatile boolean isOpened = false;
     /**
      * the device number, out of all potential compatible devices that could be
      * opened
@@ -292,13 +316,18 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     protected Device device = null;
     protected DeviceHandle deviceHandle = null;
 
-    /**
-     * Returns the underlying LibUsb Device.
-     *
-     * @return the USB device
-     */
-    public Device getDevice() {
-        return device;
+    /** Set when a vendor control transfer hits IO / NO_DEVICE / PIPE; skip USB reset on close. */
+    private final AtomicBoolean usbLinkDead = new AtomicBoolean();
+
+    protected boolean isUsbLinkDead() {
+        return usbLinkDead.get();
+    }
+
+    private void noteUsbControlStatus(int status) {
+        if (status == LibUsb.ERROR_IO || status == LibUsb.ERROR_NO_DEVICE
+                || status == LibUsb.ERROR_NOT_FOUND || status == LibUsb.ERROR_PIPE) {
+            usbLinkDead.set(true);
+        }
     }
 
     /**
@@ -350,23 +379,54 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     }
 
     /**
-     * Returns string description of device including the USB vendor/project
-     * IDs. If the device has not been opened then it is minimally opened to
-     * populate the deviceDescriptor and then closed.
-     *
-     * @return the string description of the device.
+     * USB product/serial string after a real {@link #open()}, otherwise class
+     * name plus VID:PID and bus/addr. Never {@code LibUsb.open}: that was
+     * invoked from the EDT via the Interface menu and hung WinUSB when the
+     * device was already claimed.
      */
     @Override
     public String toString() {
-        if (numberOfStringDescriptors == 0) {
-            try {
-                open_minimal_close(); // populates stringDescription and sets
-                // numberOfStringDescriptors!=0
-            } catch (final Exception e) {
-                log.warning("caught exception when trying to populate stringDescription: " + e.toString());
+        try {
+            if (numberOfStringDescriptors != 0 && stringDescription != null) {
+                return stringDescription;
             }
+            return UsbIds.unopenedLabel(this, friendlyUnopenedTypeName());
+        } catch (RuntimeException e) {
+            return getClass().getSimpleName();
         }
-        return stringDescription;
+    }
+
+    /**
+     * Short product family for Interface menu / logs before USB strings are
+     * read. Avoids raw class names like {@code DAViSFX3HardwareInterface}.
+     */
+    protected String friendlyUnopenedTypeName() {
+        try {
+            final short pid = getPID();
+            if (pid == DAViSFX3HardwareInterface.PID_FX3 || pid == DAViSFX3HardwareInterface.PID_FX2) {
+                return "Davis / SciDVS";
+            }
+            if (pid == SciDVSFX10HardwareInterface.PID_FX10) {
+                return "SciDVS-FX10";
+            }
+            if (pid == SciDVSHardwareInterface.PID_FX2_GAER) {
+                return "SciDVS FX2 G-AER";
+            }
+            if (pid == DVXplorerFX3HardwareInterface.PID_FX3) {
+                return "DVXplorer";
+            }
+            if (pid == CochleaFX3HardwareInterface.PID_FX3) {
+                return "CochleaFX3";
+            }
+        } catch (RuntimeException e) {
+            CypressFX3.log.log(Level.FINE, "friendlyUnopenedTypeName after USB unplug", e);
+        }
+        return getClass().getSimpleName();
+    }
+
+    /** Libusb device pointer for identity compares; does not open the handle. */
+    public Device getLibUsbDevice() {
+        return device;
     }
 
     /**
@@ -389,7 +449,7 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
 
         // sendVendorRequest(CypressFX3.VR_SET_DEVICE_NAME, (short) 0, (short)
         // 0, buffer);
-        stringDescriptor3 = LibUsb.getStringDescriptor(deviceHandle, (byte) 3);
+        stringDescriptor3 = LibUsbStringDescriptors.read(deviceHandle, (byte) 3);
         if (stringDescriptor3 == null) {
             CypressFX3.log.warning("Could not get new device name!");
         } else {
@@ -455,7 +515,18 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
 
         // make sure event acquisition is running
         if (!inEndpointEnabled) {
-            setEventAcquisitionEnabled(true);
+            if (LibUsbAsyncReaderRegistry.eventLoopsPausedForExclusiveSync()) {
+                return lastEventsAcquired;
+            }
+            try {
+                setEventAcquisitionEnabled(true);
+            } catch (final HardwareInterfaceException e) {
+                if (e.getMessage() != null && e.getMessage().contains("start deferred")) {
+                    // Cooldown after USB-reset IN queue failure; swap empty buffers.
+                } else {
+                    throw e;
+                }
+            }
         }
 
         // HardwareInterfaceException.clearException();
@@ -473,18 +544,48 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         // same time
         synchronized (aePacketRawPool) {
             aePacketRawPool.swap();
+            packetBundlePool.swap();
             lastEventsAcquired = aePacketRawPool.readBuffer();
+            lastPacketBundle = packetBundlePool.readBuffer();
             eventCounter = 0;
             realTimeEventCounterStart = 0;
         }
 
         nEvents = lastEventsAcquired.getNumEvents();
-        computeEstimatedEventRate(lastEventsAcquired);
+        if (usbTypedDemuxActive) {
+            computeEstimatedEventRate(lastPacketBundle);
+            if (lastPacketBundle != null) {
+                nEvents = Math.max(nEvents, lastPacketBundle.getNumPolarityEvents());
+            }
+        } else {
+            computeEstimatedEventRate(lastEventsAcquired);
+        }
         if (nEvents != 0) {
             support.firePropertyChange(CypressFX3.PROPERTY_CHANGE_NEW_EVENTS, null, lastEventsAcquired); // call
             // listeners
         }
         return lastEventsAcquired;
+    }
+
+    /**
+     * jAER 3.0: returns USB-demuxed {@link PacketBundle} when
+     * {@link #usbTypedDemuxActive}. Performs the same buffer swap as
+     * {@link #acquireAvailableEventsFromDriver()}.
+     */
+    @Override
+    public PacketBundle acquireAvailablePacketBundle() throws HardwareInterfaceException {
+        if (!usbTypedDemuxActive) {
+            return null;
+        }
+        acquireAvailableEventsFromDriver();
+        return lastPacketBundle;
+    }
+
+    /**
+     * @return last typed bundle from acquire (may be empty); never null after first acquire
+     */
+    public PacketBundle getLastPacketBundle() {
+        return lastPacketBundle;
     }
 
     /**
@@ -521,6 +622,24 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     }
 
     /**
+     * Rate from USB-demuxed polarity (when live {@link AEPacketRaw} is not filled).
+     */
+    void computeEstimatedEventRate(final PacketBundle bundle) {
+        if (bundle == null) {
+            estimatedEventRate = 0;
+            return;
+        }
+        final EventPacket<?> polarity = bundle.getFirstPolarityPacket();
+        if (polarity == null || polarity.getSize() < 2) {
+            estimatedEventRate = 0;
+            return;
+        }
+        final int n = polarity.getSize();
+        final int dt = polarity.getEvent(n - 1).timestamp - polarity.getEvent(0).timestamp;
+        estimatedEventRate = dt <= 0 ? 0 : (int) ((1e6f * n) / dt);
+    }
+
+    /**
      * Returns the number of events acquired by the last call to {@link #acquireAvailableEventsFromDriver
      * }
      *
@@ -528,6 +647,9 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      */
     @Override
     public int getNumEventsAcquired() {
+        if (usbTypedDemuxActive && lastPacketBundle != null) {
+            return lastPacketBundle.getNumPolarityEvents();
+        }
         return lastEventsAcquired.getNumEvents();
     }
 
@@ -550,7 +672,14 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         }
 
         final int logicRevision = spiConfigReceive(CypressFX3.FPGA_SYSINFO, (short) 0);
-        if (logicRevision != requiredLogicRevision) {
+        // 0 means SPI was skipped (classic DVX + sibling AEReaders) or the
+        // transfer failed — not a real FPGA revision. Treating it as "need
+        // Flashy" put up a frozen dialog and started the decoder at 0×0.
+        if (logicRevision == 0) {
+            log.warning(String.format(
+                    "Could not read FPGA logic revision (got 0; required %d). Not treating as a firmware mismatch.",
+                    requiredLogicRevision));
+        } else if (logicRevision != requiredLogicRevision) {
             updateStringBuilder
                     .append(String.format("<p>Device logic version incorrect. You have version %d; but version %d is required.</p>",
                             logicRevision, requiredLogicRevision));
@@ -565,33 +694,29 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             updateStringBuilder.append("<p><p>Open the URL for firmware updates in browser? <i>No</i> or <i>Cancel</i> will just close this dialog.</p>");
             log.warning(updateStringBuilder.toString());
             final MessageWithLink updateString = new MessageWithLink(updateStringBuilder.toString());
-
-            final SwingWorker<Void, Void> strWorker = new SwingWorker<Void, Void>() {
-                @Override
-                public Void doInBackground() {
-                    int ret=JOptionPane.showConfirmDialog(null, updateString);
-                    if (ret==JOptionPane.OK_OPTION && Desktop.isDesktopSupported()) {
-                        try {
-                            Desktop.getDesktop().browse(new URI(JaerConstants.HELP_USER_GUIDE_URL_FLASHY));
-                        } catch (Exception ex) {
-                            Logger.getLogger(CypressFX3.class.getName()).log(Level.WARNING, null, ex);
-                        }
+            Runnable show = () -> {
+                int ret = JOptionPane.showConfirmDialog(null, updateString);
+                if (ret == JOptionPane.OK_OPTION && Desktop.isDesktopSupported()) {
+                    try {
+                        Desktop.getDesktop().browse(new URI(JaerConstants.HELP_USER_GUIDE_URL_FLASHY));
+                    } catch (Exception ex) {
+                        Logger.getLogger(CypressFX3.class.getName()).log(Level.WARNING, null, ex);
                     }
-
-                    return (null);
                 }
             };
-            strWorker.execute();
-
-//			throw new HardwareInterfaceException(updateString);
+            if (SwingUtilities.isEventDispatchThread()) {
+                show.run();
+            } else {
+                SwingUtilities.invokeLater(show);
+            }
         }
     }
 
     /**
-     * Reset the timestamps to zero. This has two effects. First it sends a
-     * vendor request down the control endpoint to tell the device to reset its
-     * own internal timestamp counters. Second, it tells the AEReader object to
-     * reset its timestamps, meaning to reset its unwrap counter.
+     * Reset the timestamps to zero. Sends an FPGA mux pulse so the device
+     * resets its counters (a USB timestamp-reset special event follows) and
+     * drops events already sitting in the capture pools so muxed recordings do
+     * not mix pre-reset leftover timestamps with {@code t=0}.
      */
     @Override
     synchronized public void resetTimestamps() {
@@ -611,6 +736,50 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             configSequence.sendConfigSequence();
         } catch (final HardwareInterfaceException e) {
             CypressFX3.log.warning("CypressFX3.resetTimestamps: couldn't send vendor request to reset timestamps");
+        }
+        flushPoolsOnTimestampReset();
+    }
+
+    /**
+     * Drop packets already queued for ViewLoop plus the current write cursor.
+     * Host {@code 0} / mux-record start: the FPGA reset event has not arrived yet.
+     */
+    protected void flushPoolsOnTimestampReset() {
+        synchronized (aePacketRawPool) {
+            final int dropped = eventCounter
+                    + aePacketRawPool.readBuffer().getNumEvents()
+                    + aePacketRawPool.writeBuffer().getNumEvents();
+            aePacketRawPool.reset();
+            packetBundlePool.reset();
+            eventCounter = 0;
+            realTimeEventCounterStart = 0;
+            if (aeReader != null) {
+                aeReader.rewindTypedBuildersAfterTimestampReset();
+            }
+            if (dropped > 0) {
+                CypressFX3.log.info(this + ": flushed " + dropped
+                        + " pre-reset events from capture pools");
+            }
+        }
+    }
+
+    /**
+     * Drop events already translated into the current write buffers. Caller
+     * must hold {@link #aePacketRawPool} (USB {@code translateEvents}).
+     */
+    protected void discardPreResetCapturedEvents() {
+        final int dropped = eventCounter;
+        eventCounter = 0;
+        realTimeEventCounterStart = 0;
+        final AEPacketRaw write = aePacketRawPool.writeBuffer();
+        write.clear();
+        write.lastCaptureIndex = 0;
+        write.lastCaptureLength = 0;
+        write.overrunOccuredFlag = false;
+        packetBundlePool.writeBuffer().clear();
+        if (dropped > 0) {
+            CypressFX3.log.info(this + ": dropping " + dropped
+                    + " pre-reset events from current USB write buffer");
         }
     }
 
@@ -637,33 +806,66 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      */
     @Override
     synchronized public void close() {
+        final AEReader reader = getAeReader();
+        if (reader != null && reader.usbTransfer == Thread.currentThread()) {
+            log.warning("CypressFX3.close() from AEReader; deferring off that thread so join can succeed");
+            UsbAsyncBulkReaderLifecycle.closeHostOffReaderThread(this::close);
+            return;
+        }
         if (!isOpen()) {
             log.info("close(): not open, not doing anything");
             return;
         }
-        log.info(String.format("Closing %s", this.toString()));
+        log.info(String.format("**** Closing %s", this.toString()));
 
-        isOpened = false;
+        // Stop bulk AEReader WHILE isOpen() is still true. Setting isOpened=false
+        // first made setEventAcquisitionEnabled(false) a no-op (it returns when
+        // !isOpen). None→Davis then hung in the first controlTransfer because
+        // WinUSB still had in-flight bulk URBs (jAER 12:57:03).
+        boolean readerDead = true;
         try {
-            setEventAcquisitionEnabled(false);
-            inEndpointEnabled = false;
+            if (getAeReader() != null) {
+                log.info("stopping AEReader");
+                readerDead = stopAEReader();
+            }
+            if (readerDead) {
+                if (inEndpointEnabled) {
+                    setInEndpointEnabled(false);
+                }
+                inEndpointEnabled = false;
 
-            if (asyncStatusThread != null) {
-                asyncStatusThread.stopThread();
+                if (asyncStatusThread != null) {
+                    asyncStatusThread.stopThread();
+                }
+            } else {
+                inEndpointEnabled = false;
             }
         } catch (final HardwareInterfaceException | IllegalStateException e) {
             log.warning(String.format("Error stopping event aquisition: %s", e.toString()));
         }
+        try {
+            quiesceSensorOnClose();
+        } catch (RuntimeException e) {
+            log.warning("quiesceSensorOnClose: " + e.toString());
+        }
+        isOpened = false;
 
         if (deviceHandle != null) {
+            if (UsbAsyncBulkReaderLifecycle.abandonNativeHandle(readerDead, log, "CypressFX3")) {
+                deviceHandle = null;
+                deviceDescriptor = null;
+                return;
+            }
             try {
-                log.info("Doing USB reset on device before releasing it");
-                int status = LibUsb.resetDevice(deviceHandle); // add a reset after open according to https://stackoverflow.com/questions/39856832/libusb-get-string-descriptor-ascii-timeout-error
-                if (status != LibUsb.SUCCESS) {
-                    throw new HardwareInterfaceException("failed to reset device: " + LibUsb.errorName(status));
+                if (shouldResetUsbDevice()) {
+                    log.info("Doing USB reset on device before releasing it");
+                    int status = LibUsb.resetDevice(deviceHandle); // add a reset after open according to https://stackoverflow.com/questions/39856832/libusb-get-string-descriptor-ascii-timeout-error
+                    if (status != LibUsb.SUCCESS) {
+                        throw new HardwareInterfaceException("failed to reset device: " + LibUsb.errorName(status));
+                    }
                 }
                 log.info("Releasing device handle");
-                status = LibUsb.releaseInterface(deviceHandle, 0);
+                int status = LibUsb.releaseInterface(deviceHandle, 0);
                 if (status != LibUsb.SUCCESS) {
                     throw new HardwareInterfaceException("open(): failed to releaseInterface: " + LibUsb.errorName(status));
                 }
@@ -679,19 +881,32 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
 
     }
 
+    /**
+     * Best-attempt sensor stop/reset after the AEReader is joined (or timed
+     * out) and before {@code abandonNativeHandle} / {@code LibUsb.close}.
+     * Classic DVX sends {@code DVS_RUN=0} here even when sibling SPI skip
+     * blocked that write during open.
+     */
+    protected void quiesceSensorOnClose() {
+    }
+
     // not really necessary to stop this thread, i believe, because close will
     // unbind already according to usbio docs
-    public void stopAEReader() {
+    /**
+     * @return {@code false} if {@code USBTransferThread} is still in native
+     * libusb after the join timeout
+     */
+    public boolean stopAEReader() {
         final AEReader reader = getAeReader();
 
         if (reader != null) {
             log.info("Stopping thread " + reader);
-            reader.stopThread();
-
+            final boolean stopped = reader.stopThread();
             setAeReader(null);
-        } else {
-            CypressFX3.log.warning("null reader, nothing to stop");
+            return stopped;
         }
+        CypressFX3.log.warning("null reader, nothing to stop");
+        return true;
     }
 
     /**
@@ -957,7 +1172,20 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         }
     }
 
-    private int aeReaderFifoSize = CypressFX3.prefs.getInt("CypressFX3.AEReader.fifoSize", 65536);
+    /** Davis346 FX3 live-tuning defaults (shared by all Davis346 subclasses). */
+    private static final int DEFAULT_AE_READER_FIFO_SIZE = Davis346BaseCamera.DEFAULT_USB_FIFO_SIZE;
+    private static final int DEFAULT_AE_READER_NUM_BUFFERS = Davis346BaseCamera.DEFAULT_USB_NUM_BUFFERS;
+
+    private int aeReaderFifoSize = CypressFX3.prefs.getInt("CypressFX3.AEReader.fifoSize", DEFAULT_AE_READER_FIFO_SIZE);
+
+    /**
+     * Session USB bulk buffer sizes (not written to Preferences). Used by CX3
+     * Mini/Micro so DAVIS 128 KiB prefs are not applied to that camera.
+     */
+    protected void setSessionUsbBuffers(final int fifoSize, final int numBuffers) {
+        aeReaderFifoSize = fifoSize;
+        aeReaderNumBuffers = numBuffers;
+    }
 
     /**
      * sets the buffer size for the aereader thread. optimal size depends on
@@ -970,7 +1198,7 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         CypressFX3.prefs.putInt("CypressFX3.AEReader.fifoSize", size);
     }
 
-    private int aeReaderNumBuffers = CypressFX3.prefs.getInt("CypressFX3.AEReader.numBuffers", 8);
+    private int aeReaderNumBuffers = CypressFX3.prefs.getInt("CypressFX3.AEReader.numBuffers", DEFAULT_AE_READER_NUM_BUFFERS);
 
     /**
      * sets the number of buffers for the aereader thread.
@@ -1007,60 +1235,176 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
 
         USBTransferThread usbTransfer;
         CypressFX3 monitor;
+        private final UsbAsyncBulkReaderLifecycle bufferLifecycle;
+        private volatile boolean readerActive;
+
+        protected final boolean isReaderActive() {
+            return readerActive;
+        }
 
         public AEReader(final CypressFX3 m) throws HardwareInterfaceException {
             monitor = m;
             fifoSize = monitor.aeReaderFifoSize;
             numBuffers = monitor.aeReaderNumBuffers;
+            bufferLifecycle = new UsbAsyncBulkReaderLifecycle(new BufferHost());
         }
 
-        public void startThread() {
+        /**
+         * Subclass APS/DVS parse state. Default no-op. A new
+         * {@code USBTransferThread} on this reader must not resume a half-frame.
+         */
+        protected void resetDecodeState() {
+        }
+
+        /**
+         * Bulk IN endpoint that carries the event stream. Default is
+         * {@link CypressFX3#AE_MONITOR_ENDPOINT_ADDRESS} (0x82); the SciDVS-FX10
+         * board streams on 0x81.
+         */
+        protected byte dataEndpointAddress() {
+            return CypressFX3.AE_MONITOR_ENDPOINT_ADDRESS;
+        }
+
+        public void startThread() throws HardwareInterfaceException {
+            if (usbTransfer != null && usbTransfer.isAlive()) {
+                return;
+            }
+            resetDecodeState();
+            if (System.currentTimeMillis() < aeReaderStartNotBeforeMs) {
+                throw new HardwareInterfaceException(
+                        "CypressFX3 AEReader start deferred after USB IN queue failure");
+            }
             if (!isOpen()) {
                 try {
                     open();
                 } catch (final HardwareInterfaceException e) {
-                    // TODO Auto-generated catch block
                     log.warning(e.toString());
                 }
             }
+            if (!isOpen()) {
+                throw new HardwareInterfaceException("cannot start AEReader: device is not open");
+            }
 
             CypressFX3.log.info("Starting AEReader");
-            usbTransfer = new USBTransferThread(monitor.deviceHandle, CypressFX3.AE_MONITOR_ENDPOINT_ADDRESS, LibUsb.TRANSFER_TYPE_BULK,
-                    new ProcessAEData(), getNumBuffers(), getFifoSize(), null, null, new Runnable() {
-                @Override
-                public void run() {
-                    final SwingWorker<Void, Void> shutdownWorker = new SwingWorker<Void, Void>() {
-                        @Override
-                        public Void doInBackground() {
-                            monitor.close();
-
-                            return (null);
-                        }
-                    };
-                    shutdownWorker.execute();
-                }
-            });
-            usbTransfer.setName("AEReaderThread");
-            usbTransfer.start();
+            final long gen = bufferLifecycle.adoptExternalStart(new Config(fifoSize, numBuffers));
+            readerActive = true;
+            try {
+                startBulkTransferThread(gen);
+            } catch (final HardwareInterfaceException e) {
+                readerActive = false;
+                bufferLifecycle.markFailed();
+                aeReaderStartNotBeforeMs = System.currentTimeMillis() + AE_READER_START_COOLDOWN_MS;
+                throw e;
+            }
 
             getSupport().firePropertyChange("readerStarted", false, true);
         }
 
-        public void stopThread() {
+        private void startBulkTransferThread(long generation) throws HardwareInterfaceException {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                try {
+                    startBulkTransferThreadOnce(generation);
+                    return;
+                } catch (final HardwareInterfaceException e) {
+                    if (attempt == 3 || !isOpen()) {
+                        throw e;
+                    }
+                    final long settleMs = 400L * attempt;
+                    CypressFX3.log.warning("CypressFX3 AEReader start attempt " + attempt
+                            + "/3 failed (" + e.getMessage() + "); retrying after " + settleMs + " ms USB settle");
+                    try {
+                        Thread.sleep(settleMs);
+                    } catch (final InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
+                }
+            }
+        }
+
+        /**
+         * USBTransferThread.allocateTransfers throws on missing bulk IN 0x82
+         * ({@code LIBUSB_ERROR_NOT_FOUND}) and never reaches the shutdown
+         * callback. Join until URBs are queued, or throw so LIVE does not start
+         * with a dead reader. After Interface → Reset USB, the first submit
+         * often exits before queue (device still settling).
+         */
+        private void startBulkTransferThreadOnce(long generation) throws HardwareInterfaceException {
+            usbTransfer = new USBTransferThread(monitor.deviceHandle, dataEndpointAddress(),
+                    LibUsb.TRANSFER_TYPE_BULK, new ProcessAEData(generation), getNumBuffers(), getFifoSize(),
+                    null, null, () -> UsbAsyncBulkReaderLifecycle.closeHostOffReaderThreadUnlessExclusivePause(
+                            monitor::close, CypressFX3.log, "CypressFX3 AEReader"));
+            usbTransfer.setName("AEReaderThread");
+            final AtomicReference<Throwable> startError = new AtomicReference<>();
+            final AtomicBoolean running = new AtomicBoolean(false);
+            UsbTransferSubmit.installFailureHandler(usbTransfer, CypressFX3.log, "CypressFX3 AEReader",
+                    startError, running, () -> {
+                        readerActive = false;
+                        monitor.recoverFailedBufferReconfig(
+                                UsbTransferSubmit.startFailed("CypressFX3 AEReader", startError.get()));
+                    });
+            usbTransfer.start();
+            if (!UsbTransferSubmit.awaitQueued(usbTransfer, CypressFX3.log, "CypressFX3 AEReader")) {
+                readerActive = false;
+                final Throwable err = UsbTransferSubmit.startFailureOf(usbTransfer, startError);
+                usbTransfer = null;
+                throw UsbTransferSubmit.startFailed("CypressFX3 AEReader", err);
+            }
+            running.set(true);
+        }
+
+        /**
+         * @return {@code false} if the transfer thread is still in native USB
+         */
+        public boolean stopThread() {
+            bufferLifecycle.discardPendingRestart();
+            bufferLifecycle.markQuiescing();
+            readerActive = false;
             if (usbTransfer == null) {
-                log.warning("USB transfer thread became null before stopThread was called; doing nothing");
-                return;
+                bufferLifecycle.markStopped();
+                return true;
             }
             log.info("Interrupting USBTransferThread " + usbTransfer);
-            usbTransfer.interrupt();
-
-            try {
-                log.info("Waiting for USBTransferThread to join()");
-                usbTransfer.join(Duration.ofSeconds(1));
-                log.info("USBTransferThread join()'ed");
-            } catch (final InterruptedException e) {
-                CypressFX3.log.severe("Failed to join AEReaderThread");
+            final boolean stopped = UsbAsyncBulkReaderLifecycle.interruptAndJoin(
+                    usbTransfer, UsbAsyncBulkReaderLifecycle.DEFAULT_JOIN_TIMEOUT_MS, CypressFX3.log, "CypressFX3 AEReader");
+            if (!stopped) {
+                bufferLifecycle.markFailed();
+                // Do not start CypressFX3-USB-recover from inside synchronized close():
+                // that path LibUsb.close'd a live reader (hs_err pid34924).
+                if (!Thread.holdsLock(monitor)) {
+                    monitor.recoverFailedBufferReconfig(new HardwareInterfaceException(
+                            "CypressFX3 AEReader did not stop within "
+                                    + UsbAsyncBulkReaderLifecycle.DEFAULT_JOIN_TIMEOUT_MS + " ms"));
+                } else {
+                    log.warning("CypressFX3 AEReader join timed out during close; not starting USB-recover");
+                }
+                return false;
             }
+            usbTransfer = null;
+            bufferLifecycle.markStopped();
+            getSupport().firePropertyChange("readerStopped", false, true);
+            log.info("USBTransferThread join()'ed");
+            return true;
+        }
+
+        boolean isBufferReconfigPending() {
+            return bufferLifecycle.isReconfigPending();
+        }
+
+        public UsbAsyncBulkReaderLifecycle.Status getBufferConfigStatus() {
+            return bufferLifecycle.statusSnapshot();
+        }
+
+        @Override
+        public int getActiveFifoSize() {
+            final Config applied = bufferLifecycle.appliedConfig();
+            return applied != null ? applied.fifoSize : fifoSize;
+        }
+
+        @Override
+        public int getActiveNumBuffers() {
+            final Config applied = bufferLifecycle.appliedConfig();
+            return applied != null ? applied.numBuffers : numBuffers;
         }
 
         @Override
@@ -1078,7 +1422,22 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             CypressFX3.log.severe("Error: This method should never be called, it must be overridden!");
         }
 
+        /**
+         * Rewind USB typed builders after a timestamp reset. DAVIS / DVX
+         * override; default is a no-op.
+         */
+        protected void rewindTypedBuildersAfterTimestampReset() {
+        }
+
         class ProcessAEData implements RestrictedTransferCallback {
+
+            private final long generation;
+            /** Unplug drains every in-flight URB; log the first failure only. */
+            private int usbInErrorLogs;
+
+            ProcessAEData(long generation) {
+                this.generation = generation;
+            }
 
             @Override
             public void prepareTransfer(final RestrictedTransfer transfer) {
@@ -1093,31 +1452,35 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
              */
             @Override
             public void processTransfer(final RestrictedTransfer transfer) {
+                if (!readerActive || !bufferLifecycle.isCurrent(generation)) {
+                    return;
+                }
                 synchronized (aePacketRawPool) {
+                    if (!bufferLifecycle.isCurrent(generation)) {
+                        return;
+                    }
                     if (transfer.status() == LibUsb.TRANSFER_COMPLETED) {
-                        usbPacketStatistics.addSample(transfer);
-                        translateEvents(transfer.buffer());
-
-                        if ((chip != null) && (chip.getFilterChain() != null)
-                                && (chip.getFilterChain().getProcessingMode() == FilterChain.ProcessingMode.ACQUISITION)) {
-                            // here we do the realTimeFiltering. We finished
-                            // capturing this buffer's worth of events,
-                            // now process them apply realtime filters and
-                            // realtime (packet level) mapping
-
-                            // synchronize here so that rendering thread doesn't
-                            // swap the buffer out from under us while
-                            // we process these events
-                            // aePacketRawPool.writeBuffer is also synchronized
-                            // so we the same lock twice which is ok
-                            final AEPacketRaw buffer = aePacketRawPool.writeBuffer();
-                            final int[] addresses = buffer.getAddresses();
-                            final int[] timestamps = buffer.getTimestamps();
-                            realTimeFilter(addresses, timestamps);
+                        if (monitor instanceof DVXplorerFX3HardwareInterface dvx) {
+                            dvx.noteUsbTransfer(LibUsb.TRANSFER_COMPLETED, transfer.actualLength());
                         }
+                        usbPacketStatistics.addSample(transfer, getFifoSize(), getNumBuffers());
+                        acquisitionCycle.markRaw(chip, aePacketRawPool.writeBuffer());
+                        if (usbTypedDemuxActive) {
+                            acquisitionCycle.markTyped(chip, packetBundlePool.writeBuffer(), true);
+                        }
+                        translateEvents(transfer.buffer());
+                        acquisitionCycle.finish(chip, CypressFX3.this::labelAcquisitionRaw);
                     } else if (transfer.status() != LibUsb.TRANSFER_CANCELLED) {
-                        CypressFX3.log.warning("ProcessAEData: Bytes transferred: " + transfer.actualLength() + "  Status: "
-                                + LibUsb.errorName(transfer.status()));
+                        final String err = LibUsb.errorName(transfer.status());
+                        if (usbInErrorLogs++ == 0) {
+                            CypressFX3.log.warning("USB IN " + err
+                                    + " (typical on unplug); further in-flight URBs at FINE");
+                        } else {
+                            CypressFX3.log.fine("USB IN " + err + " bytes=" + transfer.actualLength());
+                        }
+                        if (monitor instanceof DVXplorerFX3HardwareInterface dvx) {
+                            dvx.noteUsbTransfer(transfer.status(), transfer.actualLength());
+                        }
                     }
                 }
             }
@@ -1141,10 +1504,9 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             }
 
             this.fifoSize = fifoSize;
-
-            usbTransfer.setBufferSize(fifoSize);
-
             CypressFX3.prefs.putInt("CypressFX3.AEReader.fifoSize", fifoSize);
+            monitor.aeReaderFifoSize = fifoSize;
+            bufferLifecycle.schedule(new Config(this.fifoSize, this.numBuffers));
         }
 
         @Override
@@ -1155,132 +1517,108 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         @Override
         public void setNumBuffers(final int numBuffers) {
             this.numBuffers = numBuffers;
-
-            usbTransfer.setBufferNumber(numBuffers);
-
             CypressFX3.prefs.putInt("CypressFX3.AEReader.numBuffers", numBuffers);
+            monitor.aeReaderNumBuffers = numBuffers;
+            bufferLifecycle.schedule(new Config(this.fifoSize, this.numBuffers));
         }
 
-        /**
-         * Applies the filterChain processing on the most recently captured
-         * data. The processing is done by extracting the events just captured
-         * and then applying the filter chain.
-         * <strong>The filter outputs are discarded and will not be visble in
-         * the rendering of the chip output, but may be used for motor control
-         * or other purposes.
-         * </strong>
-         * <p>
-         * TODO: at present this processing is redundant in that the most
-         * recently captured events are copied to a different AEPacketRaw,
-         * extracted to an EventPacket, and then processed. This effort is
-         * duplicated later in rendering. This should be fixed somehow.
-         *
-         * @param addresses the raw input addresses; these are filtered in place
-         * @param timestamps the input timestamps
-         */
-        private void realTimeFilter(final int[] addresses, final int[] timestamps) {
+        @Override
+        public boolean isUsbBufferReconfigPending() {
+            return bufferLifecycle.isReconfigPending();
+        }
 
-            if (!chip.getFilterChain().isAnyFilterEnabled()) {
-                return;
-            }
-            final int nevents = getNumRealTimeEvents();
-
-            // initialize packets
-            if (realTimeRawPacket == null) {
-                realTimeRawPacket = new AEPacketRaw(nevents); // TODO: expensive
-            } else {
-                realTimeRawPacket.ensureCapacity(nevents);// // copy data to
-                // real time raw
-                // packet
-                // if(addresses==null || timestamps==null){
-                // log.warning("realTimeFilter: addresses or timestamp array became null");
-                // }else{
-            }
-            try {
-                System.arraycopy(addresses, realTimeEventCounterStart, realTimeRawPacket.getAddresses(), 0, nevents);
-                System.arraycopy(timestamps, realTimeEventCounterStart, realTimeRawPacket.getTimestamps(), 0, nevents);
-            } catch (final IndexOutOfBoundsException e) {
-                log.warning(String.format("Real time filtering, caught %s",e.toString()));
-            }
-            realTimeEventCounterStart = eventCounter;
-            // System.out.println("RealTimeEventCounterStart: " +
-            // realTimeEventCounterStart + " nevents " + nevents +
-            // " eventCounter " + eventCounter);
-            realTimeRawPacket.setNumEvents(nevents);
-            // init extracted packet
-            // if(realTimePacket==null)
-            // realTimePacket=new EventPacket(chip.getEventClass());
-            // extract events for this filter. This duplicates later effort
-            // during rendering and should be fixed for
-            // later.
-            // at present this may mess up everything else because the output
-            // packet is reused.
-
-            // hack for stereo hardware interfaces - for real time processing we
-            // must label the eye bit here based on
-            // which eye our hardware
-            // interface is. note the events are labeled here and the real time
-            // processing method is called for each low
-            // level hardware interface.
-            // But each call will only getString events from one eye. it is
-            // important that the filterPacket method be
-            // sychronized (thread safe) because the
-            // filter object may getString called by both AEReader threads at
-            // the "same time"
-            if (chip.getHardwareInterface() instanceof StereoPairHardwareInterface) {
-                final StereoPairHardwareInterface stereoInterface = (StereoPairHardwareInterface) chip.getHardwareInterface();
-                if (stereoInterface.getAemonLeft() == CypressFX3.this) {
-                    stereoInterface.labelLeftEye(realTimeRawPacket);
-                } else {
-                    stereoInterface.labelRightEye(realTimeRawPacket);
-                }
-            }
-            // regardless, we now extract to typed events for example and
-            // process
-            realTimePacket = chip.getEventExtractor().extractPacket(realTimeRawPacket); // ,realTimePacket);
-            realTimePacket.setRawPacket(realTimeRawPacket);
-
-            try {
-                getChip().getFilterChain().filterPacket(realTimePacket);
-            } catch (final Exception e) {
-                CypressFX3.log.warning(e.toString() + ": disabling all filters");
-                for (final EventFilter f : getChip().getFilterChain()) {
-                    f.setFilterEnabled(false);
-                }
-            }
-            // we don't do following because the results are an AEPacketRaw that
-            // still needs to be written to
-            // addresses/timestamps
-            // and this is not done yet. at present results of realtime
-            // filtering are just not rendered at all.
-            // that means that user will see raw events, e.g. if
-            // BackgroundActivityFilter is used, then user will still
-            // see all
-            // events because the filters are not applied for normal rendering.
-            // (If they were applied, then the filters
-            // would
-            // be in a funny state becaues they would process the same data more
-            // than once and out of order, resulting
-            // in all kinds
-            // of problems.)
-            // However, the graphical annotations (like the boxes drawn around
-            // clusters in RectangularClusterTracker)
-            // done by the real time processing are still shown when the
-            // rendering thread calls the
-            // annotate methods.
-
-            // chip.getEventExtractor().reconstructRawPacket(realTimePacket);
+        public boolean isTransferAlive() {
+            return usbTransfer != null && usbTransfer.isAlive();
         }
 
         @Override
         public PropertyChangeSupport getReaderSupport() {
             return support;
         }
+
+        private final class BufferHost implements UsbAsyncBulkReaderLifecycle.Host {
+            @Override
+            public String deviceLabel() {
+                return "CypressFX3";
+            }
+
+            @Override
+            public Logger log() {
+                return CypressFX3.log;
+            }
+
+            @Override
+            public PropertyChangeSupport readerSupport() {
+                return support;
+            }
+
+            @Override
+            public boolean hasActiveTransfer() {
+                return usbTransfer != null && usbTransfer.isAlive();
+            }
+
+            @Override
+            public boolean stopSession(long generation, long joinTimeoutMs) {
+                readerActive = false;
+                if (usbTransfer == null) {
+                    return true;
+                }
+                // USBTransferThread resubmits until the list is empty; a live
+                // sensor never joins. ViewLoop pause does not stop DVS_RUN.
+                monitor.quiesceStreamingForUsbRestart();
+                final boolean stopped = UsbAsyncBulkReaderLifecycle.interruptAndJoin(
+                        usbTransfer, joinTimeoutMs, CypressFX3.log, "CypressFX3 AEReader");
+                if (!stopped) {
+                    return false;
+                }
+                usbTransfer = null;
+                getSupport().firePropertyChange("readerStopped", false, true);
+                return true;
+            }
+
+            @Override
+            public Config startSession(Config requested, long generation) throws HardwareInterfaceException {
+                fifoSize = requested.fifoSize;
+                numBuffers = requested.numBuffers;
+                readerActive = true;
+                try {
+                    startBulkTransferThread(generation);
+                } catch (final HardwareInterfaceException e) {
+                    readerActive = false;
+                    throw e;
+                }
+                monitor.resumeStreamingAfterUsbRestart();
+                getSupport().firePropertyChange("readerStarted", false, true);
+                return requested;
+            }
+
+            @Override
+            public void applyIdleConfig(Config config) {
+                fifoSize = config.fifoSize;
+                numBuffers = config.numBuffers;
+            }
+
+            @Override
+            public void recoverFailedSession(Config pending, Exception cause) {
+                monitor.recoverFailedBufferReconfig(cause);
+            }
+        }
     }
 
-    private int getNumRealTimeEvents() {
-        return eventCounter - realTimeEventCounterStart;
+    /**
+     * Stereo eye bit on a copied raw suffix. Typed demux already cooked the address.
+     */
+    private void labelAcquisitionRaw(AEPacketRaw slice) {
+        if (slice == null || chip == null || !(chip.getHardwareInterface() instanceof StereoPairHardwareInterface stereo)) {
+            return;
+        }
+        if (stereo.getAemonLeft() == this) {
+            stereo.labelLeftEye(slice);
+        } else {
+            stereo.labelRightEye(slice);
+        }
     }
+
 
     /**
      * Allocates internal memory for transferring data from reader to consumer,
@@ -1289,6 +1627,9 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     protected void allocateAEBuffers() {
         synchronized (aePacketRawPool) {
             aePacketRawPool.allocateMemory();
+            packetBundlePool.reset();
+            eventCounter = 0;
+            realTimeEventCounterStart = 0;
         }
     }
 
@@ -1334,13 +1675,28 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             return;
         }
         log.info(String.format("Setting event acquisition = %s",enable));
-        // Start reader before sending data enable commands.
-        setInEndpointEnabled(enable);
         if (enable) {
-            startAEReader();
+            setInEndpointEnabled(true);
+            try {
+                startAEReader();
+            } catch (final HardwareInterfaceException e) {
+                try {
+                    setInEndpointEnabled(false);
+                } catch (final HardwareInterfaceException disableEx) {
+                    CypressFX3.log.warning("Could not disable IN after AEReader start failure: " + disableEx);
+                    inEndpointEnabled = false;
+                }
+                throw e;
+            }
         } else {
+            // Stop the reader before disable-IN. Cutting the endpoint first
+            // truncated in-flight DVX IMU samples and flooded SEVERE
+            // "invalid IMU update sequence" (jAER 19:46:58 window close).
             log.info("stopping AEReader");
             stopAEReader();
+            if (inEndpointEnabled) {
+                setInEndpointEnabled(false);
+            }
         }
 
     }
@@ -1397,11 +1753,11 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      */
     private boolean hasStringIdentifier() throws IllegalStateException {
 
-        log.fine(String.format("Getting string identifier for deviceHandle %s", deviceHandle.toString()));
         if (deviceHandle == null) {
             throw new IllegalStateException("null deviceHandle");
         }
-        final String stringDescriptor1 = LibUsb.getStringDescriptor(deviceHandle, (byte) 1);
+        log.fine(String.format("Getting string identifier for deviceHandle %s", deviceHandle.toString()));
+        final String stringDescriptor1 = LibUsbStringDescriptors.read(deviceHandle, (byte) 1);
 
         if (stringDescriptor1 == null) {
             return false;
@@ -1410,6 +1766,37 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         }
 
         return false;
+    }
+
+    /**
+     * Historically FX3 DAVIS reset after open to work around hanging
+     * {@code LibUsb.getStringDescriptor}. That API has no timeout and the reset
+     * itself can also hang after rapid Interface switches (jAER 11:05:33).
+     * String descriptors now use timed control transfers
+     * ({@link LibUsbStringDescriptors}); subclasses may still opt in to reset.
+     */
+    protected boolean shouldResetUsbDevice() {
+        return false;
+    }
+
+    /**
+     * {@link #close()} no-ops when {@code !isOpened}, so a failed {@link #open()}
+     * must drop the libusb handle here or WinUSB keeps ACCESS for the next viewer.
+     */
+    private void abortFailedOpen() {
+        if (isOpened || deviceHandle == null) {
+            return;
+        }
+        try {
+            LibUsb.releaseInterface(deviceHandle, 0);
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            LibUsb.close(deviceHandle);
+        } catch (RuntimeException e) {
+            log.warning("abortFailedOpen: " + e);
+        }
+        deviceHandle = null;
     }
 
     /**
@@ -1436,29 +1823,43 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             return;
         }
 
+        final long tOpen = System.currentTimeMillis();
+        CypressFX3.log.info("**** Opening " + UsbIds.unopenedLabel(this, friendlyUnopenedTypeName()));
+        usbLinkDead.set(false);
         int status;
+        boolean completed = false;
 
+        try {
         // Open device.
         if (deviceHandle == null) {
-            deviceHandle = new DeviceHandle();
+            final DeviceHandle handle = new DeviceHandle();
             try {
-                status = LibUsb.open(device, deviceHandle);
+                status = LibUsb.open(device, handle);
                 if (status != LibUsb.SUCCESS) {
                     throw new HardwareInterfaceException("open(): failed to open device: " + LibUsb.errorName(status));
                 }
-                status = LibUsb.resetDevice(deviceHandle); // add a reset after open according to https://stackoverflow.com/questions/39856832/libusb-get-string-descriptor-ascii-timeout-error
-                if (status != LibUsb.SUCCESS) {
-                    throw new HardwareInterfaceException("open_minimal_close(): failed to reset device: " + LibUsb.errorName(status));
+                deviceHandle = handle;
+                CypressFX3.log.info(String.format("open(): LibUsb.open ok after %d ms", System.currentTimeMillis() - tOpen));
+                if (shouldResetUsbDevice()) {
+                    CypressFX3.log.info("open(): LibUsb.resetDevice…");
+                    status = LibUsb.resetDevice(deviceHandle); // string-descriptor hang workaround
+                    if (status != LibUsb.SUCCESS) {
+                        throw new HardwareInterfaceException("open(): failed to reset device: " + LibUsb.errorName(status));
+                    }
+                    CypressFX3.log.info(String.format("open(): reset done after %d ms", System.currentTimeMillis() - tOpen));
                 }
             } catch (IllegalStateException e) {
+                deviceHandle = null;
                 throw new HardwareInterfaceException(String.format("Got %s", e.toString()));
             }
         }
 
         // Check for blank devices (must first get device descriptor).
+        if (!UsbIds.descriptorReadable(deviceDescriptor)) {
+            deviceDescriptor = UsbIds.readDeviceDescriptor(device);
+        }
         if (deviceDescriptor == null) {
-            deviceDescriptor = new DeviceDescriptor();
-            LibUsb.getDeviceDescriptor(device, deviceDescriptor);
+            throw new HardwareInterfaceException("open(): getDeviceDescriptor failed");
         }
 
         if (isBlankDevice()) { // TODO throws null pointer exception if deviceDescriptor is not obtained above, which
@@ -1523,13 +1924,18 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             LibUsb.claimInterface(deviceHandle, 0);
         } catch (Exception e) {
             log.log(Level.SEVERE, "Exception try to LibUsb.claimInterface: " + e.toString(), e);
-            return;
+            throw new HardwareInterfaceException("open(): claimInterface failed: " + e);
         }
+        CypressFX3.log.info(String.format("open(): interface claimed after %d ms (skipping USB string descriptors)",
+                System.currentTimeMillis() - tOpen));
         populateDescriptors();
 
         isOpened = true;
+        completed = true;
 
-        CypressFX3.log.info("open(): device opened");
+        CypressFX3.log.info(String.format("open(): device opened in %d ms (%s)",
+                System.currentTimeMillis() - tOpen, stringDescription));
+        LibUsbLinkInfo.logOnOpen(CypressFX3.log, "CypressFX3", device, deviceDescriptor, deviceHandle);
 
         try {
             if (LibUsb.getDeviceSpeed(device) == LibUsb.SPEED_FULL) {
@@ -1537,6 +1943,11 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             }
         } catch (IllegalStateException e) {
             log.warning(String.format("Could not check device speed: %s", e.toString()));
+        }
+        } finally {
+            if (!completed) {
+                abortFailedOpen();
+            }
         }
 
         // start the thread that listens for device status information.
@@ -1580,26 +1991,30 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
 
         // Open device.
         if (deviceHandle == null) {
-            deviceHandle = new DeviceHandle();
+            final DeviceHandle handle = new DeviceHandle();
             try {
-                status = LibUsb.open(device, deviceHandle);
+                status = LibUsb.open(device, handle);
                 if (status != LibUsb.SUCCESS) {
                     throw new HardwareInterfaceException("open_minimal_close(): failed to open device: " + LibUsb.errorName(status));
                 }
+                deviceHandle = handle;
                 // do not reset device because this method is called when menu is built, even while device is open and giving data
 //                status = LibUsb.resetDevice(deviceHandle); // add a reset after open according to https://stackoverflow.com/questions/39856832/libusb-get-string-descriptor-ascii-timeout-error
 //                if (status != LibUsb.SUCCESS) {
 //                    throw new HardwareInterfaceException("open_minimal_close(): failed to reset device: " + LibUsb.errorName(status));
 //                }
             } catch (IllegalStateException e) {
+                deviceHandle = null;
                 throw new HardwareInterfaceException(e.toString());
             }
         }
 
         // Check for blank devices (must first get device descriptor).
+        if (!UsbIds.descriptorReadable(deviceDescriptor)) {
+            deviceDescriptor = UsbIds.readDeviceDescriptor(device);
+        }
         if (deviceDescriptor == null) {
-            deviceDescriptor = new DeviceDescriptor();
-            LibUsb.getDeviceDescriptor(device, deviceDescriptor);
+            throw new HardwareInterfaceException("open_minimal_close(): getDeviceDescriptor failed");
         }
 
         if (isBlankDevice()) {
@@ -1681,23 +2096,41 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         return s;
     }
 
-    @Override
-    public short getVID_THESYCON_FX2_CPLD() {
-        if (deviceDescriptor == null) {
-            CypressFX3.log.warning("USBAEMonitor: getVID called but device has not been opened");
+    /**
+     * Populate {@link #deviceDescriptor} from libusb without claiming the
+     * interface for AE streaming. Safe to call before {@link #open()}. After
+     * unplug, never leaves a {@link DeviceDescriptor} whose native pointer is
+     * uninitialized ({@code idProduct} used to throw from Welcome/toString).
+     */
+    public void ensureUsbDeviceDescriptor() {
+        if (UsbIds.descriptorReadable(deviceDescriptor)) {
+            return;
+        }
+        deviceDescriptor = UsbIds.readDeviceDescriptor(device);
+    }
+
+    private short usbDescriptorShort(java.util.function.ToIntFunction<DeviceDescriptor> field) {
+        ensureUsbDeviceDescriptor();
+        DeviceDescriptor d = deviceDescriptor;
+        if (d == null) {
             return 0;
         }
-        // int[] n=new int[2]; n is never used
-        return deviceDescriptor.idVendor();
+        try {
+            return (short) field.applyAsInt(d);
+        } catch (IllegalStateException e) {
+            deviceDescriptor = null;
+            return 0;
+        }
+    }
+
+    @Override
+    public short getVID_THESYCON_FX2_CPLD() {
+        return usbDescriptorShort(DeviceDescriptor::idVendor);
     }
 
     @Override
     public short getPID() {
-        if (deviceDescriptor == null) {
-            CypressFX3.log.warning("USBAEMonitor: getPID called but device has not been opened");
-            return 0;
-        }
-        return deviceDescriptor.idProduct();
+        return usbDescriptorShort(DeviceDescriptor::idProduct);
     }
 
     /**
@@ -1706,11 +2139,7 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     @Override
     public short getDID() { // this is not part of USB spec in device
         // descriptor.
-        if (deviceDescriptor == null) {
-            CypressFX3.log.warning("USBAEMonitor: getDID called but device has not been opened");
-            return 0;
-        }
-        return deviceDescriptor.bcdDevice();
+        return usbDescriptorShort(DeviceDescriptor::bcdDevice);
     }
 
     /**
@@ -1719,7 +2148,7 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
      * @return true if already open
      */
     @Override
-    synchronized public boolean isOpen() {
+    public boolean isOpen() {
         return isOpened;
     }
 
@@ -1740,6 +2169,44 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     @Override
     public AEPacketRaw getEvents() {
         return lastEventsAcquired;
+    }
+
+    private void logControlTransferStart(boolean in, byte request, short value, short index, int len) {
+        if (log.isLoggable(Level.FINEST)) {
+            log.finest(formatControlTransferStart(in, request, value, index, len));
+            return;
+        }
+        if (!log.isLoggable(Level.FINE)) {
+            return;
+        }
+        int n = ++controlTransferFineCount;
+        if (n != 1 && (n % CONTROL_TRANSFER_FINE_EVERY) != 0) {
+            return;
+        }
+        String extra = n == 1
+                ? " (further at FINEST; FINE every " + CONTROL_TRANSFER_FINE_EVERY + ")"
+                : String.format(" (#%d)", n);
+        log.fine(formatControlTransferStart(in, request, value, index, len) + extra);
+    }
+
+    private void logControlTransferDone(boolean in, int status, long startNs) {
+        long ms = (System.nanoTime() - startNs) / 1_000_000L;
+        if (status < LibUsb.SUCCESS || ms >= CONTROL_TRANSFER_SLOW_MS) {
+            log.log(status < LibUsb.SUCCESS ? Level.WARNING : Level.INFO, String.format(
+                    "controlTransfer %s done status=%d %d ms %s",
+                    in ? "IN" : "OUT", status, ms, UsbLog.t()));
+            return;
+        }
+        if (log.isLoggable(Level.FINEST)) {
+            log.finest(String.format("controlTransfer %s done status=%d %s",
+                    in ? "IN" : "OUT", status, UsbLog.t()));
+        }
+    }
+
+    private static String formatControlTransferStart(boolean in, byte request, short value, short index, int len) {
+        return String.format("controlTransfer %s req=0x%x value=0x%x index=0x%x len=%d timeout=%d %s",
+                in ? "IN" : "OUT", request & 0xff, value & 0xffff, index & 0xffff, len,
+                VENDOR_REQUEST_TIMEOUT_MS, UsbLog.t());
     }
 
     /**
@@ -1829,8 +2296,14 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         // dataBuffer.limit()));
         final byte bmRequestType = (byte) (LibUsb.ENDPOINT_OUT | LibUsb.REQUEST_TYPE_VENDOR | LibUsb.RECIPIENT_DEVICE);
 
-        final int status = LibUsb.controlTransfer(deviceHandle, bmRequestType, request, value, index, dataBuffer, 0);
+        LibUsbAsyncReaderRegistry.awaitEventLoopsUnpaused(20_000L);
+        logControlTransferStart(false, request, value, index, dataBuffer.capacity());
+        final long t0 = System.nanoTime();
+        final int status = LibUsb.controlTransfer(deviceHandle, bmRequestType, request, value, index, dataBuffer,
+                VENDOR_REQUEST_TIMEOUT_MS);
+        logControlTransferDone(false, status, t0);
         if (status < LibUsb.SUCCESS) {
+            noteUsbControlStatus(status);
             throw new HardwareInterfaceException(
                     "Unable to send vendor OUT request " + String.format("0x%x", request) + ": " + LibUsb.errorName(status));
         }
@@ -1870,8 +2343,14 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         if (deviceHandle == null) {
             throw new HardwareInterfaceException(String.format("deviceHandle is null for %s which should not occur", this.toString()));
         }
-        final int status = LibUsb.controlTransfer(deviceHandle, bmRequestType, request, value, index, dataBuffer, 0);
+        LibUsbAsyncReaderRegistry.awaitEventLoopsUnpaused(20_000L);
+        logControlTransferStart(true, request, value, index, dataLength);
+        final long t0 = System.nanoTime();
+        final int status = LibUsb.controlTransfer(deviceHandle, bmRequestType, request, value, index, dataBuffer,
+                VENDOR_REQUEST_TIMEOUT_MS);
+        logControlTransferDone(true, status, t0);
         if (status < LibUsb.SUCCESS) {
+            noteUsbControlStatus(status);
             throw new HardwareInterfaceException(
                     "Unable to send vendor IN request " + String.format("0x%x", request) + ": " + LibUsb.errorName(status));
         }
@@ -1889,8 +2368,67 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         return (dataBuffer);
     }
 
+    /**
+     * Stop the chip data source before replacing the USB transfer session.
+     * {@link USBTransferThread} resubmits every completed URB; a streaming
+     * device never joins. Default is no-op (DAVIS). DVX sends {@code DVS_RUN=0}.
+     * ViewLoop pause does not call this.
+     */
+    protected void quiesceStreamingForUsbRestart() {
+    }
+
+    /**
+     * Restore streaming after a successful USB transfer-session replace.
+     */
+    protected void resumeStreamingAfterUsbRestart() {
+    }
+
+    void recoverFailedBufferReconfig(Exception cause) {
+        CypressFX3.log.warning("CypressFX3 USB reader session failed (" + cause
+                + "); closing device instead of overlapping transfers");
+        if (!isOpened) {
+            return;
+        }
+        if (Thread.holdsLock(this)) {
+            CypressFX3.log.warning("CypressFX3 already in synchronized close(); skipping USB-recover");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                close();
+            } catch (Exception e) {
+                CypressFX3.log.warning("CypressFX3 recover close failed: " + e);
+            }
+        }, "CypressFX3-USB-recover").start();
+    }
+
+    @Override
+    public boolean isUsbBufferReconfigPending() {
+        return aeReader != null && aeReader.isBufferReconfigPending();
+    }
+
+    @Override
+    public int getActiveFifoSize() {
+        return aeReader != null ? aeReader.getActiveFifoSize() : getFifoSize();
+    }
+
+    @Override
+    public int getActiveNumBuffers() {
+        return aeReader != null ? aeReader.getActiveNumBuffers() : getNumBuffers();
+    }
+
+    @Override
+    public UsbAsyncBulkReaderLifecycle.Status getUsbBufferConfigStatus() {
+        return aeReader != null ? aeReader.getBufferConfigStatus() : null;
+    }
+
     public AEReader getAeReader() {
         return aeReader;
+    }
+
+    /** True while this device's {@code USBTransferThread} is in {@code handleEvents}. */
+    protected boolean isAeReaderTransferAlive() {
+        return aeReader != null && aeReader.isTransferAlive();
     }
 
     public void setAeReader(final AEReader aeReader) {
@@ -1944,7 +2482,9 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     }
 
     /**
-     * Resets the USB device using USBIO resetDevice
+     * {@code LibUsb.resetDevice} on this handle. Do not call while any AEReader
+     * (this device or a sibling on the default libusb context) is still in
+     * native USB. Interface → Reset USB closes every open USB HI first.
      */
     public void resetUSB() {
         if (deviceHandle == null) {
@@ -1993,6 +2533,21 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
     @Override
     public boolean isPrintUsbStatistics() {
         return usbPacketStatistics.isPrintUsbStatistics();
+    }
+
+    @Override
+    public USBPacketStatistics.Snapshot snapshotUsbStatistics() {
+        return usbPacketStatistics.peekSnapshot();
+    }
+
+    @Override
+    public USBPacketStatistics.Snapshot takeUsbStatisticsSnapshot() {
+        return usbPacketStatistics.takeSnapshot();
+    }
+
+    @Override
+    public void resetUsbStatistics() {
+        usbPacketStatistics.reset();
     }
 
     private AtomicBoolean isMaster = new AtomicBoolean(true);

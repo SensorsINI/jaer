@@ -15,7 +15,11 @@ import java.util.prefs.Preferences;
 import net.sf.jaer.JaerConstants;
 
 import net.sf.jaer.aemonitor.AEPacketRaw;
+import net.sf.jaer.event.BasicEvent;
+import net.sf.jaer.event.PacketBundle;
+import net.sf.jaer.event.PacketBundlePool;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
+import net.sf.jaer.hardwareinterface.usb.UsbPolarityBundleBuilder;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.HasLEDControl;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.HasResettablePixelArray;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.HasSyncEventOutput;
@@ -24,7 +28,8 @@ import org.usb4java.Device;
 
 /**
  * The LibUsb hardware interface for the DVS128 (second Tmpdiff128 board, with
- * CPLD) retina boards.
+ * CPLD) retina boards. Optionally demuxes polarity (+ sync specials) into a
+ * typed {@link PacketBundle} on the USB thread.
  *
  * @author tobi/rapha
  * @see LibUsbHardwareInterfaceFactory
@@ -32,9 +37,9 @@ import org.usb4java.Device;
 public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen implements CypressFX2DVS128HardwareInterfaceInterface {
 
     protected static Preferences prefs = JaerConstants.PREFS_ROOT_HARDWARE;
-    private boolean syncEventEnabled = CypressFX2LibUsbDVS128HardwareInterface.prefs.getBoolean(
-            "CypressFX2DVS128HardwareInterface.syncEventEnabled", true); // default
-    //  is true so that device is the timestamp master by default, necessary after firmware rev 11
+    /** Pref kill-switch for USB→PacketBundle polarity demux. */
+    public static final String PREF_USB_TYPED_DEMUX = "CypressFX2DVS128.usbTypedDemux";
+    private boolean syncEventEnabled = true; // firmware rev 11+ needs master; do not load a shared pref (FlyEye slave mode used to persist false for every DVS128)
 
     /**
      * Vendor request for setting LED
@@ -42,11 +47,50 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
     public final byte VENDOR_REQUEST_LED = (byte) 0xCD;
     private LEDState ledState = LEDState.UNKNOWN; // efferent copy, since we can't read it
 
+    private final PacketBundlePool packetBundlePool = new PacketBundlePool();
+    private PacketBundle lastPacketBundle = new PacketBundle();
+    private volatile boolean usbTypedDemuxActive = prefs.getBoolean(PREF_USB_TYPED_DEMUX, true);
+    private final UsbPolarityBundleBuilder polarityBuilder = new UsbPolarityBundleBuilder();
+
     /**
      * Creates a new instance of CypressFX2Biasgen
      */
     protected CypressFX2LibUsbDVS128HardwareInterface(final Device device) {
         super(device);
+        CypressFX2.log.fine("DVS128 libusb USB typed demux=" + usbTypedDemuxActive + " (pref " + PREF_USB_TYPED_DEMUX + ")");
+    }
+
+    @Override
+    public AEPacketRaw acquireAvailableEventsFromDriver() throws HardwareInterfaceException {
+        if (!isOpen()) {
+            open();
+        }
+        if (!inEndpointEnabled) {
+            setEventAcquisitionEnabled(true);
+        }
+        final AEPacketRaw lastEventsAcquired;
+        synchronized (aePacketRawPool) {
+            aePacketRawPool.swap();
+            packetBundlePool.swap();
+            lastEventsAcquired = aePacketRawPool.readBuffer();
+            lastPacketBundle = packetBundlePool.readBuffer();
+            eventCounter = 0;
+        }
+        this.lastEventsAcquired = lastEventsAcquired;
+        computeEstimatedEventRate(lastEventsAcquired);
+        if (lastEventsAcquired.getNumEvents() != 0) {
+            support.firePropertyChange(CypressFX2.PROPERTY_CHANGE_NEW_EVENTS, null, lastEventsAcquired);
+        }
+        return lastEventsAcquired;
+    }
+
+    @Override
+    public PacketBundle acquireAvailablePacketBundle() throws HardwareInterfaceException {
+        if (!usbTypedDemuxActive) {
+            return null;
+        }
+        acquireAvailableEventsFromDriver();
+        return lastPacketBundle;
     }
 
     /**
@@ -72,6 +116,16 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
         HardwareInterfaceException.clearException();
     }
 
+    /**
+     * After a host timestamp reset, in-flight USB URBs still contain wrap codes
+     * from the previous wrapAdd. Applying those after wrapAdd is zeroed makes
+     * timestamps jump by 16 ms forever. Drop wrap and polarity until this
+     * deadline (or the firmware reset event, whichever is later).
+     */
+    private static final long DROP_USB_AFTER_TIMESTAMP_RESET_NS = 100_000_000L;
+    private volatile long dropUsbEventsUntilNanos;
+    private volatile boolean awaitHardwareResetEvent;
+
     @Override
     synchronized public void resetTimestamps() {
         CypressFX2.log
@@ -83,18 +137,67 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
         } catch (final HardwareInterfaceException e) {
             CypressFX2.log.warning(e.toString());
         }
+        lastTimestampTmp = 0;
+        awaitHardwareResetEvent = true;
+        dropUsbEventsUntilNanos = System.nanoTime() + DROP_USB_AFTER_TIMESTAMP_RESET_NS;
+        flushPoolsOnTimestampReset();
+    }
 
+    private boolean droppingUsbEventsAfterTimestampReset() {
+        long now = System.nanoTime();
+        if (awaitHardwareResetEvent && now > dropUsbEventsUntilNanos + DROP_USB_AFTER_TIMESTAMP_RESET_NS) {
+            // Firmware reset event never arrived; do not drop forever.
+            awaitHardwareResetEvent = false;
+        }
+        return awaitHardwareResetEvent || now < dropUsbEventsUntilNanos;
+    }
+
+    @Override
+    protected void flushPoolsOnTimestampReset() {
+        synchronized (aePacketRawPool) {
+            final AEReader reader = getAeReader();
+            if (reader != null) {
+                reader.wrapAdd = 0;
+            }
+            lastTimestampTmp = 0;
+            final int dropped = eventCounter
+                    + aePacketRawPool.readBuffer().getNumEvents()
+                    + aePacketRawPool.writeBuffer().getNumEvents();
+            aePacketRawPool.reset();
+            packetBundlePool.reset();
+            eventCounter = 0;
+            polarityBuilder.rewindCurrentSlot();
+            if (dropped > 0) {
+                CypressFX2.log.info(this + ": flushed " + dropped
+                        + " pre-reset events from capture pools");
+            }
+        }
+    }
+
+    @Override
+    protected void discardPreResetCapturedEvents() {
+        final int dropped = eventCounter;
+        eventCounter = 0;
+        final AEPacketRaw write = aePacketRawPool.writeBuffer();
+        write.clear();
+        write.lastCaptureIndex = 0;
+        write.lastCaptureLength = 0;
+        write.overrunOccuredFlag = false;
+        packetBundlePool.writeBuffer().clear();
+        polarityBuilder.rewindCurrentSlot();
+        if (dropped > 0) {
+            CypressFX2.log.info(this + ": dropping " + dropped
+                    + " pre-reset events from current USB write buffer");
+        }
     }
 
     @Override
     public void setSyncEventEnabled(final boolean yes) {
-        CypressFX2.log.info("setting " + yes);
+            CypressFX2.log.info(this + " setSyncEventEnabled=" + yes);
 
         try {
             this.sendVendorRequest(VENDOR_REQUEST_SET_SYNC_ENABLED, yes ? (byte) 1 : (byte) 0, (byte) 0);
             syncEventEnabled = yes;
-            CypressFX2LibUsbDVS128HardwareInterface.prefs.putBoolean("CypressFX2DVS128HardwareInterface.syncEventEnabled",
-                    yes);
         } catch (final HardwareInterfaceException e) {
             CypressFX2.log.warning(e.toString());
         }
@@ -105,7 +208,8 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
         return syncEventEnabled;
     }
 
-    int lastTimestampTmp = 0; // TODO debug remove
+    /** Per this USB device only (not across FlyEye left/right). */
+    int lastTimestampTmp = 0;
 
     /**
      * Returns 1
@@ -199,6 +303,10 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
         protected void translateEvents(final ByteBuffer b) {
             synchronized (aePacketRawPool) {
                 final AEPacketRaw buffer = aePacketRawPool.writeBuffer();
+                if (usbTypedDemuxActive) {
+                    acquisitionCycle.markTyped(chip, packetBundlePool.writeBuffer(), true);
+                    polarityBuilder.attach(packetBundlePool.writeBuffer());
+                }
                 int shortts;
 
                 int bytesSent = b.limit();
@@ -225,16 +333,18 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
                     // }
 
                     if ((b.get(i + 3) & 0x80) == 0x80) { // timestamp bit 15 is one -> wrap
-                        // now we need to increment the wrapAdd
-
+                        if (droppingUsbEventsAfterTimestampReset()) {
+                            continue;
+                        }
                         wrapAdd += 0x4000L; // uses only 14 bit timestamps
-
-                        // System.out.println("received wrap event, index:" + eventCounter + " wrapAdd: "+ wrapAdd);
-                        // NumberOfWrapEvents++;
                     } else if ((b.get(i + 3) & 0x40) == 0x40) { // timestamp bit 14 is one -> wrapAdd reset
                         // this firmware version uses reset events to reset timestamps
                         resetTimestamps();
                         lastTimestampTmp = 0; // Also reset this one to avoid spurious warnings.
+                        awaitHardwareResetEvent = false;
+                        dropUsbEventsUntilNanos = System.nanoTime() + DROP_USB_AFTER_TIMESTAMP_RESET_NS;
+                        noteHardwareResetEvent();
+                        discardPreResetCapturedEvents();
                         if ((resetTimestampWarningCount < RESET_TIMESTAMPS_INITIAL_PRINTING_LIMIT)
                                 || ((resetTimestampWarningCount % RESET_TIMESTAMPS_WARNING_INTERVAL) == 0)) {
                             CypressFX2.log.info(this + ".translateEvents got reset event from hardware, timestamp "
@@ -250,6 +360,8 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
                     } else if ((eventCounter > (aeBufferSize - 1)) || (buffer.overrunOccuredFlag)) { // just do nothing,
                         // throw away events
                         buffer.overrunOccuredFlag = true;
+                    } else if (droppingUsbEventsAfterTimestampReset()) {
+                        continue;
                     } else {
                         // address is LSB MSB
                         addresses[eventCounter] = (b.get(i) & 0xFF) | ((b.get(i + 1) & 0xFF) << 8);
@@ -263,21 +375,40 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
                         // and convert to 1us tick
 
                         if (timestamps[eventCounter] < lastTimestampTmp) {
-                            CypressFX2.log.info(String.format("nonmonotonic timestamp: lastTimestamp=%,d, timestamp=%,d, dt=%,d",
+                            // dt = this − last: negative means this USB stream went backwards.
+                            CypressFX2.log.info(String.format(
+                                    "%s nonmonotonic timestamp: lastTimestamp=%,d, timestamp=%,d, dt=%,d",
+                                    CypressFX2LibUsbDVS128HardwareInterface.this,
                                     lastTimestampTmp,
                                     timestamps[eventCounter],
-                                    (lastTimestampTmp - timestamps[eventCounter])));
+                                    timestamps[eventCounter] - lastTimestampTmp));
                         }
                         lastTimestampTmp = timestamps[eventCounter];
                         // this is USB2AERmini2 or StereoRetina board which have 1us timestamp tick
-                        if ((addresses[eventCounter] & CypressFX2LibUsbDVS128HardwareInterface.SYNC_EVENT_BITMASK) != 0) {
+                        final int addr = addresses[eventCounter];
+                        final int ts = timestamps[eventCounter];
+                        final boolean sync = (addr & CypressFX2LibUsbDVS128HardwareInterface.SYNC_EVENT_BITMASK) != 0;
+                        if (sync) {
                             if (printedSyncEventWarningCount < 10) {
                                 if (printedSyncEventWarningCount < 10) {
-                                    CypressFX2.log.info("sync event at timestamp=" + timestamps[eventCounter]);
+                                    CypressFX2.log.info("sync event at timestamp=" + ts);
                                 } else {
                                     CypressFX2.log.warning("disabling further printing of sync events");
                                 }
                                 printedSyncEventWarningCount++;
+                            }
+                        }
+                        if (usbTypedDemuxActive) {
+                            if (sync || (addr & BasicEvent.SPECIAL_EVENT_BIT_MASK) != 0) {
+                                polarityBuilder.addSpecial(addr, ts);
+                            } else {
+                                // Match DVS128.Extractor: x flipped, type = (1-addr)&1
+                                // Native width is always 128; stereo/FlyEye wrap must not use panoramic sizeX.
+                                final int sxm = 127;
+                                final int x = sxm - ((addr & 0xfe) >>> 1);
+                                final int y = (addr & 0x7f00) >>> 8;
+                                final boolean on = ((1 - addr) & 1) != 0;
+                                polarityBuilder.addPolarity(x, y, on, ts, addr);
                             }
                         }
                         eventCounter++;
@@ -288,6 +419,10 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
                 // write capture size
                 buffer.lastCaptureLength = eventCounter - buffer.lastCaptureIndex;
                 buffer.systemModificationTimeNs = System.nanoTime();
+                if (usbTypedDemuxActive) {
+                    polarityBuilder.flushAll();
+                    packetBundlePool.writeBuffer().setRawPacket(buffer);
+                }
 
                 // if (NumberOfWrapEvents!=0) {
                 // System.out.println("Number of wrap events received: "+ NumberOfWrapEvents);

@@ -1,0 +1,157 @@
+<html>
+<head>
+  <title>jAER quick help and shortcuts</title>
+</head>
+<body>
+<p><b>See <a href="https://docs.google.com/document/d/1fb7VA8tdoxuYqZfrPfT46_wiT1isQZwTHgX8O22dJ0Q/edit?usp=sharing">user guide</a></b>
+(opens in your browser). Press <b>F1</b> again to hide this window.
+Type to search this page; <b>Esc</b> cancels search; <b>F3</b> / <b>Shift+F3</b> next/previous match.
+Ctrl+mouse wheel or Ctrl+<b>=</b> / Ctrl+<b>-</b> zoom this help text.</p>
+
+<p>This page lists the mouse gestures and keys most people use every session.<br>
+Menu names match the AEViewer menus. Chip classes that add a menu
+(DAVIS, DVXplorer, …) have their own shortcuts; see <b>Camera chip menus</b> below.</p>
+
+<h2>Top display bar</h2>
+<p><img src="help/display-bar.png" alt="Menu bar and status line" width="100%"></p>
+<p>Click the numbers for a legend of each field. Click elsewhere to dismiss it.</p>
+
+<h2>Mouse on the event display</h2>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Action</th><th>What it does</th></tr>
+  <tr><td>Mouse wheel</td><td>Change <b>contrast</b> (how bright events appear). Wheel up = more contrast. <br>FS=X in top bar shows the full scale event count.</td></tr>
+  <tr><td>Ctrl + mouse wheel</td><td><b>Zoom</b> in/out around the cursor. Same as View → Zoom in/out.</td></tr>
+  <tr><td>Drag</td><td><b>Pan</b> the image (2D) with one finger, or the left or right mouse button. A filter that uses left-drag (ROI, prober, labeler) keeps that drag. In 3D, right-drag moves the origin; left-drag rotates.</td></tr>
+  <tr><td>Right-click</td><td><b>Select a pixel</b> to listen to (spike click / selected cell). Click outside the chip to clear.</td></tr>
+  <tr><td>Shift + mouse wheel</td><td><b>Jog</b> through a recording (or step if paused). Wheel up = forward.</td></tr>
+  <tr><td>Shift+Alt + mouse wheel</td><td>Change playback <b>accumulation</b> (time slice or event count).</td></tr>
+</table>
+<p>Ctrl+<b>=</b> / Ctrl+<b>-</b> zoom; Ctrl+<b>0</b> unzoom; Ctrl+Shift+<b>0</b> zoom so each chip pixel is one display pixel. Up/Down arrows also change contrast.</p>
+
+<h2>Keyboard — Live (and always available)</h2>
+<p>These work with a camera (or whenever the viewer has focus). Sorted A–Z within each group.</p>
+
+<h3>File and windows</h3>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>Ctrl+N</td><td>New viewer</td></tr>
+  <tr><td>Ctrl+O</td><td>Open recorded file</td></tr>
+  <tr><td>Ctrl+S</td><td>Save as / export</td></tr>
+  <tr><td>Ctrl+Shift+P</td><td>AEViewer <b>Preferences</b></td></tr>
+  <tr><td>Ctrl+K</td><td><b>Search actions</b> (Help menu). Type to filter menu items, then Enter runs the selected one.</td></tr>
+  <tr><td>Ctrl+W</td><td>Stop recording, close a playing file, or Interface → None if a camera is open/opening. Does not close the window (use the title-bar X).</td></tr>
+  <tr><td>F1</td><td>Toggle this quick help</td></tr>
+  <tr><td>l (lower case L)</td><td>Start/stop <b>recording</b>, i.e. data Logging. Avoid L right after j/k marker jumps.</td></tr>
+  <tr><td>x</td><td>Exit jAER, or close only this AEViewer if Preferences → Exit completely with 'x' is off. With several windows, first use offers that choice; later full exits still confirm.</td></tr>
+</table>
+
+<h3>Display</h3>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>3</td><td>Cycle display method (2D / 3D / …)</td></tr>
+  <tr><td>C</td><td>Next color rendering mode (gray, RG, time-color, …)</td></tr>
+  <tr><td>Ctrl+C</td><td>Previous color rendering mode</td></tr>
+  <tr><td>Ctrl+F</td><td>Show <b>filters</b> window</td></tr>
+  <tr><td>Ctrl+Shift+A</td><td>Toggle <b>adaptive render skipping</b> (View menu). Live: skip pixmap packets under load. Forward AEDAT-4 playback: pack every (skip+1)th event. Reverse uses every event. Hover the menu item and use the mouse wheel or Up/Down to change the maximum skip. Status bar shows ARS level and loop load (ld).</td></tr>
+  <tr><td>Ctrl+= / Ctrl+- / Ctrl+0</td><td>Zoom in / zoom out / unzoom</td></tr>
+  <tr><td>Ctrl+Shift+0</td><td><b>Zoom to pixels</b> (View menu). Each chip pixel maps to one display pixel. The view stays centered where it is.</td></tr>
+  <tr><td>Down / Up</td><td>Decrease / increase contrast</td></tr>
+  <tr><td>Left / Right</td><td>Decrease / increase target rendering frame rate</td></tr>
+  <tr><td>P</td><td>Toggle event <b>accumulation</b> (persist events)</td></tr>
+  <tr><td>Shift+P</td><td>Reset accumulation</td></tr>
+  <tr><td>Ctrl+P</td><td>Fading accumulation; then mouse wheel scrolls time</td></tr>
+  <tr><td>Ctrl+Alt+P</td><td>Sliding accumulation; then mouse scrolls rendering packets</td></tr>
+  <tr><td>Space</td><td>Pause / resume the view loop</td></tr>
+  <tr><td>Tab</td><td>Show color mode and event accumulation mode. Also shown for a few seconds after a recording starts. <b>c</b> cycles color, <b>t</b> cycles accumulation, <b>f</b>/<b>s</b> faster/slower</td></tr>
+</table>
+
+<h3>Hardware / interface</h3>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>0</td><td>Zero timestamps</td></tr>
+  <tr><td>Ctrl+B</td><td>Show hardware configuration (biases)</td></tr>
+  <tr><td>Ctrl+R</td><td>Set target rendering frame rate. Actual/target shown in top bar.</td></tr>
+  <tr><td>Ctrl+Shift+R</td><td>Reset USB interface</td></tr>
+  <tr><td>Ctrl+Shift+U</td><td>Refresh Interface menu (re-enumerate USB)</td></tr>
+</table>
+
+<h2>Camera chip menus</h2>
+<p>Selecting a DAVIS, DVXplorer, or similar chip adds a menu of that name on the
+AEViewer menu bar. Those items register accelerators that only exist while that
+chip is loaded. They use <b>Shift</b> so they do not clash with playback
+<b>F</b>/<b>S</b> (faster/slower) or display <b>C</b> (color mode).</p>
+
+<h3>DAVIS (APS + DVS)</h3>
+<p>Menu <b>DAVIS</b>. Toggles capture and display together.</p>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>Shift+E</td><td>Toggle DVS <b>events</b> (capture and display)</td></tr>
+  <tr><td>Shift+F</td><td>Toggle APS <b>frames</b> (capture and display)</td></tr>
+  <tr><td>Shift+H</td><td>Toggle APS histogram overlay</td></tr>
+  <tr><td>Shift+G</td><td>Toggle global vs rolling shutter</td></tr>
+  <tr><td>Shift+A</td><td>Toggle APS autoexposure</td></tr>
+  <tr><td>Shift+Up / Shift+Down</td><td>Increase / decrease APS exposure</td></tr>
+  <tr><td>Shift+Right / Shift+Left</td><td>Increase / decrease APS frame rate</td></tr>
+  <tr><td>Shift+C</td><td>Toggle APS display autocontrast</td></tr>
+  <tr><td>Ctrl+Shift+Up / Ctrl+Shift+Down</td><td>Increase / decrease APS image contrast</td></tr>
+  <tr><td>Shift+I</td><td>Toggle IMU capture and display</td></tr>
+</table>
+<p>Full APS/IMU controls are in Interface → hardware configuration (User-Friendly Controls, APS, IMU tabs).</p>
+
+<h3>DVXplorer</h3>
+<p>Menu <b>DVXplorer</b> (event camera; no APS frames).</p>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>Shift+E</td><td>Toggle DVS events (capture and display)</td></tr>
+  <tr><td>Shift+I</td><td>Toggle IMU capture and display</td></tr>
+</table>
+<p>Other chips (DVS128, multi-camera, cochlea, …) may add a named menu without
+these accelerators. Open that menu to see what it offers.</p>
+
+<h2>Keyboard — Playback</h2>
+<p>Active when a data file is open. Sorted A–Z within each group.</p>
+
+<h3>Playback transport</h3>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>B</td><td>Reverse playback direction</td></tr>
+  <tr><td>f</td><td>Play Faster (more time or events). </td></tr>
+  <tr><td>s</td><td>Play slower (less time or events)</td></tr>
+  <tr><td>R</td><td>Rewind to start</td></tr>
+  <tr><td>Space</td><td>Pause / play</td></tr>
+  <tr><td>T</td><td><b>Cycle accumulation method</b>: fixed duration, fixed event count, then area event count
+    (expose when any spatial cell reaches N events; default 32 areas / 1000 events; f/s changes N).
+    ConstantCount default is nearest power of two of (pixels/64): 256 for DVS128, 16k for EVK4.
+    File → Preferences has <b># areas</b>.
+    See paper <a href="https://bmva-archive.org.uk/bmvc/2018/contents/papers/0280.pdf">Figs. 3–4</a>.</td></tr>
+</table>
+
+<h3>Jog and speed</h3>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>,/. (comma/period)</td><td>Step backward/forward one packet</td></tr>
+  <tr><td>Ctrl+Shift+,</td><td><b>Jog backward</b> by N packets</td></tr>
+  <tr><td>Ctrl+Shift+.</td><td><b>Jog forward</b> by N packets</td></tr>
+  <tr><td>Esc</td><td>Cancel jog</td></tr>
+</table>
+<p>Shift+mouse wheel jogs; Shift+Alt+wheel changes accumulation. Set N under Playback → Set jog packet count.</p>
+
+<h3>Marks</h3>
+<table border="1" cellpadding="4" cellspacing="0">
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>I</td><td>Mark IN (loop start)</td></tr>
+  <tr><td>J</td><td>Jump to previous marker</td></tr>
+  <tr><td>K</td><td>Jump to next marker</td></tr>
+  <tr><td>Shift+J</td><td>Jump to the previous sparkline activity increase. CountDuration lands about 10 slices before the rise. ConstantCount and AreaEventCount land about 100 ms before. A second Shift+J within 1 s skips the rise just landed on. Off while playing backwards. Threshold is File → Preferences → Playback.</td></tr>
+  <tr><td>Shift+K</td><td>Jump to the next sparkline activity increase (same rules as Shift+J). Synchronized playback seeks every viewer to that time.</td></tr>
+  <tr><td>M</td><td>Toggle a jump marker at the current time</td></tr>
+  <tr><td>O</td><td>Mark OUT (loop end)</td></tr>
+  <tr><td>Ctrl+M</td><td><b>Clear jump markers</b>. IN and OUT stay.</td></tr>
+  <tr><td>Ctrl+Shift+M</td><td><b>Clear all markers</b> (IN, OUT, and jump markers)</td></tr>
+</table>
+
+<p>Filters window: <b>F1</b> or <b>?</b> opens help for the selected filter when that window is focused.
+File → Preferences has an optional <b>Collect usage data</b> log of menu items and
+keyboard shortcuts (JSON lines under the jAER temp folder <code>interactions</code>).</p>
+</body>
+</html>

@@ -2,13 +2,121 @@
 <!-- You may freely edit this file. See commented blocks below for -->
 <!-- some examples of how to customize the build. -->
 <!-- (If you delete it and reopen the project it will be recreated.) -->
-<project name="jaer" default="default" basedir="." xmlns:ivy="antlib:org.apache.ivy.ant">
+<project name="jaer" default="default" basedir="." xmlns:ivy="antlib:org.apache.ivy.ant" xmlns:if="ant:if" xmlns:unless="ant:unless" xmlns:j2seproject1="http://www.netbeans.org/ns/j2se-project/1" xmlns:j2seproject3="http://www.netbeans.org/ns/j2se-project/3">
     
 
     <target depends="jar" description="Build jar.jar for all jAER classes." name="default"/>
     <description>Builds, tests, and runs the project jAER</description>
     <import file="nbproject/build-impl.xml"/>
-    
+
+    <!-- Ant DefaultLogger prefixes every line of a multiline <echo> with [echo].
+         Write the block to a temp file and print via PrintFileToStdout (raw fd 1). -->
+    <target name="help" description="List main Ant tasks (curated; ant -p dumps every described target).">
+        <mkdir dir="${java.io.tmpdir}/jaer-ant-help-tool"/>
+        <javac srcdir="${basedir}/scripts"
+               includes="PrintFileToStdout.java"
+               destdir="${java.io.tmpdir}/jaer-ant-help-tool"
+               includeantruntime="false"
+               release="11">
+            <classpath>
+                <pathelement path="${ant.core.lib}"/>
+            </classpath>
+            <compilerarg value="-Xlint:-options"/>
+        </javac>
+        <tempfile property="jaer.help.tmp" destDir="${java.io.tmpdir}" prefix="jaer-ant-help-" suffix=".txt" deleteonexit="true"/>
+        <echo file="${jaer.help.tmp}" encoding="UTF-8"><![CDATA[
+Main jAER Ant tasks    ant help     (this list)
+                       ant -p      every target that has a description
+Default with no args:  ant         same as ant jar
+
+Everyday (git checkout)
+  check-jdk               fail if this JVM is older than JDK 25; print Adoptium install URL
+  compile                 Ivy retrieve + javac. First-time / after ivy.xml changes. Needs JDK 25+.
+  run                     compile, then launch JAERViewer. Needs JDK 25+.
+  compile-fast            javac only (lib/ already filled by compile or download-deps).
+  jar                     compile + dist/jAER.jar
+  jar-fast                compile-fast + store-only dist/jAER.jar (optional 7z sidecar)
+  replace-installed-jar   jar-fast, then copy dist/jAER.jar onto the install4j install (Windows UAC).
+                          Override: -Djaer.install.dir=C:\Program Files\jAER
+  install                 launch the current-OS installer from currentInstallers/VERSION/
+                          Does not compile media. Build first: ant install4j  (or ant macos-build-notarize / release-linux)
+  install-jaer-run-shortcut  once per computer: F5 in Cursor runs jAER: ant run
+                          (no debug toolbar). VS Code too: -Djaer.shortcut.editor=both
+                          See docs/README-vscode-cursor-run-shortcut.md
+  clean                   delete build/ products (not lib/)
+  javadoc                 build Javadoc
+  test                    unit tests
+  website                 bake website/latest.json, serve website/ at
+                          http://127.0.0.1:8080/, open the default browser.
+                          Stop with Ctrl+C. Port: -Djaer.website.port=8080
+
+Dependencies (Ivy)
+  download-deps           resolve/retrieve jars into lib/
+  clean-deps              delete lib/
+  clean-ivy               clean-deps
+  clean-ivy-cache         delete ivy/ cache (next compile re-downloads)
+  split-opencv-natives    per-OS slim OpenCV jars for install4j (runs from install4j / macos-build-notarize / release-*)
+
+macOS
+  install-macos-libusb    Homebrew libusb on Apple Silicon (also runs from ant run).
+                          Skip: -Dskip.macos.libusb=true
+
+Releases
+  See docs/README-releasing-tagging.md (who/where matrix). GitHub Release assets
+  need a git tag; ant create-draft-release makes it. ant upload-installers does not.
+  macos-build-notarize    Mini only (Apple notarization). clean/jar + Intel+Apple Silicon DMGs.
+                          No git tag. Needs signpath/ Developer ID + App Store Connect.
+  azure-sign-ci           any box with gh: GitHub Actions Azure Authenticode (Windows).
+  release-linux           any box: clean/jar + Unix .sh (production compression). No tag.
+  release                 REMOVED. Fails. Use the split targets above.
+  create-draft-release    git tag VERSION.txt, push, GitHub draft (no install4jc)
+  upload-installers       existing GitHub Release: Mini Mac DMGs + Linux .sh (needs gh).
+                          Skips Windows .exe. Skips Mac .dmg unless this host is macOS.
+                          Does not attach sample zip (ant upload-sample-data).
+  upload-installers-clobber-windows
+                          DO NOT USE after Azure has signed. Uploads local unsigned .exe.
+                          PowerShell: ant "-Djaer.upload.clobberWindows=true" upload-installers
+                          (quote -D...=true or PS splits on = and Ant looks for target "true")
+                          Dry run: ant "-Djaer.upload.whatif=true" upload-installers
+                          Other tag: ant "-Djaer.upload.tag=3.4.0" upload-installers
+                          Does not overwrite GitHub release notes on an existing draft.
+  upload-release-notes-media
+                          <!-- webp: --> files to GitHub user-attachments, rewrite notes
+                          Dry run: -Djaer.upload.whatif=true
+  upload-release-notes    media first, then GitHub Release body from release-notes/ (needs gh)
+  pack-sample-data        zip jaerSampleData recordings, write SIZE.txt (skips if zip+name/size stamp match)
+                          Force rebuild: ant "-Djaer.sampleData.force=true" pack-sample-data
+  make-sample-data-previews  5s 240px WebP thumbs from jaerSampleData/preview-src (needs ffmpeg)
+  upload-sample-data-current
+                          pack-sample-data then create/update GitHub Release sample-data-current
+                          (prerelease, never Latest) with jaer-sample-data.zip. Required before
+                          tagging N.N.N-rc.N. Dry run: ant "-Djaer.upload.whatif=true" upload-sample-data-current
+  upload-sample-data      WebP (if ffmpeg/sources) + pack-sample-data + gh upload zip onto a
+                          product Release (VERSION.txt or -Djaer.upload.tag=). Release must already exist.
+                          Dry run: ant "-Djaer.upload.whatif=true" upload-sample-data
+                          Skip WebP: ant "-Dskip.sampleData.previews=true" upload-sample-data
+  release-windows-ci      Windows-only media, no confirm (Azure CI)
+  install4j               generate-splash (VERSION.txt), then all-OS install4jc (needs dist/jAER.jar)
+                          Local: compression 5 + --faster (no LZMA). Release stays 9+LZMA.
+                          Override: -Djaer.install4j.compression=7 -Djaer.install4j.faster=false
+  install4j-linux         same as install4j, Unix .sh only
+  install4j-mac           same as install4j, macOS DMGs only (Intel + Apple Silicon)
+  install4j-win           same as install4j, Windows .exe only
+  generate-splash         VERSION.txt overlay on splash PNGs (1024/256 icons, 800 splash)
+  copy-updates-xml        currentInstallers/<version>/updates.xml -> repo root
+  count-asset-downloads   GitHub Release asset download counts (needs gh auth)
+                          One tag: -Djaer.asset.downloads.tag=3.3.0
+                          More rows: -Djaer.asset.downloads.limit=20
+                          All files: -Djaer.asset.downloads.all=true
+
+Scripts (not Ant)
+  scripts/run-jaer-fast.bat|.sh    launch from build/classes without ant
+]]></echo>
+        <taskdef name="printfilestostdout" classname="PrintFileToStdout"
+                 classpath="${java.io.tmpdir}/jaer-ant-help-tool"/>
+        <printfilestostdout file="${jaer.help.tmp}"/>
+    </target>
+
     <!--Override default to replace target with release -->
 <!--    <target depends="init,deps-jar,-pre-pre-compile" name="-do-compile-single">
         <fail unless="javac.includes">Must select some files in the IDE or set javac.includes</fail>
@@ -16,22 +124,63 @@
         <j2seproject3:javac excludes="" gensrcdir="${build.generated.sources.dir}" includes="${javac.includes}, module-info.java" sourcepath="${src.dir}"/>
     </target>-->
 
+
     <target name="-do-clean" depends="init,clean-ivy">
         <delete dir="${build.dir}" failonerror="false"/>
     </target>
     
-    <target name="remove-properties-datestamp">
-        <echo message="removing header datestamp from ${basedir}/nbproject/project.properties" />
-        <copy file="${basedir}/nbproject/project.properties" tofile="tmp.properties">
-            <filterchain>
-                <!--read all lines, but skip the automatic date stamp-->
-                <headfilter lines="-1" skip="1"/> 
-            </filterchain>
-        </copy>
-        <copy file="tmp.properties" tofile="${basedir}/nbproject/project.properties" />
-        <delete file="tmp.properties"/>
-
+    <!-- Ant propertyfile/download-deps refreshes the #Day, dd Mon yyyy ... header on line 1.
+         Snapshot before Ivy, then after compile/jar restore the snapshot when lines 2+ are unchanged.
+         Path must be set after init (build.dir is undefined at project parse time). -->
+    <target name="-snapshot-project-properties" depends="init">
+        <mkdir dir="${build.dir}"/>
+        <copy file="${basedir}/nbproject/project.properties"
+              tofile="${build.dir}/project.properties.ant-snapshot" overwrite="true"/>
     </target>
+
+    <target name="-revert-project-properties-if-only-datestamp" depends="init">
+        <available file="${build.dir}/project.properties.ant-snapshot"
+                   property="project.properties.snapshot.exists"/>
+        <antcall target="-do-revert-project-properties-if-only-datestamp"/>
+    </target>
+
+    <target name="-do-revert-project-properties-if-only-datestamp" if="project.properties.snapshot.exists">
+        <loadfile property="project.properties.snapshot.body"
+                  srcFile="${build.dir}/project.properties.ant-snapshot" encoding="UTF-8">
+            <filterchain>
+                <tokenfilter>
+                    <replaceregex pattern="\r" replace=""/>
+                </tokenfilter>
+                <headfilter lines="-1" skip="1"/>
+            </filterchain>
+        </loadfile>
+        <loadfile property="project.properties.current.body"
+                  srcFile="${basedir}/nbproject/project.properties" encoding="UTF-8">
+            <filterchain>
+                <tokenfilter>
+                    <replaceregex pattern="\r" replace=""/>
+                </tokenfilter>
+                <headfilter lines="-1" skip="1"/>
+            </filterchain>
+        </loadfile>
+        <condition property="project.properties.only.datestamp.changed">
+            <equals arg1="${project.properties.snapshot.body}"
+                    arg2="${project.properties.current.body}"/>
+        </condition>
+        <antcall target="-restore-project-properties-snapshot"/>
+        <antcall target="-keep-project-properties-because-body-changed"/>
+    </target>
+
+    <target name="-restore-project-properties-snapshot" if="project.properties.only.datestamp.changed">
+        <copy file="${build.dir}/project.properties.ant-snapshot"
+              tofile="${basedir}/nbproject/project.properties" overwrite="true"/>
+        <echo message="Reverted nbproject/project.properties (Ant datestamp-only change)"/>
+    </target>
+
+    <target name="-keep-project-properties-because-body-changed" unless="project.properties.only.datestamp.changed">
+        <echo message="nbproject/project.properties changed beyond the Ant datestamp (usually ivy.classpath); not reverting"/>
+    </target>
+
     <!--
             https://blog.alejandrocelaya.com/2014/02/22/dependency-management-in-java-projects-with-ant-and-ivy/ 
         https://ant.apache.org/ivy/ 
@@ -68,39 +217,119 @@
 
     </target>
     
-    <target name="-post-init">
-        <!--<antcall target="remove-properties-datestamp"/>-->
+    <!-- Apple Silicon: ant run/compile/debug all go through init. Install Homebrew
+         libusb here so developers do not hit the missing-dylib dialog. Skip with
+         -Dskip.macos.libusb=true to test that dialog. Quiet on other OSes. -->
+    <target name="-post-init" depends="install-macos-libusb">
     </target>
 
-    <target name="-post-compile">
-        <!--<antcall target="remove-properties-datestamp"/>-->
+    <!-- javac.source/target 25 and run.jvmargs -XX:+UseCompactObjectHeaders (JEP 519).
+         Fail before javac/launch. Also: ant check-jdk -->
+    <target name="check-jdk" description="Require JDK 25+ (Adoptium Temurin) for compile and run.">
+        <condition property="jaer.jdk.ok">
+            <javaversion atleast="25"/>
+        </condition>
+        <fail unless="jaer.jdk.ok"><![CDATA[
+This JVM is ${java.version} (java.home=${java.home}).
+jAER compiles to Java 25 bytecode and needs JDK 25+ to compile and to run from git (ant compile / ant run).
+
+Install Eclipse Temurin 25 (LTS) from https://adoptium.net/
+  Windows:  https://adoptium.net/temurin/releases/?os=windows&package=jdk&version=25
+            or  winget install EclipseAdoptium.Temurin.25.JDK
+  macOS:    https://adoptium.net/temurin/releases/?os=mac&package=jdk&version=25
+            or  brew install --cask temurin@25
+  Linux:    https://adoptium.net/temurin/releases/?os=linux&package=jdk&version=25
+
+Then put that JDK on PATH and set JAVA_HOME to it. Confirm with:  java -version
+Ant uses the same JVM as java. Restart the terminal (and IDE) after changing JAVA_HOME.
+]]></fail>
+    </target>
+
+    <target name="-check-runtime-jvm" depends="check-jdk"/>
+
+    <target depends="-check-runtime-jvm,init,compile,generate-splash" description="Run a main class." name="run">
+        <mkdir dir="${java.io.tmpdir}/jaer"/>
+        <j2seproject1:java>
+            <customize>
+                <arg line="${application.args}"/>
+                <jvmarg value="--enable-native-access=ALL-UNNAMED"/>
+                <jvmarg value="-XX:ErrorFile=${java.io.tmpdir}/jaer/hs_err_pid%p.log"/>
+                <jvmarg value="-XX:ReplayDataFile=${java.io.tmpdir}/jaer/replay_pid%p.log"/>
+            </customize>
+        </j2seproject1:java>
+    </target>
+
+    <target name="-post-compile" depends="-generate-allowed-subclasses,jaer-copyHelpImages">
+        <antcall target="-revert-project-properties-if-only-datestamp"/>
+    </target>
+
+    <target name="-post-compile-single" depends="-generate-allowed-subclasses,jaer-copyHelpImages">
+        <antcall target="-revert-project-properties-if-only-datestamp"/>
+    </target>
+
+    <!-- Concrete AEChip/EventFilter/DisplayMethod FQCNs packed into jAER.jar. -->
+    <target name="-generate-allowed-subclasses" depends="init">
+        <echo message="Generating allowed-subclasses resources under ${build.classes.dir}"/>
+        <java classname="net.sf.jaer.util.GenerateAllowedSubclasses" fork="true" failonerror="true">
+            <jvmarg value="-Djava.awt.headless=true"/>
+            <classpath>
+                <pathelement location="${build.classes.dir}"/>
+                <fileset dir="${ivy.lib}" includes="*.jar" excludes="*-javadoc.jar,*-sources.jar"/>
+                <fileset dir="jars" includes="*.jar"/>
+            </classpath>
+            <arg value="${build.classes.dir}"/>
+        </java>
     </target>
     <!-- Build jaer module -->
 
-    <target name="download-deps" depends="-load-ivy-tasks"
+
+    <target name="download-deps" depends="-load-ivy-tasks,-snapshot-project-properties"
             description="Download dependent libraries.">
 
         <!--<echo message="****** If you get dialog Artifactory Domain asking for user/pass hit Cancel button"/>-->
         <ivy:resolve file="ivy.xml"/>
 
         <!--note following pattern that must be used instead of ${ivy.lib} which does not work for unknown reason-->
-        <ivy:retrieve pattern="lib/[artifact]-[revision](-[classifier]).[ext]" sync="true"/>
-        <!--<echo message="Retrieve pattern=${ivy.retrieve.pattern}"/>-->
-        <!--<ivy:retrieve/>-->
+        <!-- type jar,bundle: Maven javadoc/source stay out; openpnp opencv is packaging
+             'bundle' (OSGi, ext jar) so type=jar alone never copies lib/opencv-*.jar
+             (org.opencv.core.Mat missing at compile). Classifier glob can still pull
+             *-javadoc.jar / *-sources.jar when POMs declare them as type=jar; delete those. -->
+        <ivy:retrieve pattern="lib/[artifact]-[revision](-[classifier]).[ext]" sync="true" type="jar,bundle"/>
+        <delete>
+            <fileset dir="${ivy.lib}" includes="*-javadoc.jar,*-sources.jar"/>
+        </delete>
+        <available file="${opencv.fat.jar}" property="opencv.fat.jar.present"/>
+        <fail unless="opencv.fat.jar.present"
+              message="Ivy did not retrieve ${opencv.fat.jar} (org.openpnp:opencv, Maven packaging bundle). Check ivy.xml artifact type=bundle ext=jar and retrieve type=jar,bundle."/>
          
         <pathconvert property="ivy.classpath.computed" dirsep="/" pathsep=":">
             <path>
-                <fileset dir="${ivy.lib}" includes="*.jar"/>
+                <fileset dir="${ivy.lib}" includes="*.jar" excludes="*-javadoc.jar,*-sources.jar"/>
             </path>
-            <map from="${basedir}${file.separator}" to=""/>
+            <map from="${basedir}/" to=""/>
+            <map from="${basedir}\" to=""/>
         </pathconvert>
 
-        <echo message="ivy.classpath.computed = ${line.separator} ${ivy.classpath.computed}" />
+        <!-- propertyfile always rewrites the #datestamp header. Skip the write when
+             the classpath string is unchanged so ant run/compile does not dirty git. -->
+        <condition property="ivy.classpath.unchanged">
+            <equals arg1="${ivy.classpath}" arg2="${ivy.classpath.computed}"/>
+        </condition>
+        <antcall target="-write-ivy-classpath-if-changed"/>
+        <antcall target="-echo-ivy-classpath-unchanged"/>
+
+        <antcall target="-revert-project-properties-if-only-datestamp"/>
+    </target>
+
+    <target name="-write-ivy-classpath-if-changed" unless="ivy.classpath.unchanged">
         <propertyfile file="${basedir}/nbproject/project.properties">
             <entry operation="=" key="ivy.classpath" value="${ivy.classpath.computed}"/>
         </propertyfile>
-       
-        <!--<antcall target="remove-properties-datestamp"/>-->
+        <echo message="Updated ivy.classpath in nbproject/project.properties"/>
+    </target>
+
+    <target name="-echo-ivy-classpath-unchanged" if="ivy.classpath.unchanged">
+        <echo message="ivy.classpath unchanged; not rewriting nbproject/project.properties"/>
     </target>
 
     <target name="clean-deps" description="Clean downloaded libraries.">
@@ -115,29 +344,154 @@
     </target>
 
     <target name="clean-ivy" depends="clean-deps" description="Clean ivy.">
-        <!--<delete dir="${ivy.jar.dir}"/>-->
-        <!--<ivy:cleancache/>-->
-        <propertyfile file="${basedir}/nbproject/project.properties">
-            <entry operation="=" key="ivy.classpath" value=""/>
-        </propertyfile>
-        <!--        <antcall target="remove-properties-datestamp"/>-->
-
+        <!-- Do not clear ivy.classpath here: init loads it before download-deps on compile,
+             and Ant properties are immutable once set, so an empty value breaks the first compile
+             after clean. lib/*.jar paths stay valid once Ivy retrieve repopulates lib/. -->
     </target>
 
     <!--    <target name="-use-ivy-junit" depends="download-deps" unless="netbeans.home">
         <property name="libs.junit_4.classpath" value="${ivy.lib}/junit-4.10.jar"/>
     </target>-->
     
-    <target name="-pre-compile" depends="download-deps"/>
+    <!-- Ivy hook for normal compile (overrides empty NetBeans placeholders in build-impl.xml). -->
+    <target name="-pre-compile-ivy" depends="download-deps"/>
+    <target name="-pre-compile" depends="check-jdk,-pre-compile-ivy,generate-splash,jaer-setBuildVersion"/>
 
-    <target name="-pre-compile-single" depends="download-deps"/>
+    <target name="-pre-compile-single-ivy" depends="download-deps"/>
+    <target name="-pre-compile-single" depends="check-jdk,-pre-compile-single-ivy"/>
+
+    <!-- Same javac/copy as -do-compile but without -pre-compile (no Ivy). lib/ must exist; run download-deps after ivy.xml changes. -->
+    <target depends="init,deps-jar,-pre-pre-compile,-copy-persistence-xml,-compile-depend" if="have.sources" name="-do-compile-without-ivy">
+        <j2seproject3:javac gensrcdir="${build.generated.sources.dir}">
+            <customize>
+                <!-- lib/*.jar after Ivy retrieve (openpnp opencv is type=bundle; ivy.classpath
+                     from init may be stale until the next Ant JVM). -->
+                <classpath>
+                    <fileset dir="${ivy.lib}" includes="*.jar" excludes="*-javadoc.jar,*-sources.jar"/>
+                </classpath>
+            </customize>
+        </j2seproject3:javac>
+        <copy todir="${build.classes.dir}">
+            <fileset dir="${src.dir}" excludes="${build.classes.excludes},${excludes}" includes="${includes}"/>
+        </copy>
+    </target>
+
+    <!-- Override NetBeans -do-compile so lib/*.jar (including opencv bundle) is on javac
+         even when ivy.classpath was loaded at init before retrieve updated it. -->
+    <target depends="init,deps-jar,-pre-pre-compile,-pre-compile,-copy-persistence-xml,-compile-depend" if="have.sources" name="-do-compile">
+        <j2seproject3:javac gensrcdir="${build.generated.sources.dir}">
+            <customize>
+                <classpath>
+                    <fileset dir="${ivy.lib}" includes="*.jar" excludes="*-javadoc.jar,*-sources.jar"/>
+                </classpath>
+            </customize>
+        </j2seproject3:javac>
+        <copy todir="${build.classes.dir}">
+            <fileset dir="${src.dir}" excludes="${build.classes.excludes},${excludes}" includes="${includes}"/>
+        </copy>
+    </target>
+
+    <target name="compile-fast"
+            depends="check-jdk,init,deps-jar,-pre-pre-compile,-do-compile-without-ivy,-post-compile,generate-splash,jaer-setBuildVersion"
+            description="Compile Java only without Ivy resolve/retrieve."/>
+
+    <target name="compile-single-fast"
+            depends="check-jdk,init,deps-jar,-verify-automatic-build,-pre-pre-compile,-do-compile-single,-post-compile-single"
+            description="Compile selected files without Ivy resolve/retrieve."/>
+
+    <!-- Fast JAR: store-only pack (jar cvfM0) avoids single-threaded DEFLATE; optional 7z if on PATH. -->
+    <property name="jar.fast.7z.level" value="5"/>
+
+    <target name="jar-fast"
+            depends="init,compile-fast,-pre-pre-jar,-pre-jar,-fast-jar-prepare-manifest,-do-jar-fast,-fast-jar-7z"
+            description="Build JAR with jar cvfM0; 7z-compress to dist/jAER.jar.7z when 7z is on PATH."/>
+
+    <target name="-fast-jar-prepare-manifest"
+            depends="-do-jar-create-manifest,-do-jar-copy-manifest,-do-jar-set-mainclass,-do-jar-set-profile,-do-jar-set-splashscreen">
+        <mkdir dir="${build.classes.dir}/META-INF"/>
+        <copy encoding="UTF-8" file="${tmp.manifest.file}" overwrite="true"
+              tofile="${build.classes.dir}/META-INF/MANIFEST.MF"/>
+    </target>
+
+    <target name="-resolve-jar-tool" depends="init">
+        <available file="${java.home}/bin/jar.exe" property="jar.tool" value="${java.home}/bin/jar.exe"/>
+        <available file="${java.home}/bin/jar" property="jar.tool" value="${java.home}/bin/jar"/>
+        <available file="${java.home}/../bin/jar.exe" property="jar.tool" value="${java.home}/../bin/jar.exe"/>
+        <available file="${java.home}/../bin/jar" property="jar.tool" value="${java.home}/../bin/jar"/>
+        <fail unless="jar.tool" message="jar tool not found under ${java.home} (expected bin/jar or bin/jar.exe)"/>
+    </target>
+
+    <target name="-do-jar-fast" depends="-resolve-jar-tool,-fast-jar-prepare-manifest">
+        <echo message="Creating store-only JAR (jar cfM0): ${dist.jar}"/>
+        <delete file="${dist.jar}" quiet="true"/>
+        <exec executable="${jar.tool}" failonerror="true">
+            <arg value="cfM0"/>
+            <arg file="${dist.jar}"/>
+            <arg value="-C"/>
+            <arg file="${build.classes.dir}"/>
+            <arg value="."/>
+        </exec>
+        <delete quiet="true">
+            <fileset file="${tmp.manifest.file}"/>
+        </delete>
+        <echo message="Store-only JAR ready: ${dist.jar}"/>
+        <echo message="Run: java -jar &quot;${dist.jar}&quot;"/>
+    </target>
+
+    <target name="-detect-sevenz" depends="checkos">
+        <exec executable="7z" failifexecutionfails="false" failonerror="false"
+              resultproperty="sevenz.result" outputproperty="sevenz.out" errorproperty="sevenz.err">
+            <arg value="-h"/>
+        </exec>
+        <condition property="have.sevenz">
+            <equals arg1="${sevenz.result}" arg2="0"/>
+        </condition>
+        <condition property="sevenz.executable" value="7z">
+            <equals arg1="${sevenz.result}" arg2="0"/>
+        </condition>
+    </target>
+
+    <target name="-detect-sevenz-win" depends="-detect-sevenz" if="isWindows" unless="have.sevenz">
+        <exec executable="7z.exe" failifexecutionfails="false" failonerror="false"
+              resultproperty="sevenz.result">
+            <arg value="-h"/>
+        </exec>
+        <condition property="have.sevenz">
+            <equals arg1="${sevenz.result}" arg2="0"/>
+        </condition>
+        <condition property="sevenz.executable" value="7z.exe">
+            <equals arg1="${sevenz.result}" arg2="0"/>
+        </condition>
+    </target>
+
+    <target name="-fast-jar-7z-compress" depends="-detect-sevenz,-detect-sevenz-win" if="have.sevenz">
+        <property name="dist.jar.7z" value="${dist.jar}.7z"/>
+        <delete file="${dist.jar.7z}" quiet="true"/>
+        <echo message="7-Zip: ${dist.jar} -&gt; ${dist.jar.7z} (-mmt=on -mx=${jar.fast.7z.level})"/>
+        <exec executable="${sevenz.executable}" failonerror="true">
+            <arg value="a"/>
+            <arg value="-t7z"/>
+            <arg value="-mx=${jar.fast.7z.level}"/>
+            <arg value="-mmt=on"/>
+            <arg value="-y"/>
+            <arg file="${dist.jar.7z}"/>
+            <arg file="${dist.jar}"/>
+        </exec>
+    </target>
+
+    <target name="-fast-jar-7z-skipped" depends="-detect-sevenz,-detect-sevenz-win" unless="have.sevenz">
+        <echo message="7-Zip not on PATH (tried 7z and 7z.exe); uncompressed ${dist.jar} only"/>
+    </target>
+
+    <target name="-fast-jar-7z" depends="-fast-jar-7z-compress,-fast-jar-7z-skipped"/>
 
     <target name="-pre-init">
         <tstamp/>
+        <mkdir dir="${java.io.tmpdir}/jaer"/>
     </target>
 
     <!-- makes sure that the build version is written to the jar -->
-    <target name="-pre-jar" depends="jaer-setBuildVersion,jaer-copySplashImage" >
+    <target name="-pre-jar" depends="jaer-setBuildVersion,jaer-copySplashImage,jaer-copyHelpImages" >
         <echo message="build.xml project opened"/>
         <echo> Having trouble building or running?
             See the jAER user forum at https://groups.google.com/forum/#!forum/jaer-users
@@ -148,107 +502,1206 @@
         <condition property="isWindows" value="true">
             <os family="windows" />
         </condition>
+        <condition property="isMac" value="true">
+            <os family="mac" />
+        </condition>
+        <condition property="macos.aarch64" value="true">
+            <and>
+                <os family="mac" />
+                <or>
+                    <equals arg1="${os.arch}" arg2="aarch64" />
+                    <equals arg1="${os.arch}" arg2="arm64" />
+                </or>
+            </and>
+        </condition>
+        <condition property="isLinux" value="true">
+            <and>
+                <os family="unix" />
+                <not>
+                    <os family="mac" />
+                </not>
+            </and>
+        </condition>
     </target>
 
+    <!-- Apple Silicon libusb4java JNI wrapper links Homebrew libusb (not bundled).
+         Homebrew must run as the user, not root. Skip if the dylib is already present. -->
+    <property name="macos.libusb.dylib" value="/opt/homebrew/opt/libusb/lib/libusb-1.0.0.dylib"/>
 
-    <!--    copy splash image to src tree so that it gets into main jar-->
-    <target name="jaer-copySplashImage">
-        <copy file="images/SplashScreen.png" todir="build/classes"/>
+    <target name="-macos-libusb-present" depends="checkos" if="macos.aarch64">
+        <available file="${macos.libusb.dylib}" property="macos.libusb.present"/>
+        <condition property="macos.libusb.needed">
+            <not>
+                <isset property="macos.libusb.present"/>
+            </not>
+        </condition>
     </target>
 
-    <!--    The exe4j launcher target to build jAERViewer.exe with integrated java 6 splash screen.
-            http://www.ej-technologies.com/products/exe4j/overview.html
-    -->
-    <target name="jaer-exe4j">
-        <echo message="Building Windows .exe. launchers using exe4j (https://www.ej-technologies.com/download/exe4j/files). ${line.separator} Note that depending on 32- or 64-bit installed JDKs, ${line.separator} you may not be able to build one or the other of these launchers. ${line.separator} Don't worry about this."/>
-        <!--        <subant failonerror="false" target="jaer-exe4jx86">
-            <fileset dir="." includes="build.xml"/>
-        </subant>-->
-        <subant failonerror="false" target="jaer-exe4j9">
-            <fileset dir="." includes="build.xml"/>
-        </subant>
-    </target>
-    
-    <!--    
-    Your license key for exe4j 4.x is:
-    L-TOBI_DELBRUCK#50022033010001-1evjjgm42c2fj#2311
-    -->
-    
-    <target name="jaer-exe4j9" depends="checkos" if="isWindows">
-        <echo message="Building exe4j jAERViewer.exe 64-bit Windows launcher for 64-bit Java Virtual Machines - embedding icon and setting SplashScreen in jAERViewer.exe. ${line.separator} Don't worry if this task fails for you unless you have changed the classpath. ${line.separator}jAERViewer.exe does not normally need to be rebuilt."/>
-        <property environment="env"/>
-        <property name="env.EXE4J_JAVA_HOME" value="${java.home}"/>
-        <echo message="java.home=${java.home} env.EXE4J_JAVA_HOME=${env.EXE4J_JAVA_HOME}" />
-        <taskdef name="exe4j" classname="com.exe4j.Exe4JTask" classpath="exe4j-launcher/exe4j9/bin/ant.jar" onerror="report"/>
-        <exe4j projectfile="jaer_win_jre_x64.exe4j" requirelicense="true"/>
+    <target name="-find-homebrew" depends="checkos" if="macos.aarch64">
+        <condition property="brew.executable" value="/opt/homebrew/bin/brew">
+            <available file="/opt/homebrew/bin/brew"/>
+        </condition>
+        <condition property="brew.executable" value="/usr/local/bin/brew">
+            <and>
+                <not>
+                    <isset property="brew.executable"/>
+                </not>
+                <available file="/usr/local/bin/brew"/>
+            </and>
+        </condition>
     </target>
 
-    <!--    <taskdef name="install4j"
-             classname="com.install4j.Install4JTask"
-             classpath="C:\Program Files\install4j10\bin\ant.jar"/>
-
-    <target name="media">
-        <install4j projectFile="jaer.install4j"/>
-    </target>-->
- 
-
-    <!-- builds the windows executable .exe launcher files -->
-    <target name="-post-jar" depends="jaer-exe4j">
-        
+    <target name="-install-macos-libusb-skip" depends="-macos-libusb-present" if="macos.libusb.present">
+        <!-- Quiet: every ant init on Apple Silicon hits this when libusb is already there. -->
     </target>
 
+    <target name="-install-macos-libusb-do" depends="-macos-libusb-present,-find-homebrew"
+            if="macos.libusb.needed" unless="skip.macos.libusb">
+        <fail unless="brew.executable"
+              message="Apple Silicon jAER needs Homebrew libusb at ${macos.libusb.dylib}.${line.separator}Install Homebrew from https://brew.sh then re-run ant (or: brew install libusb).${line.separator}Do not use sudo; Homebrew refuses to run as root.${line.separator}To skip install and test the missing-libusb dialog: ant -Dskip.macos.libusb=true run"/>
+        <echo message="Installing Homebrew libusb (user install, not sudo): ${brew.executable} install libusb"/>
+        <exec executable="${brew.executable}" failonerror="true">
+            <arg value="install"/>
+            <arg value="libusb"/>
+        </exec>
+        <available file="${macos.libusb.dylib}" property="macos.libusb.installed"/>
+        <fail unless="macos.libusb.installed"
+              message="brew install libusb finished but ${macos.libusb.dylib} is still missing."/>
+        <echo message="Installed ${macos.libusb.dylib}"/>
+    </target>
 
-    <!-- builds a runtime archive for end users who don't want to develop -->
-    <target name="jaer-runtime-archive" depends="jar">
+    <target name="-install-macos-libusb-not-applesilicon" depends="checkos" unless="macos.aarch64">
+    </target>
+
+    <target name="-install-macos-libusb-skipped-by-flag" if="skip.macos.libusb">
+        <echo message="skip.macos.libusb=true: not installing Homebrew libusb (use this to test the missing-libusb dialog)."/>
+    </target>
+
+    <target name="install-macos-libusb"
+            depends="-install-macos-libusb-not-applesilicon,-install-macos-libusb-skip,-install-macos-libusb-do,-install-macos-libusb-skipped-by-flag"
+            description="Install Homebrew libusb on Apple Silicon (ant run/init). Not sudo. Skip: -Dskip.macos.libusb=true"/>
+
+
+    <!-- Overlay VERSION.txt, then copy 800×800 splash into the jar. -->
+    <target name="jaer-copySplashImage" depends="generate-splash">
+        <copy file="images/800w/SplashScreen.png" todir="build/classes"/>
+    </target>
+
+    <!-- AEViewer F1 screenshots only (images/help/). Filter @Help PNGs stay
+         next to the filter .java and are copied from src/ with other resources. -->
+    <target name="jaer-copyHelpImages" depends="init">
+        <mkdir dir="${build.classes.dir}/net/sf/jaer/help"/>
+        <copy todir="${build.classes.dir}/net/sf/jaer/help" failonerror="false">
+            <fileset dir="${basedir}/images/help" erroronmissingdir="false"
+                     includes="*.png,*.gif,*.jpg,*.jpeg"/>
+        </copy>
+    </target>
+
+    <!-- Windows/macOS/Linux launchers come from install4j (ant macos-build-notarize / release-linux / install4j/jaer.install4j).
+         The old exe4j jAERViewer_win64.exe path was removed. -->
+
+    <target name="-post-jar" depends="-revert-project-properties-if-only-datestamp">
+    </target>
+
+    <!-- About / issue reports / install-root BUILDVERSION.txt. First line is VERSION.txt. -->
+    <target name="jaer-setBuildVersion" depends="init,-load-version">
         <tstamp/>
-        <exec executable="git" outputproperty="git.tag">
+        <mkdir dir="${build.classes.dir}"/>
+        <echo message="Writing ${buildversion.outputfile} (git identity for About and installers)"/>
+        <exec executable="git" failifexecutionfails="false" failonerror="false"
+              resultproperty="git.rev.result" outputproperty="git.commit"
+              errorproperty="git.rev.err" searchpath="true" dir="${basedir}">
+            <arg value="rev-parse"/>
+            <arg value="HEAD"/>
+        </exec>
+        <exec executable="git" failifexecutionfails="false" failonerror="false"
+              resultproperty="git.describe.result" outputproperty="git.describe"
+              errorproperty="git.describe.err" searchpath="true" dir="${basedir}">
             <arg value="describe"/>
             <arg value="--tags"/>
-            <arg value="--abbrev=0"/>
+            <arg value="--always"/>
+            <arg value="--dirty"/>
         </exec>
-        <echo message="Git tag is ${git.tag}"/>
-        <echo message="Building jaer-runtime-${git.tag}.zip"/>
-        <!--<delete file="../jaer-runtime-\*.zip" failonerror="false"/>-->
-        <property name="runtimeZipFileName" value="../jaer-runtime-${git.tag}.zip"/>
-        <zip destfile="${runtimeZipFileName}" level="9"
-             comment="jAER runtime release - see https://jaerproject.org">
-            <zipfileset prefix="jAER-runtime"
-                        dir="."
-                        excludes="**/*.zip, ivy/**, **/*.private, **/*.hprof, **/*.log, **/*.ncb, installers/**, .git/**, exe4j*/**"
-                        defaultexcludes="false"
-            />
-        </zip>
-    </target>
-
-  
-
-
-    <!-- builds a file with the output of svnversion that is used for the About dialogs -->
-    <!--TODO fix to get rev info from git-->
-    <target name="jaer-setBuildVersion" depends="init">
-        <tstamp/>
-        <echo message="Making build version file ${buildversion.outputfile} - you can ignore any error ${line.separator}generated here since it will only affect the Help/About... dialog." />
+        <exec executable="git" failifexecutionfails="false" failonerror="false"
+              resultproperty="git.subject.result" outputproperty="git.subject"
+              errorproperty="git.subject.err" searchpath="true" dir="${basedir}">
+            <arg value="log"/>
+            <arg value="-1"/>
+            <arg value="--pretty=format:%s"/>
+        </exec>
+        <exec executable="git" failifexecutionfails="false" failonerror="false"
+              resultproperty="git.date.result" outputproperty="git.date"
+              errorproperty="git.date.err" searchpath="true" dir="${basedir}">
+            <arg value="log"/>
+            <arg value="-1"/>
+            <arg value="--pretty=format:%cI"/>
+        </exec>
+        <exec executable="git" failifexecutionfails="false" failonerror="false"
+              resultproperty="git.author.result" outputproperty="git.author"
+              errorproperty="git.author.err" searchpath="true" dir="${basedir}">
+            <arg value="log"/>
+            <arg value="-1"/>
+            <arg value="--pretty=format:%an"/>
+        </exec>
+        <condition property="git.available">
+            <and>
+                <isset property="git.rev.result"/>
+                <equals arg1="${git.rev.result}" arg2="0"/>
+                <isset property="git.commit"/>
+            </and>
+        </condition>
+        <condition property="git.commit.effective" value="${git.commit}" else="(unavailable)">
+            <isset property="git.available"/>
+        </condition>
+        <condition property="git.describe.effective" value="${git.describe}" else="(unavailable)">
+            <and>
+                <isset property="git.describe.result"/>
+                <equals arg1="${git.describe.result}" arg2="0"/>
+                <isset property="git.describe"/>
+            </and>
+        </condition>
+        <condition property="git.subject.effective" value="${git.subject}" else="(unavailable)">
+            <and>
+                <isset property="git.subject.result"/>
+                <equals arg1="${git.subject.result}" arg2="0"/>
+                <isset property="git.subject"/>
+            </and>
+        </condition>
+        <condition property="git.date.effective" value="${git.date}" else="(unavailable)">
+            <and>
+                <isset property="git.date.result"/>
+                <equals arg1="${git.date.result}" arg2="0"/>
+                <isset property="git.date"/>
+            </and>
+        </condition>
+        <condition property="git.author.effective" value="${git.author}" else="(unavailable)">
+            <and>
+                <isset property="git.author.result"/>
+                <equals arg1="${git.author.result}" arg2="0"/>
+                <isset property="git.author"/>
+            </and>
+        </condition>
+        <condition property="git.url.effective"
+                   value="https://github.com/SensorsINI/jaer/commit/${git.commit.effective}"
+                   else="(unavailable)">
+            <isset property="git.available"/>
+        </condition>
         <delete file="${buildversion.outputfile}"/>
-        <echo message="Built ${TODAY} at ${TSTAMP} by ${user.name}${line.separator}" append="true" file="${buildversion.outputfile}" />
-        <echo message="os.name=${os.name}${line.separator}" append="true" file="${buildversion.outputfile}" />
-        <echo message="os.version=${os.version}${line.separator}" append="true" file="${buildversion.outputfile}" />
-        <echo message="java.version=${java.version}${line.separator}" append="true" file="${buildversion.outputfile}" />
-        <echo message="java.vendor=${java.vendor}${line.separator}" append="true" file="${buildversion.outputfile}" />
-        <echo message="&quot;:git describe&quot; output: " append="true" file="${buildversion.outputfile}" />
-        <!-- run version command to get revision numnber -->
-        <exec executable="git" failifexecutionfails="false" spawn="false" dir="${basedir}" output="${buildversion.outputfile}" append="true" searchpath="true">
-            <arg line="describe --tags --abbrev=0"/>
-        </exec>
-        <echo message="${line.separator}" append="true" file="${buildversion.outputfile}" />
+        <echo encoding="UTF-8" file="${buildversion.outputfile}">${jaer.version}
+git.commit=${git.commit.effective}
+git.describe=${git.describe.effective}
+git.subject=${git.subject.effective}
+git.date=${git.date.effective}
+git.author=${git.author.effective}
+git.url=${git.url.effective}
+Built ${TODAY} at ${TSTAMP} by ${user.name}
+os.name=${os.name}
+os.version=${os.version}
+java.version=${java.version}
+java.vendor=${java.vendor}
+</echo>
         <concat>
             <filelist dir="${basedir}" files="${buildversion.outputfile}"/>
         </concat>
     </target>
-    
 
+    <!-- Single source of truth: root VERSION.txt (e.g. 2.8.0). -->
+    <target name="-load-version">
+        <available file="${basedir}/VERSION.txt" property="jaer.version.file.exists"/>
+        <fail unless="jaer.version.file.exists" message="VERSION.txt is missing at ${basedir}/VERSION.txt"/>
+        <loadfile property="jaer.version" srcFile="${basedir}/VERSION.txt">
+            <filterchain>
+                <striplinebreaks/>
+                <tokenfilter>
+                    <trim/>
+                </tokenfilter>
+            </filterchain>
+        </loadfile>
+        <fail message="VERSION.txt is empty">
+            <condition>
+                <equals arg1="${jaer.version}" arg2=""/>
+            </condition>
+        </fail>
+        <echo message="jAER version from VERSION.txt: ${jaer.version}"/>
+    </target>
+
+    <target name="-compile-splash-tool" depends="init">
+        <mkdir dir="${build.dir}/tools"/>
+        <javac srcdir="${basedir}/scripts"
+               includes="GenerateSplashScreen.java"
+               destdir="${build.dir}/tools"
+               includeantruntime="false"
+               release="11">
+            <compilerarg value="-Xlint:-options"/>
+        </javac>
+    </target>
+
+    <target name="generate-splash" depends="-load-version,-compile-splash-tool"
+            description="Overlay jAER/version on images/SplashScreen.png into 1024w, 256h, and 800w PNGs.">
+        <available file="${basedir}/images/SplashScreen.png" property="jaer.splash.base.exists"/>
+        <fail unless="jaer.splash.base.exists"
+              message="Base splash missing: ${basedir}/images/SplashScreen.png (export text-free PNG from SplashScreen.pdf)"/>
+        <mkdir dir="${basedir}/images/1024w"/>
+        <mkdir dir="${basedir}/images/256h"/>
+        <mkdir dir="${basedir}/images/800w"/>
+        <java classname="GenerateSplashScreen"
+              classpath="${build.dir}/tools"
+              fork="true"
+              failonerror="true">
+            <arg value="${basedir}/images/SplashScreen.png"/>
+            <arg value="${jaer.version}"/>
+            <arg value="${basedir}/images/1024w/SplashScreen.png"/>
+            <arg value="${basedir}/images/256h/SplashScreen.png"/>
+            <arg value="${basedir}/images/800w/SplashScreen.png"/>
+        </java>
+    </target>
+
+    <!-- install4j project lives in install4j/; media still goes to currentInstallers/. -->
+    <property name="jaer.install4j.dir" value="${basedir}/install4j"/>
+    <property name="jaer.install4j.project" value="${jaer.install4j.dir}/jaer.install4j"/>
+    <property name="jaer.install4j.project.effective" value="${jaer.install4j.dir}/jaer-build.install4j"/>
+    <property name="jaer.install4j.license.primary" value="${jaer.install4j.dir}/license.txt"/>
+    <property name="jaer.install4j.license.signpath" value="${basedir}/packaging/signpath/install4j-license.txt"/>
+
+    <target name="-sync-install4j-version" depends="-load-version">
+        <replaceregexp file="${jaer.install4j.project}"
+                       match='(&lt;application\b[^&gt;]*\bversion=")[^"]*(")'
+                       replace="\1${jaer.version}\2"
+                       byline="true"/>
+        <echo message="Synced install4j/jaer.install4j application version to ${jaer.version}"/>
+    </target>
+
+    <!-- ant install4j (dev): gzip 5, skip LZMA, skip shrinkRuntime. macos-build-notarize /
+         release-linux / release-windows-ci: compression 9 + LZMA + shrinkRuntime. -->
+    <target name="-install4j-local-media-options">
+        <property name="jaer.install4j.compression" value="5"/>
+        <property name="jaer.install4j.faster" value="true"/>
+        <property name="jaer.install4j.shrinkRuntime" value="false"/>
+    </target>
+
+    <target name="-apply-install4j-media-options" depends="-require-install4j-project">
+        <property name="jaer.install4j.compression" value="9"/>
+        <property name="jaer.install4j.faster" value="false"/>
+        <property name="jaer.install4j.shrinkRuntime" value="true"/>
+        <copy file="${jaer.install4j.project}" tofile="${jaer.install4j.project.effective}" overwrite="true"/>
+        <replaceregexp file="${jaer.install4j.project.effective}"
+                       match='compression="[0-9]"'
+                       replace='compression="${jaer.install4j.compression}"'
+                       byline="true"/>
+        <replaceregexp file="${jaer.install4j.project.effective}"
+                       match='shrinkRuntime="(true|false)"'
+                       replace='shrinkRuntime="${jaer.install4j.shrinkRuntime}"'
+                       byline="true"/>
+        <echo message="install4j media compression=${jaer.install4j.compression}; shrinkRuntime=${jaer.install4j.shrinkRuntime}; --faster=${jaer.install4j.faster}"/>
+    </target>
+
+    <target name="-confirm-release" depends="-load-version">
+        <input message="Release version is ${jaer.version} (from VERSION.txt). Proceed with splash, clean jar, install4jc, git tag, and GitHub draft release? [Y/n]"
+               addproperty="jaer.release.confirm"
+               defaultvalue="y"/>
+        <condition property="jaer.release.confirmed">
+            <matches string="${jaer.release.confirm}" pattern="(?i)\s*y(es)?\s*"/>
+        </condition>
+        <fail unless="jaer.release.confirmed" message="Release cancelled (reply y or yes to proceed)."/>
+    </target>
+
+    <!-- Optional local license: install4j/license.txt, else packaging/signpath/install4j-license.txt (both gitignored). -->
+    <target name="-probe-install4j-license-local">
+        <available file="${jaer.install4j.license.primary}"
+                   property="jaer.install4j.license.primary.exists"/>
+        <available file="${jaer.install4j.license.signpath}"
+                   property="jaer.install4j.license.signpath.exists"/>
+        <condition property="jaer.install4j.license.primary.usable">
+            <and>
+                <isset property="jaer.install4j.license.primary.exists"/>
+                <length file="${jaer.install4j.license.primary}" when="greater" length="0"/>
+            </and>
+        </condition>
+        <condition property="jaer.install4j.license.signpath.usable">
+            <and>
+                <isset property="jaer.install4j.license.signpath.exists"/>
+                <length file="${jaer.install4j.license.signpath}" when="greater" length="0"/>
+            </and>
+        </condition>
+    </target>
+
+    <target name="-load-install4j-license-primary" depends="-probe-install4j-license-local"
+            if="jaer.install4j.license.primary.usable">
+        <loadfile property="jaer.install4j.license"
+                  srcFile="${jaer.install4j.license.primary}">
+            <filterchain>
+                <striplinebreaks/>
+                <tokenfilter>
+                    <trim/>
+                </tokenfilter>
+            </filterchain>
+        </loadfile>
+        <echo message="Using install4j license from install4j/license.txt"/>
+    </target>
+
+    <target name="-load-install4j-license-signpath"
+            depends="-probe-install4j-license-local,-load-install4j-license-primary"
+            if="jaer.install4j.license.signpath.usable"
+            unless="jaer.install4j.license">
+        <loadfile property="jaer.install4j.license"
+                  srcFile="${jaer.install4j.license.signpath}">
+            <filterchain>
+                <striplinebreaks/>
+                <tokenfilter>
+                    <trim/>
+                </tokenfilter>
+            </filterchain>
+        </loadfile>
+        <echo message="Using install4j license from packaging/signpath/install4j-license.txt"/>
+    </target>
+
+    <target name="-load-install4j-license-local"
+            depends="-load-install4j-license-primary,-load-install4j-license-signpath"/>
+
+    <target name="-require-install4j-project">
+        <available file="${jaer.install4j.project}" property="jaer.install4j.exists"/>
+        <fail unless="jaer.install4j.exists" message="install4j/jaer.install4j not found"/>
+    </target>
+
+    <!-- Keep in sync with ivy.xml org.openpnp:opencv rev. Fat jar stays in lib/ for
+         compile/ant run; install4j filesets pack one slim copy per OS media. -->
+    <property name="opencv.ivy.rev" value="4.8.1-0"/>
+    <property name="opencv.fat.jar" value="${basedir}/lib/opencv-${opencv.ivy.rev}.jar"/>
+    <property name="opencv.unpack.dir" value="${basedir}/build/opencv-unpack"/>
+    <property name="opencv.slim.dir" value="${basedir}/build/opencv-slim"/>
+
+    <macrodef name="opencv-slim-jar">
+        <attribute name="platform"/>
+        <attribute name="native.rel"/>
+        <sequential>
+            <mkdir dir="${opencv.slim.dir}/@{platform}/lib"/>
+            <jar destfile="${opencv.slim.dir}/@{platform}/lib/opencv-${opencv.ivy.rev}.jar">
+                <fileset dir="${opencv.unpack.dir}">
+                    <include name="org/**"/>
+                    <include name="nu/pattern/*.class"/>
+                    <include name="nu/pattern/opencv/@{native.rel}/**"/>
+                    <include name="META-INF/**"/>
+                </fileset>
+            </jar>
+        </sequential>
+    </macrodef>
+
+    <target name="split-opencv-natives" depends="download-deps"
+            description="Repack OpenCV fat jar into per-OS slim jars for install4j media.">
+        <available file="${opencv.fat.jar}" property="opencv.fat.jar.present"/>
+        <fail unless="opencv.fat.jar.present"
+              message="Missing ${opencv.fat.jar}. Run ant download-deps first."/>
+        <delete dir="${opencv.unpack.dir}"/>
+        <delete dir="${opencv.slim.dir}"/>
+        <mkdir dir="${opencv.unpack.dir}"/>
+        <unzip src="${opencv.fat.jar}" dest="${opencv.unpack.dir}"/>
+        <opencv-slim-jar platform="windows-x86_64" native.rel="windows/x86_64"/>
+        <opencv-slim-jar platform="linux-x86_64" native.rel="linux/x86_64"/>
+        <opencv-slim-jar platform="macosx-x86_64" native.rel="osx/x86_64"/>
+        <opencv-slim-jar platform="macosx-arm64" native.rel="osx/ARMv8"/>
+        <available file="${opencv.slim.dir}/windows-x86_64/lib/opencv-${opencv.ivy.rev}.jar"
+                   property="opencv.slim.windows.present"/>
+        <available file="${opencv.slim.dir}/linux-x86_64/lib/opencv-${opencv.ivy.rev}.jar"
+                   property="opencv.slim.linux.present"/>
+        <available file="${opencv.slim.dir}/macosx-x86_64/lib/opencv-${opencv.ivy.rev}.jar"
+                   property="opencv.slim.macosx.present"/>
+        <available file="${opencv.slim.dir}/macosx-arm64/lib/opencv-${opencv.ivy.rev}.jar"
+                   property="opencv.slim.macosx.arm.present"/>
+        <fail unless="opencv.slim.windows.present" message="OpenCV slim jar missing for windows-x86_64"/>
+        <fail unless="opencv.slim.linux.present" message="OpenCV slim jar missing for linux-x86_64"/>
+        <fail unless="opencv.slim.macosx.present" message="OpenCV slim jar missing for macosx-x86_64"/>
+        <fail unless="opencv.slim.macosx.arm.present" message="OpenCV slim jar missing for macosx-arm64"/>
+        <delete dir="${opencv.unpack.dir}" failonerror="false"/>
+        <echo message="OpenCV slim jars in ${opencv.slim.dir} (fat ${opencv.fat.jar} left in lib/ for ant run)."/>
+    </target>
+
+    <target name="-detect-sample-data">
+        <available file="${basedir}/jaerSampleData" type="dir" property="jaer.sampleData.dir"/>
+        <condition property="jaer.sampleData.hasRecordings">
+            <and>
+                <isset property="jaer.sampleData.dir"/>
+                <resourcecount when="greater" count="0">
+                    <fileset dir="${basedir}/jaerSampleData"
+                             includes="**/*.aedat4,**/*.aedat,**/*.dat,**/*.raw"/>
+                </resourcecount>
+            </and>
+        </condition>
+    </target>
+
+    <target name="pack-sample-data" depends="-load-version"
+            description="Zip jaerSampleData recordings and write SIZE.txt (skip if zip exists and recording name+size unchanged).">
+        <fail unless="jaer.version" message="VERSION.txt empty"/>
+        <property name="jaer.sampleData.force" value="false"/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/pack-sample-data.ps1"/>
+            <arg value="-Force" if:true="${jaer.sampleData.force}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/pack-sample-data.sh"/>
+            <arg value="--force" if:true="${jaer.sampleData.force}"/>
+        </exec>
+        <property file="${basedir}/jaerSampleData/SIZE.txt"/>
+        <echo message="jaerSampleData zip ${zipMiB} MB download, ${unpackedMiB} MB unpacked"/>
+    </target>
+
+    <target name="make-sample-data-previews" depends="checkos" unless="skip.sampleData.previews"
+            description="Encode jaerSampleData/preview-src MP4/AVI to looping WebP thumbs (needs ffmpeg).">
+        <property name="jaer.sampleData.previews.optional" value="false"/>
+        <echo message="Encoding sample-data WebP previews (optional=${jaer.sampleData.previews.optional})."/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/make-sample-data-previews.ps1"/>
+            <arg value="-AllowNoFfmpeg" if:true="${jaer.sampleData.previews.optional}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/make-sample-data-previews.sh"/>
+            <arg value="--allow-no-ffmpeg" if:true="${jaer.sampleData.previews.optional}"/>
+        </exec>
+        <echo message="WebP thumbs are not in the zip. Commit jaerSampleData/previews/*.webp if they changed."/>
+    </target>
+
+    <target name="-maybe-pack-sample-data" depends="-detect-sample-data" if="jaer.sampleData.hasRecordings">
+        <antcall target="pack-sample-data"/>
+    </target>
+
+    <target name="-maybe-pack-sample-data-skip" depends="-detect-sample-data" unless="jaer.sampleData.hasRecordings">
+        <echo message="No recordings in jaerSampleData/; skipping pack. Welcome sizes come from jaerSampleData/SIZE.txt."/>
+    </target>
+
+    <target name="-load-sample-data-size" depends="init">
+        <property file="${basedir}/jaerSampleData/SIZE.txt"/>
+        <mkdir dir="${build.dir}/tools"/>
+        <javac srcdir="${basedir}/scripts"
+               includes="SampleDataEta.java"
+               destdir="${build.dir}/tools"
+               includeantruntime="false"
+               release="11">
+            <compilerarg value="-Xlint:-options"/>
+        </javac>
+        <java classname="SampleDataEta"
+              classpath="${build.dir}/tools"
+              fork="true"
+              failonerror="true"
+              outputproperty="jaer.sampleDataEta"
+              errorproperty="jaer.sampleDataEta.stderr"
+              if:set="zipMiB">
+            <arg value="${zipMiB}"/>
+        </java>
+        <echo message="install4j sample-data sizes: zipMiB=${zipMiB} unpackedMiB=${unpackedMiB} eta=${jaer.sampleDataEta}" if:set="zipMiB"/>
+        <echo message="No jaerSampleData/SIZE.txt; install4j keeps its Welcome size defaults. Setup still reads SIZE.txt from GitHub." unless:set="zipMiB"/>
+    </target>
+
+    <!-- Unix: scripts/run-install4jc.sh injects Apple/license secrets (not logged by Ant).
+         Windows: SignPath signs the exe; skip install4j codesign/notarize. -->
+    <target name="-run-install4jc-with-license"
+            depends="-require-install4j-project,-load-version,-load-install4j-license-local,-apply-install4j-media-options"
+            if="jaer.install4j.license">
+        <exec executable="bash" osfamily="unix" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/run-install4jc.sh"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=${jaer.install4j.media.types}" if:set="jaer.install4j.media.types"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+        <exec executable="install4jc" osfamily="windows" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg value="--license=${jaer.install4j.license}"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=${jaer.install4j.media.types}" if:set="jaer.install4j.media.types"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="--disable-signing"/>
+            <arg value="--disable-notarization"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+    </target>
+
+    <target name="-run-install4jc-without-license"
+            depends="-require-install4j-project,-load-version,-load-install4j-license-local,-apply-install4j-media-options"
+            unless="jaer.install4j.license">
+        <exec executable="bash" osfamily="unix" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/run-install4jc.sh"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=${jaer.install4j.media.types}" if:set="jaer.install4j.media.types"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+        <exec executable="install4jc" osfamily="windows" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=${jaer.install4j.media.types}" if:set="jaer.install4j.media.types"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="--disable-signing"/>
+            <arg value="--disable-notarization"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+    </target>
+
+    <target name="-run-install4jc"
+            depends="split-opencv-natives,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-with-license,-run-install4jc-without-license"/>
+
+    <target name="-require-opencv-slim">
+        <available type="dir" file="${opencv.slim.dir}" property="opencv.slim.dir.exists"/>
+        <fail unless="opencv.slim.dir.exists"
+              message="Missing ${opencv.slim.dir}. Run ant split-opencv-natives first (or ant macos-build-notarize / release-linux)."/>
+    </target>
+
+    <!-- Public name: Ant treats CLI args starting with "-" as options, so
+         ant -run-install4jc-with-license does not work. -->
+    <target name="install4j"
+            depends="-install4j-local-media-options,-require-dist-jar,-require-opencv-slim,generate-splash,-load-version,-sync-install4j-version,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-with-license,-run-install4jc-without-license"
+            description="generate-splash then install4jc (existing dist/jAER.jar; local compression 5, no LZMA).">
+        <echo message="${line.separator}install4j media build finished for ${jaer.version} (splash + install4jc)."/>
+        <echo message="Output: currentInstallers/${jaer.version}/"/>
+        <echo message="Did not clean or rebuild the jar. Production: ant macos-build-notarize / release-linux / azure-sign-ci"/>
+        <echo message="To try the installer on this machine: ant install"/>
+    </target>
+
+    <!-- Same local media path as install4j, one OS. Unset jaer.install4j.media.types = all media. -->
+    <target name="-install4j-media-linux">
+        <property name="jaer.install4j.media.types" value="unixInstaller,linuxDeb"/>
+    </target>
+    <target name="-install4j-media-mac">
+        <property name="jaer.install4j.media.types" value="macosFolder"/>
+    </target>
+    <target name="-install4j-media-win">
+        <property name="jaer.install4j.media.types" value="windows"/>
+    </target>
+
+    <target name="install4j-linux"
+            depends="-install4j-media-linux,-install4j-local-media-options,-require-dist-jar,-require-opencv-slim,generate-splash,-load-version,-sync-install4j-version,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-with-license,-run-install4jc-without-license"
+            description="Like install4j, Unix .sh and Linux .deb (existing dist/jAER.jar; local compression 5).">
+        <echo message="${line.separator}install4j Unix media finished for ${jaer.version} (existing jar)."/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_unix_*.sh and jAER_linux-amd64_*.deb"/>
+        <echo message="Did not clean or rebuild the jar. Production Unix: ant release-linux"/>
+    </target>
+
+    <target name="install4j-mac"
+            depends="-install4j-media-mac,-install4j-local-media-options,-require-dist-jar,-require-opencv-slim,generate-splash,-load-version,-sync-install4j-version,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-with-license,-run-install4jc-without-license"
+            description="Like install4j, macOS DMGs only (existing dist/jAER.jar; local compression 5).">
+        <echo message="${line.separator}install4j macOS media finished for ${jaer.version} (existing jar)."/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_macos_*.dmg and jAER_macos_aarch64_*.dmg"/>
+        <echo message="Did not clean or rebuild the jar. Production notarized Mini: ant macos-build-notarize"/>
+    </target>
+
+    <target name="install4j-win"
+            depends="-install4j-media-win,-install4j-local-media-options,-require-dist-jar,-require-opencv-slim,generate-splash,-load-version,-sync-install4j-version,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-with-license,-run-install4jc-without-license"
+            description="Like install4j, Windows .exe only (existing dist/jAER.jar; local compression 5).">
+        <echo message="${line.separator}install4j Windows media finished for ${jaer.version} (existing jar)."/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_windows-x64_*.exe"/>
+        <echo message="Did not clean or rebuild the jar. Production Authenticode: ant azure-sign-ci"/>
+    </target>
+
+    <!-- Launch the already-built media for this OS. Does not run install4jc.
+         Filenames match install4j defaults + media id 39 (Apple Silicon). -->
+    <target name="-resolve-local-installer" depends="checkos,-load-version">
+        <loadresource property="jaer.version.underscores">
+            <propertyresource name="jaer.version"/>
+            <filterchain>
+                <tokenfilter>
+                    <replacestring from="." to="_"/>
+                </tokenfilter>
+            </filterchain>
+        </loadresource>
+        <property name="jaer.installers.dir" value="${basedir}/currentInstallers/${jaer.version}"/>
+        <condition property="jaer.installer.file"
+                   value="${jaer.installers.dir}/jAER_windows-x64_${jaer.version.underscores}.exe">
+            <isset property="isWindows"/>
+        </condition>
+        <condition property="jaer.installer.file"
+                   value="${jaer.installers.dir}/jAER_macos_aarch64_${jaer.version.underscores}.dmg">
+            <isset property="macos.aarch64"/>
+        </condition>
+        <condition property="jaer.installer.file"
+                   value="${jaer.installers.dir}/jAER_macos_${jaer.version.underscores}.dmg">
+            <and>
+                <isset property="isMac"/>
+                <not>
+                    <isset property="macos.aarch64"/>
+                </not>
+            </and>
+        </condition>
+        <condition property="jaer.installer.file"
+                   value="${jaer.installers.dir}/jAER_unix_${jaer.version.underscores}.sh">
+            <isset property="isLinux"/>
+        </condition>
+        <fail unless="jaer.installer.file"
+              message="ant install: no installer mapping for os.name=${os.name} os.arch=${os.arch}"/>
+        <available file="${jaer.installer.file}" property="jaer.installer.exists"/>
+        <fail unless="jaer.installer.exists"><![CDATA[
+Missing installer: ${jaer.installer.file}
+Build media first:  ant install4j    or    ant macos-build-notarize / release-linux / azure-sign-ci
+Then re-run:        ant install
+]]></fail>
+        <echo message="Launching ${jaer.installer.file}"/>
+    </target>
+
+    <target name="-run-local-installer-windows" if="isWindows">
+        <exec executable="${jaer.installer.file}" failonerror="true" dir="${basedir}"/>
+    </target>
+
+    <target name="-run-local-installer-mac" if="isMac">
+        <exec executable="open" failonerror="true" dir="${basedir}">
+            <arg file="${jaer.installer.file}"/>
+        </exec>
+        <echo message="Mounted the DMG. Run the installer app from the volume (Finder)."/>
+    </target>
+
+    <target name="-run-local-installer-linux" if="isLinux">
+        <exec executable="sh" failonerror="true" dir="${basedir}">
+            <arg file="${jaer.installer.file}"/>
+        </exec>
+    </target>
+
+    <target name="install" depends="-resolve-local-installer,-run-local-installer-windows,-run-local-installer-mac,-run-local-installer-linux"
+            description="Launch the current-OS installer from currentInstallers/VERSION/ (does not compile media)."/>
+
+    <!-- Windows-only media for SignPath CI (media set id 26 / type windows). No interactive confirm. -->
+    <target name="-run-install4jc-windows-with-license"
+            depends="-require-install4j-project,-load-version,-load-install4j-license-local,-apply-install4j-media-options"
+            if="jaer.install4j.license">
+        <exec executable="install4jc" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg value="--license=${jaer.install4j.license}"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=windows"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="--disable-signing"/>
+            <arg value="--disable-notarization"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+    </target>
+
+    <target name="-run-install4jc-windows-without-license"
+            depends="-require-install4j-project,-load-version,-load-install4j-license-local,-apply-install4j-media-options"
+            unless="jaer.install4j.license">
+        <exec executable="install4jc" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=windows"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="--disable-signing"/>
+            <arg value="--disable-notarization"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+    </target>
+
+    <target name="-run-install4jc-windows"
+            depends="split-opencv-natives,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-windows-with-license,-run-install4jc-windows-without-license"/>
+
+    <target name="-run-install4jc-linux-with-license"
+            depends="-require-install4j-project,-load-version,-load-install4j-license-local,-apply-install4j-media-options"
+            if="jaer.install4j.license">
+        <exec executable="bash" osfamily="unix" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/run-install4jc.sh"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=unixInstaller,linuxDeb"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+        <exec executable="install4jc" osfamily="windows" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg value="--license=${jaer.install4j.license}"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=unixInstaller,linuxDeb"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="--disable-signing"/>
+            <arg value="--disable-notarization"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+    </target>
+
+    <target name="-run-install4jc-linux-without-license"
+            depends="-require-install4j-project,-load-version,-load-install4j-license-local,-apply-install4j-media-options"
+            unless="jaer.install4j.license">
+        <exec executable="bash" osfamily="unix" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/run-install4jc.sh"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=unixInstaller,linuxDeb"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+        <exec executable="install4jc" osfamily="windows" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=unixInstaller,linuxDeb"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="--disable-signing"/>
+            <arg value="--disable-notarization"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+    </target>
+
+    <target name="-run-install4jc-linux"
+            depends="split-opencv-natives,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-linux-with-license,-run-install4jc-linux-without-license"/>
+
+    <!-- Mini only: Intel (id 38) + Apple Silicon (id 39) DMGs. run-install4jc.sh
+         injects Developer ID + App Store Connect API (not logged). No Windows/Unix media. -->
+    <target name="-require-macos-notarize" depends="checkos">
+        <fail unless="isMac"
+              message="ant macos-build-notarize / install4j-macos is Mini-only (Developer ID + notarization). On Windows/Linux the Mac DMGs would be unsigned."/>
+    </target>
+
+    <target name="-run-install4jc-macos-with-license"
+            depends="-require-macos-notarize,-require-install4j-project,-load-version,-load-install4j-license-local,-apply-install4j-media-options"
+            if="jaer.install4j.license">
+        <exec executable="bash" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/run-install4jc.sh"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=macosFolder"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+    </target>
+
+    <target name="-run-install4jc-macos-without-license"
+            depends="-require-macos-notarize,-require-install4j-project,-load-version,-load-install4j-license-local,-apply-install4j-media-options"
+            unless="jaer.install4j.license">
+        <exec executable="bash" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/run-install4jc.sh"/>
+            <arg value="--release=${jaer.version}"/>
+            <arg value="--media-types=macosFolder"/>
+            <arg value="--faster" if:true="${jaer.install4j.faster}"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
+            <arg value="-D" if:set="zipMiB"/>
+            <arg value="jaer.sampleDataUnpackedMiB=${unpackedMiB}" if:set="zipMiB"/>
+            <arg value="${jaer.install4j.project.effective}"/>
+        </exec>
+    </target>
+
+    <target name="-run-install4jc-macos"
+            depends="split-opencv-natives,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-macos-with-license,-run-install4jc-macos-without-license"/>
+
+    <target name="install4j-macos"
+            depends="-install4j-local-media-options,-require-dist-jar,-require-opencv-slim,generate-splash,-load-version,-sync-install4j-version,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-macos-with-license,-run-install4jc-macos-without-license"
+            description="Mini: generate-splash then notarized macOS DMGs only (existing dist/jAER.jar; compression 5).">
+        <echo message="${line.separator}macOS install4j media finished for ${jaer.version} (existing jar)."/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_macos_*.dmg"/>
+        <echo message="Did not rebuild the jar. Latest source: ant macos-build-notarize"/>
+        <echo message="Did not git tag. GitHub assets need a tag: ant create-draft-release, then Mini ant upload-installers"/>
+    </target>
+
+    <target name="macos-build-notarize"
+            depends="-load-version,generate-splash,-sync-install4j-version,clean,jar,-run-install4jc-macos"
+            description="Mini only: clean/jar + notarized Intel+Apple Silicon DMGs. No git tag.">
+        <echo message="${line.separator}macOS notarized media finished for ${jaer.version}."/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_macos_*.dmg and jAER_macos_aarch64_*.dmg"/>
+        <echo message="Did not git tag or create a GitHub Release (assets require a tag)."/>
+        <echo message="When you are ready to tag VERSION.txt: ant create-draft-release, then from this Mini: ant upload-installers"/>
+        <echo message="Sample zip (not in this target): ant upload-sample-data"/>
+        <echo message="Proof: xcrun stapler validate currentInstallers/${jaer.version}/jAER_macos_aarch64_*.dmg"/>
+        <echo message="See docs/README-releasing-tagging.md"/>
+    </target>
+
+    <target name="release-macos"
+            description="Renamed to macos-build-notarize.">
+        <fail message="ant release-macos was renamed to ant macos-build-notarize (Mini notarization only; no git tag)."/>
+    </target>
+
+    <!-- Copy install4j updates.xml from currentInstallers/<version>/ to repo root (auto-update descriptor). -->
+    <macrodef name="jaer-copy-updates-xml">
+        <sequential>
+            <property name="jaer.updates.xml.source"
+                      value="${basedir}/currentInstallers/${jaer.version}/updates.xml"/>
+            <available file="${jaer.updates.xml.source}" property="jaer.updates.xml.source.exists"/>
+            <fail unless="jaer.updates.xml.source.exists"
+                  message="Missing ${jaer.updates.xml.source} — run ant macos-build-notarize, release-linux, or install4jc first."/>
+            <copy file="${jaer.updates.xml.source}"
+                  tofile="${basedir}/updates.xml"
+                  overwrite="true"/>
+            <replaceregexp file="${basedir}/updates.xml"
+                           match='baseUrl="[^"]*"'
+                           replace='baseUrl="https://github.com/SensorsINI/jaer/releases/latest/download/"'
+                           byline="true"/>
+            <echo message="Copied ${jaer.updates.xml.source} -&gt; ${basedir}/updates.xml"/>
+            <echo message="Set updates.xml baseUrl to GitHub Releases latest/download/."/>
+            <echo message="When the GitHub Release is ready, commit and push updates.xml so auto-update can see ${jaer.version}."/>
+            <echo message="Upload currentInstallers/${jaer.version}/jAER_* from the machine that built them: Mini ant upload-installers (Mac); Azure exe separately. Sample zip: ant upload-sample-data"/>
+        </sequential>
+    </macrodef>
+
+    <target name="copy-updates-xml" depends="-load-version"
+            description="Copy currentInstallers/VERSION/updates.xml to repo root (run when the release is ready to publish).">
+        <jaer-copy-updates-xml/>
+    </target>
+
+    <property name="jaer.upload.tag" value=""/>
+    <property name="jaer.upload.whatif" value="false"/>
+    <property name="jaer.upload.clobberWindows" value="false"/>
+
+    <target name="-resolve-upload-tag" depends="-load-version">
+        <condition property="jaer.upload.tag.effective" value="${jaer.upload.tag}" else="${jaer.version}">
+            <not>
+                <equals arg1="${jaer.upload.tag}" arg2=""/>
+            </not>
+        </condition>
+    </target>
+
+    <target name="upload-installers" depends="checkos,-resolve-upload-tag"
+            description="Upload Mini Mac DMGs (macOS host only) + Linux .sh. Skips Windows exe. Needs existing GitHub Release.">
+        <echo message="Uploading installers for tag ${jaer.upload.tag.effective} (whatif=${jaer.upload.whatif}, clobberWindows=${jaer.upload.clobberWindows})."/>
+        <echo message="Skips Windows exe and (off macOS) Mac DMGs. Sample zip: ant upload-sample-data."/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/upload-github-release-installers.ps1"/>
+            <arg value="-Tag"/>
+            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="-WhatIf" if:true="${jaer.upload.whatif}"/>
+            <arg value="-ClobberWindows" if:true="${jaer.upload.clobberWindows}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/upload-github-release-installers.sh"/>
+            <arg value="--tag"/>
+            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="--what-if" if:true="${jaer.upload.whatif}"/>
+            <arg value="--clobber-windows" if:true="${jaer.upload.clobberWindows}"/>
+        </exec>
+    </target>
+
+    <target name="upload-installers-clobber-windows"
+            description="DO NOT USE after Azure signed. Uploads local unsigned Windows exe over the GitHub asset.">
+        <antcall target="upload-installers">
+            <param name="jaer.upload.clobberWindows" value="true"/>
+        </antcall>
+    </target>
+
+    <target name="upload-sample-data-current" depends="checkos,pack-sample-data"
+            description="Pack recordings and put jaer-sample-data.zip on GitHub Release sample-data-current (never Latest).">
+        <echo message="Uploading jaer-sample-data.zip to GitHub Release sample-data-current (never Latest, whatif=${jaer.upload.whatif})."/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/upload-sample-data-current.ps1"/>
+            <arg value="-WhatIf" if:true="${jaer.upload.whatif}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/upload-sample-data-current.sh"/>
+            <arg value="--what-if" if:true="${jaer.upload.whatif}"/>
+        </exec>
+    </target>
+
+    <target name="upload-sample-data" depends="checkos,-resolve-upload-tag"
+            description="WebP thumbs, pack jaer-sample-data.zip, upload to GitHub Release (needs gh).">
+        <echo message="Uploading sample data for tag ${jaer.upload.tag.effective} (whatif=${jaer.upload.whatif})."/>
+        <antcall target="make-sample-data-previews">
+            <param name="jaer.sampleData.previews.optional" value="true"/>
+        </antcall>
+        <antcall target="pack-sample-data"/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/upload-github-release-sample-data.ps1"/>
+            <arg value="-Tag"/>
+            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="-WhatIf" if:true="${jaer.upload.whatif}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/upload-github-release-sample-data.sh"/>
+            <arg value="--tag"/>
+            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="--what-if" if:true="${jaer.upload.whatif}"/>
+        </exec>
+    </target>
+
+    <property name="jaer.asset.downloads.tag" value=""/>
+    <property name="jaer.asset.downloads.limit" value="50"/>
+    <property name="jaer.asset.downloads.all" value="false"/>
+
+    <target name="count-asset-downloads" depends="checkos"
+            description="Print GitHub Release asset download counts (needs gh auth).">
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/count-asset-downloads.ps1"/>
+            <arg value="-Tag"/>
+            <arg value="${jaer.asset.downloads.tag}"/>
+            <arg value="-Limit"/>
+            <arg value="${jaer.asset.downloads.limit}"/>
+            <arg value="-AllAssets"/>
+            <arg value="${jaer.asset.downloads.all}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/count-asset-downloads.sh"/>
+            <arg value="--tag"/>
+            <arg value="${jaer.asset.downloads.tag}"/>
+            <arg value="--limit"/>
+            <arg value="${jaer.asset.downloads.limit}"/>
+            <arg value="--all=${jaer.asset.downloads.all}"/>
+        </exec>
+    </target>
+
+    <target name="create-draft-release" depends="checkos,-load-version"
+            unless="skip.github.draft"
+            description="git tag VERSION.txt at HEAD, push, GitHub draft Release (needs gh). Skip: -Dskip.github.draft=true">
+        <echo message="Creating git tag ${jaer.version} and GitHub draft Release (not Latest until published)."/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/create-draft-github-release.ps1"/>
+            <arg value="-Tag"/>
+            <arg value="${jaer.version}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/create-draft-github-release.sh"/>
+            <arg value="--tag"/>
+            <arg value="${jaer.version}"/>
+        </exec>
+    </target>
+
+    <target name="upload-release-notes-media" depends="checkos,-resolve-upload-tag"
+            description="Upload webp: comment files to GitHub user-attachments and rewrite notes. Dry run: -Djaer.upload.whatif=true">
+        <echo message="Uploading release-notes WebP for tag ${jaer.upload.tag.effective} (whatif=${jaer.upload.whatif})."/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/upload-release-notes-media.ps1"/>
+            <arg value="-Tag"/>
+            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="-WhatIf" if:true="${jaer.upload.whatif}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/upload-release-notes-media.sh"/>
+            <arg value="--tag"/>
+            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="--what-if" if:true="${jaer.upload.whatif}"/>
+        </exec>
+    </target>
+
+    <target name="upload-release-notes" depends="upload-release-notes-media"
+            description="Upload webp comment media, then set GitHub Release body from notes (gh).">
+        <property name="jaer.release.notes.file"
+                  value="${basedir}/release-notes/jaer-${jaer.upload.tag.effective}-release-notes.md"/>
+        <available file="${jaer.release.notes.file}" property="jaer.release.notes.exists"/>
+        <fail unless="jaer.release.notes.exists"
+              message="Missing ${jaer.release.notes.file}"/>
+        <condition property="jaer.upload.skip.body">
+            <istrue value="${jaer.upload.whatif}"/>
+        </condition>
+        <antcall target="-gh-release-edit-notes"/>
+    </target>
+
+    <target name="-gh-release-edit-notes" unless="jaer.upload.skip.body">
+        <exec executable="gh" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg value="release"/>
+            <arg value="edit"/>
+            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="--notes-file"/>
+            <arg value="${jaer.release.notes.file}"/>
+        </exec>
+        <echo message="Set GitHub Release ${jaer.upload.tag.effective} body from ${jaer.release.notes.file}"/>
+    </target>
+
+    <target name="release"
+            description="Removed. Use macos-build-notarize, azure-sign-ci, release-linux, create-draft-release.">
+        <fail><![CDATA[
+ant release is removed.
+
+It built all-OS media (unsigned Windows, and unsigned Mac off the Mini), tagged VERSION.txt,
+and made it too easy to clobber Azure-signed Windows and Mini-notarized Mac GitHub assets.
+
+Use instead:
+  Mac DMGs:     ant macos-build-notarize          (Mini only)
+  Windows exe:  ant azure-sign-ci
+  Linux .sh:    ant release-linux
+  Git tag:      ant create-draft-release
+  Upload Mac:   Mini: ant upload-installers
+                (skips Windows exe; skips Mac DMGs unless this host is macOS)
+  Sample zip:   ant upload-sample-data
+  Notes:        ant upload-release-notes
+
+Local all-OS smoke media (dev compression): ant install4j
+Do not ant upload-installers-clobber-windows after Azure has signed.
+
+See docs/README-releasing-tagging.md
+]]></fail>
+    </target>
+
+    <target name="release-linux"
+            depends="-load-version,generate-splash,-sync-install4j-version,clean,jar,-run-install4jc-linux"
+            description="clean/jar + Unix .sh and Linux .deb (production compression). No git tag.">
+        <echo message="${line.separator}Linux install4j media finished for ${jaer.version}."/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_unix_*.sh and jAER_linux-amd64_*.deb"/>
+        <echo message="Did not git tag. GitHub assets need a tag: ant create-draft-release, then ant upload-installers"/>
+        <echo message="See docs/README-releasing-tagging.md"/>
+    </target>
+
+    <target name="release-windows-ci"
+            depends="-load-version,generate-splash,-sync-install4j-version,clean,jar,-run-install4jc-windows"
+            description="Non-interactive Windows-only install4j media for Azure / SignPath CI (no confirm prompt).">
+        <echo message="${line.separator}Windows install4j media build finished for ${jaer.version}."/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_windows-x64_*.exe"/>
+        <echo message="See docs/README-releasing-tagging.md (Azure Artifact Signing)."/>
+    </target>
+
+    <target name="azure-sign-ci"
+            description="Trigger GitHub Actions Azure Artifact Signing for Windows (gh workflow run).">
+        <exec executable="gh" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg value="workflow"/>
+            <arg value="run"/>
+            <arg value="build-win-sign.yml"/>
+        </exec>
+        <echo message="Started Build Windows (sign). Watch: gh run watch"/>
+        <echo message="Download artifact jaer-windows-azure-signed. Do not ant upload-installers-clobber-windows over it."/>
+    </target>
 
     <target name="jaer-sign-jar" depends="jar">
         <echo message="Self-signing jar"/>
         <signjar jar="${dist.jar}" alias="jaer" keystore="keystore" storepass="jaerjaer"/>
+    </target>
+
+    <!-- Empty default; command-line -Djaer.install.dir=... overrides. Windows Program Files
+         copy is elevated via scripts/replace-installed-jaer-jar.ps1 (UAC / -Verb RunAs). -->
+    <property name="jaer.install.dir" value=""/>
+
+    <target name="-require-dist-jar" depends="init">
+        <available file="${dist.jar}" property="dist.jar.exists"/>
+        <fail unless="dist.jar.exists"
+              message="Missing ${dist.jar}. Build it first: ant jar   or   ant jar-fast"/>
+        <available file="${jaer.install4j.project}" property="jaer.install4j.exists"/>
+        <fail unless="jaer.install4j.exists" message="install4j/jaer.install4j not found"/>
+    </target>
+
+    <!-- VS Code/Cursor ignore .vscode/keybindings.json. Merge F5 / Ctrl+F5 into
+         this machine's user keybindings. Default editor=cursor; also code|both. -->
+    <property name="jaer.shortcut.editor" value="cursor"/>
+    <property name="jaer.website.port" value="8080"/>
+
+    <target name="-compile-install-jaer-run-shortcut-tool" depends="init">
+        <mkdir dir="${build.dir}/tools"/>
+        <javac srcdir="${basedir}/scripts"
+               includes="InstallJaerRunShortcut.java"
+               destdir="${build.dir}/tools"
+               includeantruntime="false"
+               release="11">
+            <compilerarg value="-Xlint:-options"/>
+        </javac>
+    </target>
+
+    <target name="install-jaer-run-shortcut" depends="-compile-install-jaer-run-shortcut-tool"
+            description="Once per computer: F5 in Cursor runs the jAER: ant run task. VS Code: -Djaer.shortcut.editor=both">
+        <java classname="InstallJaerRunShortcut"
+              classpath="${build.dir}/tools"
+              fork="true"
+              failonerror="true">
+            <arg value="${jaer.shortcut.editor}"/>
+        </java>
+    </target>
+
+    <target name="website" depends="checkos"
+            description="Bake website/latest.json, serve website/ locally, open the default browser">
+        <echo message="Landing page preview at http://127.0.0.1:${jaer.website.port}/  (Ctrl+C to stop)"/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <env key="JAER_WEBSITE_PORT" value="${jaer.website.port}"/>
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/website-preview.ps1"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <env key="JAER_WEBSITE_PORT" value="${jaer.website.port}"/>
+            <arg file="${basedir}/scripts/website-preview.sh"/>
+        </exec>
+    </target>
+
+    <target name="replace-installed-jar" depends="jar-fast,-require-dist-jar,checkos"
+            description="Rebuild dist/jAER.jar (jar-fast) and copy it over the install4j install (Windows UAC; macOS folder install).">
+        <echo message="Replacing install4j jAER.jar with ${dist.jar} (rebuilt by jar-fast)"/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <env key="JAER_INSTALL_DIR" value="${jaer.install.dir}"/>
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/replace-installed-jaer-jar.ps1"/>
+            <arg value="-SourceJar"/>
+            <arg file="${dist.jar}"/>
+            <arg value="-Install4jProject"/>
+            <arg file="${jaer.install4j.project}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <env key="JAER_INSTALL_DIR" value="${jaer.install.dir}"/>
+            <arg file="${basedir}/scripts/replace-installed-jaer-jar.sh"/>
+            <arg file="${dist.jar}"/>
+            <arg file="${jaer.install4j.project}"/>
+        </exec>
     </target>
 </project>

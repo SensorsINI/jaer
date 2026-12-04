@@ -20,8 +20,11 @@ import net.sf.jaer.aemonitor.AEMonitorInterface;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.aemonitor.EventRaw;
 import net.sf.jaer.chip.AEChip;
+import net.sf.jaer.hardwareinterface.CompositeHardwareInterface;
+import net.sf.jaer.hardwareinterface.HardwareInterface;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 import net.sf.jaer.hardwareinterface.usb.ReaderBufferControl;
+import net.sf.jaer.hardwareinterface.usb.UsbAsyncBulkReaderLifecycle;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.CypressFX2;
 /**
  * A hardware interface to two stereo pair sensors.
@@ -41,7 +44,7 @@ from the devices owing to buffering.
  *
  * @author tobi
  */
-public class StereoPairHardwareInterface implements AEMonitorInterface,ReaderBufferControl,PropertyChangeListener{
+public class StereoPairHardwareInterface implements AEMonitorInterface,ReaderBufferControl,PropertyChangeListener, CompositeHardwareInterface {
     private PropertyChangeSupport support = new PropertyChangeSupport(this);
     protected AEChip chip;
     private AEMonitorInterface aemonLeft;
@@ -94,6 +97,11 @@ public class StereoPairHardwareInterface implements AEMonitorInterface,ReaderBuf
 
     public void setAemonRight (AEMonitorInterface aemonRight){
         this.aemonRight = aemonRight;
+    }
+
+    @Override
+    public HardwareInterface[] getComponentInterfaces() {
+        return new HardwareInterface[] { aemonLeft, aemonRight };
     }
 
     /**
@@ -409,6 +417,26 @@ public class StereoPairHardwareInterface implements AEMonitorInterface,ReaderBuf
         ( (ReaderBufferControl)getAemonRight() ).setNumBuffers(numBuffers);
     }
 
+    @Override
+    public boolean isUsbBufferReconfigPending() {
+        if (!hasBufferControl()) {
+            return false;
+        }
+        boolean pending = ((ReaderBufferControl) getAemonLeft()).isUsbBufferReconfigPending();
+        if (getAemonRight() instanceof ReaderBufferControl) {
+            pending |= ((ReaderBufferControl) getAemonRight()).isUsbBufferReconfigPending();
+        }
+        return pending;
+    }
+
+    @Override
+    public UsbAsyncBulkReaderLifecycle.Status getUsbBufferConfigStatus() {
+        if (!hasBufferControl()) {
+            return null;
+        }
+        return ((ReaderBufferControl) getAemonLeft()).getUsbBufferConfigStatus();
+    }
+
     /** sets both eyes to acquire events */
     public void setEventAcquisitionEnabled (boolean enable) throws HardwareInterfaceException{
 //        log.info("Stereo setEventAcquisitionEnabled="+enable);
@@ -463,11 +491,27 @@ public class StereoPairHardwareInterface implements AEMonitorInterface,ReaderBuf
     }
 
     public void close (){
+        stopUsbReadersQuiet(getAemonLeft());
+        stopUsbReadersQuiet(getAemonRight());
+        releaseAbandoned(getAemonLeft());
+        releaseAbandoned(getAemonRight());
         if ( getAemonLeft() != null ){
             getAemonLeft().close();
         }
         if ( getAemonRight() != null ){
             getAemonRight().close();
+        }
+    }
+
+    private static void stopUsbReadersQuiet(AEMonitorInterface aemon) {
+        if (aemon instanceof net.sf.jaer.hardwareinterface.usb.cypressfx2libusb.CypressFX2 fx2) {
+            fx2.stopUsbReadersWithoutNativeClose();
+        }
+    }
+
+    private static void releaseAbandoned(AEMonitorInterface aemon) {
+        if (aemon instanceof net.sf.jaer.hardwareinterface.usb.cypressfx2libusb.CypressFX2 fx2) {
+            fx2.releaseAbandonedNativeHandle();
         }
     }
 
@@ -479,7 +523,12 @@ public class StereoPairHardwareInterface implements AEMonitorInterface,ReaderBuf
         addSupport(aemonLeft);
         addSupport(aemonRight);
         getAemonLeft().open();
-        getAemonRight().open();
+        try {
+            getAemonRight().open();
+        } catch (HardwareInterfaceException e) {
+            getAemonLeft().close();
+            throw e;
+        }
         resetTimestamps(); // tobi added to synchronize two inputs on open
 
     }
@@ -545,7 +594,7 @@ public class StereoPairHardwareInterface implements AEMonitorInterface,ReaderBuf
      * <p>
      * Setting this flag true will save substantial computation and decrease the average
      * latency, but
-     * Playback of logged data will likely not work well since there is an
+     * Playback of recorded data will likely not work well since there is an
      * integral (and natural) assumption that time increases monotonically
      * in much of jAER event processing.
      * 

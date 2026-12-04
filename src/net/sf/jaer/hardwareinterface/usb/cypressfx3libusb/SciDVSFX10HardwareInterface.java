@@ -10,13 +10,10 @@ package net.sf.jaer.hardwareinterface.usb.cypressfx3libusb;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-import javax.swing.SwingWorker;
 
 import org.usb4java.Device;
-import org.usb4java.LibUsb;
 
 import eu.seebetter.ini.chips.davis.DavisConfig;
-import li.longi.USBTransferThread.USBTransferThread;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 
@@ -93,6 +90,8 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 
 	protected SciDVSFX10HardwareInterface(final Device device) {
 		super(device);
+		// Transfer sizing of this board only; the shared CypressFX3 preferences are not touched.
+		setSessionUsbBuffers(usbBufferBytes, usbBuffers);
 	}
 
 	@Override
@@ -107,6 +106,7 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 	public void setUsbBuffers(final int n) {
 		usbBuffers = Math.max(2, n);
 		CypressFX3.prefs.putInt("SciDVSFX10.usbBuffers", usbBuffers);
+		setSessionUsbBuffers(usbBufferBytes, usbBuffers);
 	}
 
 	public int getUsbBufferBytes() {
@@ -116,6 +116,7 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 	public void setUsbBufferBytes(final int n) {
 		usbBufferBytes = Math.max(16384, n & ~1023);
 		CypressFX3.prefs.putInt("SciDVSFX10.usbBufferBytes", usbBufferBytes);
+		setSessionUsbBuffers(usbBufferBytes, usbBuffers);
 	}
 
 	/** Reads the 32-byte statistics block (request 0xC4) as 8 little-endian uint32 words. */
@@ -285,42 +286,30 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 			return decoder;
 		}
 
-		/** Same as the base AEReader.startThread(), on endpoint 0x81 with the FX10 transfer sizing. */
+		/** The event stream of this board is on endpoint 0x81. */
 		@Override
-		public void startThread() {
-			if (!isOpen()) {
-				try {
-					open();
-				}
-				catch (final HardwareInterfaceException e) {
-					CypressFX3.log.warning(e.toString());
-				}
+		protected byte dataEndpointAddress() {
+			return SciDVSFX10HardwareInterface.FX10_DATA_ENDPOINT_ADDRESS;
+		}
+
+		/**
+		 * Called by the base AEReader.startThread() before every new transfer
+		 * session: a new session starts on a word boundary.
+		 */
+		@Override
+		protected void resetDecodeState() {
+			if (converter != null) {
+				converter.reset();
 			}
-			converter.reset();
-			CypressFX3.log.info("Starting SciDVSFX10 reader on EP 0x81: " + usbBuffers + " x " + usbBufferBytes + " bytes in flight");
-			usbTransfer = new USBTransferThread(deviceHandle, SciDVSFX10HardwareInterface.FX10_DATA_ENDPOINT_ADDRESS,
-				LibUsb.TRANSFER_TYPE_BULK, new ProcessAEData(), usbBuffers, usbBufferBytes, null, null, new Runnable() {
-					@Override
-					public void run() {
-						final SwingWorker<Void, Void> shutdownWorker = new SwingWorker<Void, Void>() {
-							@Override
-							public Void doInBackground() {
-								close();
-								return (null);
-							}
-						};
-						shutdownWorker.execute();
-					}
-				});
-			usbTransfer.setName("SciDVSFX10AEReaderThread");
-			usbTransfer.start();
-			getSupport().firePropertyChange("readerStarted", false, true);
+			CypressFX3.log.info("Starting SciDVSFX10 reader on EP 0x81: " + getNumBuffers() + " x " + getFifoSize()
+				+ " bytes in flight");
 		}
 
 		@Override
-		public void stopThread() {
-			super.stopThread();
+		public boolean stopThread() {
+			final boolean stopped = super.stopThread();
 			CypressFX3.log.info("SciDVSFX10 reader stopped: " + streamSummary());
+			return stopped;
 		}
 
 		/** Host-side counters of the stream (converter and decoder). */

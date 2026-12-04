@@ -19,7 +19,9 @@ import java.awt.event.ActionListener;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.MouseListener;
 import java.awt.event.MouseMotionListener;
+import java.awt.event.MouseWheelListener;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferStrategy;
 import java.awt.image.BufferedImage;
@@ -28,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Observable;
 import java.util.Observer;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 import java.util.prefs.Preferences;
 
@@ -36,15 +39,22 @@ import javax.swing.JComponent;
 import javax.swing.JMenu;
 import javax.swing.JRadioButtonMenuItem;
 
+import net.sf.jaer.Welcome;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.chip.Chip2D;
+import net.sf.jaer.eventprocessing.CanvasLeftDragClaim;
 import net.sf.jaer.eventprocessing.EventFilter;
 import net.sf.jaer.eventprocessing.FilterChain;
+import net.sf.jaer.hardwareinterface.HardwareInterface;
+import net.sf.jaer.util.DrawGL;
+import net.sf.jaer.util.NvidiaDriverMismatch;
+import net.sf.jaer.util.StartupProfiler;
 
 import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
 import com.jogamp.opengl.GLAutoDrawable;
 import com.jogamp.opengl.GLCapabilities;
+import com.jogamp.opengl.GLContext;
 import com.jogamp.opengl.GLEventListener;
 import com.jogamp.opengl.GLException;
 import com.jogamp.opengl.GLProfile;
@@ -105,6 +115,8 @@ public class ChipCanvas implements GLEventListener, Observer {
     private Chip2D chip;
     protected final int colorScale = 255;
     protected GLCanvas glCanvas;
+    /** True while {@link #display} is inside OpenGL. Acquisition mode skips a new paint when this is set. */
+    private final AtomicBoolean glDisplayActive = new AtomicBoolean();
     protected GLU glu; // instance this if we need glu calls on context
     protected GLUT glut = null;
     protected Logger log = Logger.getLogger("net.sf.jaer");
@@ -123,6 +135,17 @@ public class ChipCanvas implements GLEventListener, Observer {
 
     protected static final Color selectedPixelColor = Color.blue;
     protected GLUquadric selectedQuad;
+    /** Reference chip max dimension (Davis346 width) for selected-pixel marker scaling. */
+    private static final int SPIKE_MARKER_REF_MAX_SIZE = 346;
+    /** TextRenderer atlas size (screen glyph resolution); drawing scale sets chip-pixel size. */
+    private static final int SPIKE_MARKER_FONT_ATLAS = 24;
+    /** Target text height in chip pixels on Davis346 (matches annotation heuristics). */
+    private static final float SPIKE_MARKER_TEXT_CHIP_PX_REF = 8f;
+    /** Chip-size scale relative to Davis346; computed once when size is known. */
+    private float spikeMarkerScale = 1f;
+    /** draw3D scale so text height ≈ {@link #SPIKE_MARKER_TEXT_CHIP_PX_REF} * spikeMarkerScale. */
+    private float spikeMarkerTextDrawScale = SPIKE_MARKER_TEXT_CHIP_PX_REF / SPIKE_MARKER_FONT_ATLAS;
+    private TextRenderer spikeMarkerTextRenderer = null;
     public BufferStrategy strategy;
     /**
      * the translation of the actual chip drawing area in the glCanvas, in
@@ -157,16 +180,83 @@ public class ChipCanvas implements GLEventListener, Observer {
     // chip fills glCanvas space
     private float ZCLIP = 1;
     private TextRenderer renderer = null;
+    /**
+     * Pause JOGL while the AEViewer is dragged or resized (NVIDIA SIGSEGV in
+     * {@code TextRenderer} {@code glDrawArrays} when the window crosses screens
+     * on Linux).
+     */
+    private static final int WINDOW_GEOMETRY_SETTLE_MS = 250;
+    private volatile long suppressGlUntilMs;
+    private volatile GraphicsDevice lastGraphicsDevice;
+    private javax.swing.Timer windowGeometrySettleTimer;
+    /**
+     * Welcome overlay lines set by {@link AEViewer#setWelcomeOverlay(String[])}.
+     * {@code null} means use {@link Welcome#linesFor(AEViewer)}; empty means do
+     * not draw (cleared).
+     */
+    private volatile String[] welcomeOverlayLines;
+
+    /** USB link overlay after a live camera open (cleared after {@link #USB_LINK_OVERLAY_MS}). */
+    private volatile String usbLinkOverlayText;
+    private volatile long usbLinkOverlayUntilMs;
+    public static final long USB_LINK_OVERLAY_MS = 3_000L;
 
     private Point mdStPt = null; // start point of drag in screen coordinates
     private Vec drStPx = null; // start point of drag in px, arb origin
     private Point origin3dMouseDragStartPoint = new Point(0, 0);
+    /** While true, 3D display methods may render axes only (no events) during drag. */
+    private boolean interactionPreview3d = false;
+    /**
+     * After this idle time (ms) during a 3D mouse drag, events and labels are
+     * drawn again. Restarted on every drag motion. Increase if full frames
+     * stutter while rotating; decrease for snappier preview.
+     */
+    public static final int INTERACTION_PREVIEW_PAUSE_MS = 150;
+    private javax.swing.Timer interactionPreview3dPauseTimer;
 
     /**
      * Flag to disable annotation for methods such as data file preview in file
      * choosers
      */
     protected boolean annotationEnabled = true;
+
+    /**
+     * Optional GLCanvas to reuse for the next {@link #ChipCanvas(Chip2D)} on this
+     * thread. Avoids constructing a second JOGL canvas during AEChip switch
+     * (Intel Arc crashes in {@code SetPixelFormat} if a second canvas is created).
+     */
+    private static final ThreadLocal<GLCanvas> GL_CANVAS_TO_ADOPT = new ThreadLocal<>();
+
+    /**
+     * Supply a GLCanvas for the next ChipCanvas constructed on this thread.
+     * Cleared automatically when consumed (or pass null to clear).
+     */
+    public static void setGlCanvasToAdopt(final GLCanvas canvas) {
+        if (canvas == null) {
+            GL_CANVAS_TO_ADOPT.remove();
+        } else {
+            GL_CANVAS_TO_ADOPT.set(canvas);
+        }
+    }
+
+    /**
+     * When true, {@link ChipCanvas} skips creating a {@code GLCanvas}. Used by
+     * file-dialog preview to instantiate a matching {@link AEChip} without a
+     * second OpenGL context (Intel Arc {@code SetPixelFormat} crash).
+     */
+    private static final ThreadLocal<Boolean> PREVIEW_HEADLESS = new ThreadLocal<>();
+
+    public static void beginPreviewHeadless() {
+        PREVIEW_HEADLESS.set(Boolean.TRUE);
+    }
+
+    public static void endPreviewHeadless() {
+        PREVIEW_HEADLESS.remove();
+    }
+
+    public static boolean isPreviewHeadless() {
+        return Boolean.TRUE.equals(PREVIEW_HEADLESS.get());
+    }
 
     /**
      * Creates a new instance of ChipCanvas
@@ -180,45 +270,50 @@ public class ChipCanvas implements GLEventListener, Observer {
         origin3dx = prefs.getInt("ChipCanvas.origin3dx", 0);
         origin3dy = prefs.getInt("ChipCanvas.origin3dy", 0);
         pwidth = prefs.getInt("ChipCanvas.pwidth", 512);
+        updateSpikeMarkerScale();
 
-        // make the glCanvas
+        if (isPreviewHeadless()) {
+            glCanvas = null;
+            chip.addObserver(this);
+            return;
+        }
+
+        final boolean reusedGlCanvas;
+        // make the glCanvas (or reuse one from AEChip switch — never create a second)
         try {
+            final GLCanvas adopt = GL_CANVAS_TO_ADOPT.get();
+            GL_CANVAS_TO_ADOPT.remove();
+            if (adopt != null) {
+                reusedGlCanvas = true;
+                log.info("Reusing existing GLCanvas for " + chip.getName()
+                        + " (avoids second OpenGL SetPixelFormat on this GPU)");
+                glCanvas = adopt;
+                glCanvas.setAutoSwapBufferMode(true);
+            } else {
+                reusedGlCanvas = false;
+                // Do not construct ChipCanvas from file-dialog preview (ChipDataFilePreview): a
+                // second GLCanvas crashes Intel Arc (igxelpgicd64.dll) in SetPixelFormat or in
+                // TextRenderer glDrawArrays while the welcome overlay paints.
 //            final GLProfile glp = GLProfile.getMaxProgrammable(true);//GLProfile.getDefault(); //getGL2ES1(); // getMaxProgrammable(true);// FixedFunc(true);
 //            final GLProfile glp = GLProfile.getGL2ES1(); // getMaxProgrammable(true);// FixedFunc(true);
 //            final GLProfile glp = GLProfile.get(GLProfile.GL2); // getMaxProgrammable(true);// FixedFunc(true);
 //            final GLProfile glp = GLProfile.get(GLProfile.GL3bc); // getMaxProgrammable(true);// FixedFunc(true);
             log.info("""
                      Getting GLProfile with GLProfile.getDefault()
-                      If this throws access violotion outside the JVM, and in atio6axx.dll driver, then it may be your AMD graphics driver.
+                      If this throws access violation outside the JVM (atio6axx.dll / igxelpgicd64.dll), it may be your GPU driver.
                       If you are running dual display on laptop, try starting with only main laptop display.
                       Try to enable use of discrete Nvidia GPU.""");
+            StartupProfiler.mark("ChipCanvas GLProfile.getDefault start");
             final GLProfile glp = GLProfile.getDefault();
+            StartupProfiler.mark("ChipCanvas GLProfile.getDefault end");
 //            final GLProfile glp = GLProfile.get(GLProfile.GL2ES2);
             final GLCapabilities caps = new GLCapabilities(glp);
             caps.setDoubleBuffered(true);
+            StartupProfiler.mark("ChipCanvas new GLCanvas start");
             glCanvas = new GLCanvas(caps);
+            StartupProfiler.mark("ChipCanvas new GLCanvas end");
             glCanvas.setAutoSwapBufferMode(true);
-//            if (SystemUtils.IS_OS_WINDOWS) {
-//                List<GLCapabilitiesImmutable> capsAvailable = GLDrawableFactory.getDesktopFactory()
-//                        .getAvailableCapabilities(null);
-//                GLCapabilitiesImmutable chosenGLCaps = null;
-//                int listnum = 0;
-//                if (capsAvailable != null) {
-//                    for (GLCapabilitiesImmutable cap : capsAvailable) {
-//                        log.info("GLCapabilitiesImmutable #" + listnum + " is " + cap.toString());
-//                        if (chosenGLCaps == null) {
-//                            chosenGLCaps = cap;
-//                        }
-//                        if (listnum++ >= 0) {
-//                            break;
-//                        }
-//                    }
-//                }
-//
-//                glCanvas = new GLCanvas(chosenGLCaps);
-//            } else {
-//                glCanvas = new GLCanvas();
-//            }
+            }
 
             if (glCanvas == null) {
                 // Failed to init OpenGL, exit system!
@@ -233,11 +328,20 @@ public class ChipCanvas implements GLEventListener, Observer {
              * GL_VERSION: 2.1 Chromium 1.9
              * OpenGL Warning: No pincher, please call crStateSetCurrentPointers() in your SPU
              */
+        } catch (final GLException e) {
+            // apt upgraded userspace NVIDIA libraries while the old kernel module
+            // is still loaded. GLXCreateNewContext fails until reboot.
+            final NvidiaDriverMismatch.Mismatch nvidia = NvidiaDriverMismatch.detect();
+            if (nvidia != null) {
+                NvidiaDriverMismatch.showRebootDialogAndExit(nvidia);
+            }
+            throw e;
         } catch (final UnsatisfiedLinkError e) {
             e.printStackTrace();
             System.err.println("java.libary.path=" + System.getProperty("java.library.path"));
             System.err.println("user.dir=" + System.getProperty("user.dir"));
             System.exit(1);
+            return;
         }
         try {
             glut = new GLUT();
@@ -255,7 +359,9 @@ public class ChipCanvas implements GLEventListener, Observer {
         // add us as listeners for the glCanvas. then when the display wants to redraw display() will be called. or we can
         // call glCanvas.display();
         glCanvas.addGLEventListener(this);
-        glCanvas.setSize(200, 200); // set a size explicitly here
+        if (!reusedGlCanvas) {
+            glCanvas.setSize(200, 200); // set a size explicitly here
+        }
         initComponents();
         chip.addObserver(this);
 
@@ -268,7 +374,7 @@ public class ChipCanvas implements GLEventListener, Observer {
         if (glCanvas != null) {
             log.info("GLCanvas=" + glCanvas.toString());
             if (glCanvas.getContext() != null) {
-                log.info("GLCanvas has GLContext=" + glCanvas.getContext().toString());
+                log.fine("GLCanvas has GLContext=" + glCanvas.getContext().toString());
             }
         }
 
@@ -375,19 +481,39 @@ public class ChipCanvas implements GLEventListener, Observer {
      * cycle to the next display method
      */
     public void cycleDisplayMethod() {
-        // find index of current display method
-        int idx = 0;
-        for (DisplayMethod m : getDisplayMethods()) {
-            if (m == getDisplayMethod()) {
-                break;
-            }
-            idx++;
+        if (getDisplayMethods().isEmpty()) {
+            return;
         }
-        idx++;
-        if (idx >= getDisplayMethods().size()) {
-            idx = 0;
-        }
+        int idx = indexOfCurrentDisplayMethod();
+        idx = (idx + 1) % getDisplayMethods().size();
         setDisplayMethod(idx);
+    }
+
+    /**
+     * Index of the active display method in {@link #getDisplayMethods()}.
+     * Matches by reference first, then by class (startup may use a duplicate
+     * instance from {@link net.sf.jaer.chip.Chip2D#getPreferredDisplayMethod()}).
+     */
+    private int indexOfCurrentDisplayMethod() {
+        final DisplayMethod current = getDisplayMethod();
+        if (current == null) {
+            return 0;
+        }
+        int i = 0;
+        for (DisplayMethod m : getDisplayMethods()) {
+            if (m == current) {
+                return i;
+            }
+            i++;
+        }
+        i = 0;
+        for (DisplayMethod m : getDisplayMethods()) {
+            if (m.getClass().equals(current.getClass())) {
+                return i;
+            }
+            i++;
+        }
+        return 0;
     }
 
     /**
@@ -463,10 +589,22 @@ public class ChipCanvas implements GLEventListener, Observer {
      * @see net.sf.jaer.graphics.DisplayMethod#setupGL which sets up GL context
      * for display methods
      */
+    public boolean isGlDisplayActive() {
+        return glDisplayActive.get();
+    }
+
     @Override
     public void display(final GLAutoDrawable drawable) {
+        if (skipGlBecauseWindowGeometry()) {
+            return;
+        }
+        if (!glDisplayActive.compareAndSet(false, true)) {
+            return;
+        }
+        try {
         final GL2 gl = drawable.getGL().getGL2();
         gl.glViewport(0, 0, drawable.getSurfaceWidth(), drawable.getSurfaceHeight());
+        resetFixedFunctionState(gl);
 
         checkGLError(gl, glu, "start of display");
 
@@ -479,34 +617,46 @@ public class ChipCanvas implements GLEventListener, Observer {
 
         getZoom().applyProjection(gl);
         checkGLError(gl, glu, "after setting projection, before displayMethod");
-        final DisplayMethod m = getDisplayMethod();
-        if (m == null) {
-            log.warning("null display method for chip " + getChip());
-        } else {
+        if (shouldSkipChipDisplay()) {
+            // Blank canvas only: do not run DisplayMethod (APS pixmap, DVS texture,
+            // IMU overlay, frame markers) or filter annotations. Overlay names the
+            // filter that requested the skip.
+            gl.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             gl.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT);
-            gl.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-            m.display(drawable);
-//                glCanvas.swapBuffers();
-//                glCanvas.swapBuffers();
-        }
-        // checkGLError(gl, glu, "after " + getDisplayMethod() + ".display()");
-        checkGLError(gl, glu, "after DisplayMethod.display()");
-        showSpike(gl);
-        annotate(drawable);
-        checkGLError(gl, glu, "after FrameAnnotator (EventFilter) annotations");
-        if ((getChip() instanceof AEChip) && (((AEChip) chip).getFilterChain() != null)
-                && (((AEChip) chip).getFilterChain().getProcessingMode() == FilterChain.ProcessingMode.ACQUISITION)) {
-            if (renderer == null) {
-                renderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, 24), true, true);
-                renderer.setUseVertexArrays(false);
+        } else {
+            final DisplayMethod m = getDisplayMethod();
+            if (m == null) {
+                log.warning("null display method for chip " + getChip());
+            } else {
+                gl.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT);
+                gl.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                try {
+                    m.display(drawable);
+                } catch (ArrayIndexOutOfBoundsException e) {
+                    // ViewLoop renderer and GL display both iterate chip.getLastData();
+                    // a shared iterator cursor used to walk off EventPacket.elementData (issue 60).
+                    log.log(Level.WARNING, "DisplayMethod.display ArrayIndexOutOfBoundsException: {0}", e.toString());
+                }
             }
-            renderer.begin3DRendering();
-            renderer.setColor(0, 0, 1, 0.8f);
-            final String s = "Real-time mode - raw data shown here";
-            final Rectangle2D r = renderer.getBounds(s);
-            renderer.draw3D(s, 1f, 1f, 0f, (float) (chip.getSizeX() / 2 / r.getWidth()));
-            renderer.end3DRendering();
+            checkGLError(gl, glu, "after DisplayMethod.display()");
+            showSpike(gl);
+            try {
+                annotate(drawable);
+            } catch (OutOfMemoryError e) {
+                net.sf.jaer.util.MemoryDiagnostics.logOomContext(log, "OutOfMemoryError during FrameAnnotator annotations:", e);
+                throw e;
+            }
+            checkGLError(gl, glu, "after FrameAnnotator (EventFilter) annotations");
         }
+        drawAcquisitionOverlayIfNeeded(drawable);
+        drawRecordingOverlayIfNeeded(drawable);
+        drawBackwardsPlaybackOverlayIfNeeded(drawable);
+        drawFrozenTimestampOverlayIfNeeded(drawable);
+        drawRemoteOutputOverlaysIfNeeded(drawable);
+        drawSliderSeekTimeOverlayIfNeeded(drawable);
+        drawSkipChipRenderingOverlayIfNeeded(drawable);
+        drawWelcomeOverlayIfNeeded(drawable);
+        drawUsbLinkOverlayIfNeeded(drawable);
         gl.glFlush();
         // gl.glPopMatrix();
         checkGLError(gl, glu, "after display");
@@ -516,9 +666,596 @@ public class ChipCanvas implements GLEventListener, Observer {
             grabImage(drawable);
             grabNextImageEnabled = false;
         }
+        } finally {
+            glDisplayActive.set(false);
+        }
     }
 
     float[] rgbVec = new float[3];
+
+    /** Semi-transparent red for the Recording overlay. */
+    private static final Color RECORDING_OVERLAY_COLOR = new Color(1f, 0.12f, 0.12f, 0.55f);
+    /** Solid red for the frozen-timestamp warning. */
+    private static final Color FROZEN_TIMESTAMP_OVERLAY_COLOR = new Color(1f, 0.05f, 0.05f, 1f);
+    /** Blink period while timestamps stay frozen: on, then off. */
+    private static final int FROZEN_TIMESTAMP_OVERLAY_PERIOD_MS = 1600;
+    private static final int FROZEN_TIMESTAMP_OVERLAY_ON_MS = 1000;
+
+    /**
+     * Pale blue matching {@link PlaybackPositionSlider} rate fill
+     * ({@code 30,110,200}), for the press-slide time overlay.
+     */
+    private static final Color SLIDER_SEEK_OVERLAY_COLOR = new Color(0.55f, 0.80f, 1f);
+
+    /**
+     * Acquisition mode label just under the chip, left aligned, white with a
+     * drop shadow. Hidden unless the filter preference is on; that same flag
+     * gates the rate samples.
+     */
+    private void drawAcquisitionOverlayIfNeeded(final GLAutoDrawable drawable) {
+        if (!(chip instanceof AEChip)) {
+            return;
+        }
+        FilterChain chain = ((AEChip) chip).getFilterChain();
+        if (chain == null
+                || chain.getProcessingMode() != FilterChain.ProcessingMode.ACQUISITION
+                || !chain.isShowAcquisitionCycleOverlay()) {
+            return;
+        }
+        String line = chain.acquisitionOverlayText();
+        if (line == null || line.isEmpty()) {
+            return;
+        }
+        GL2 gl = drawable.getGL().getGL2();
+        float fontsize = overlayFontSize(6f);
+        fontsize = DrawGL.fontSizeToFitWidth(fontsize, new String[]{line}, Math.max(8f, chip.getSizeX() * 0.95f));
+        float x = 0f;
+        float y = -DrawGL.lineHeight(fontsize) * 1.15f;
+        beginHudChipScale(gl, x, 0f);
+        DrawGL.drawStringDropShadow(fontsize, x, y, 0f, Color.white, line);
+        endHudChipScale(gl);
+    }
+
+    /**
+     * Overlay while recording: transparent red {@code Recording}, Apply Filters
+     * flag ({@link AEViewer#isRecordFilteredEventsEnabled()}), elapsed
+     * compact duration (e.g. {@code 1m37s}) and approximate file size, plus total
+     * and remaining when a recording time limit is set, free disk space (refreshed
+     * about every 5 s), and ARS skip state. Gated by {@link AEViewer#isShowRecordingOverlay()}.
+     */
+    private void drawRecordingOverlayIfNeeded(final GLAutoDrawable drawable) {
+        if (!(chip instanceof AEChip)) {
+            return;
+        }
+        AEChip aeChip = (AEChip) chip;
+        AEViewer viewer = aeChip.getAeViewer();
+        if (viewer == null) {
+            viewer = aeViewer;
+        }
+        if (viewer == null || !viewer.isShowRecordingOverlay() || !viewer.isRecordingEnabled()) {
+            return;
+        }
+        String recordingLine = viewer.isRecordingPaused() ? "Recording paused" : "Recording";
+        boolean applyFilters = viewer.isRecordFilteredEventsEnabled();
+        String applyFiltersLine = applyFilters ? "Apply filters: ON" : "Apply filters: OFF";
+        String limitText = viewer.getRecordingTimeLimitOverlayText();
+        String[] limitLines = (limitText == null || limitText.isEmpty()) ? new String[0] : limitText.split("\n");
+        try {
+            GL2 gl = drawable.getGL().getGL2();
+            float maxW = chip.getSizeX() * 0.70f;
+            // Title ("Recording") and details (elapsed, VCR, disk, ARS) are two
+            // sizes: details start at 75% of the title, then both shrink independently
+            // so the longest line of that group still fits in 70% of chip width.
+            float fontsize = overlayFontSize(7);
+            fontsize = DrawGL.fontSizeToFitWidth(fontsize, new String[]{recordingLine}, maxW);
+            float limitFontsize = Math.max(DrawGL.MIN_FONT_SIZE, fontsize * 0.75f);
+            String[] detailLines = new String[1 + limitLines.length];
+            detailLines[0] = applyFiltersLine;
+            System.arraycopy(limitLines, 0, detailLines, 1, limitLines.length);
+            limitFontsize = DrawGL.fontSizeToFitWidth(limitFontsize, detailLines, maxW);
+            // Title→first detail uses title size; later rows use the smaller detail size.
+            float lineSpace = fontsize * 1.6f;
+            float detailLineSpace = limitFontsize * 1.6f;
+            float xpos = getViewportCenterX();
+            float y = getViewportYAtFraction(0.92f);
+            beginHudChipScale(gl, xpos, y);
+            DrawGL.drawString(fontsize, xpos, y, .5f, RECORDING_OVERLAY_COLOR, recordingLine);
+            y -= lineSpace;
+            if (viewer.isLiveTimeshiftView()) {
+                DrawGL.drawStringDropShadow(limitFontsize, xpos, y, .5f, Color.cyan, "Timeshift");
+                y -= detailLineSpace;
+            }
+            DrawGL.drawStringDropShadow(limitFontsize, xpos, y, .5f,
+                    applyFilters ? Color.yellow : Color.lightGray, applyFiltersLine);
+            y -= detailLineSpace;
+            for (String line : limitLines) {
+                DrawGL.drawStringDropShadow(limitFontsize, xpos, y, .5f, Color.yellow, line);
+                y -= detailLineSpace;
+            }
+            endHudChipScale(gl);
+        } catch (GLException e) {
+            log.log(Level.FINE, "recording overlay: {0}", e.toString());
+        }
+    }
+
+    /** Amber reminder while file playback direction is backwards. */
+    private static final Color BACKWARDS_PLAYBACK_OVERLAY_COLOR = new Color(1f, 0.78f, 0.15f, 0.95f);
+
+    /**
+     * Stays on while the file playhead is moving backward (negative timeslice),
+     * near the top of the view. Drops toward the bottom while the recording
+     * overlay is using the top. Uses {@link AbstractAEPlayer#isPlayingForwards()}
+     * because that sign is what {@code readPacketByTime} and the clock follow.
+     * {@link AbstractAEPlayer.PlaybackDirection} can disagree after a reverse
+     * slice is re-read forward.
+     */
+    private void drawBackwardsPlaybackOverlayIfNeeded(final GLAutoDrawable drawable) {
+        AEViewer viewer = resolveAeViewer();
+        if (viewer == null || viewer.getPlayMode() != AEViewer.PlayMode.PLAYBACK) {
+            return;
+        }
+        AbstractAEPlayer player = viewer.getAePlayer();
+        if (player == null || player.isPlayingForwards()) {
+            return;
+        }
+        String line = "Backwards";
+        boolean recording = viewer.isShowRecordingOverlay() && viewer.isRecordingEnabled();
+        float yFrac = recording ? 0.12f : 0.90f;
+        try {
+            GL2 gl = drawable.getGL().getGL2();
+            float maxW = Math.max(8f, chip.getSizeX() * 0.85f);
+            float fontsize = overlayFontSize(10f);
+            fontsize = DrawGL.fontSizeToFitWidth(fontsize, new String[]{line}, maxW);
+            float xpos = getViewportCenterX();
+            float y = getViewportYAtFraction(yFrac);
+            beginHudChipScale(gl, xpos, y);
+            DrawGL.drawStringDropShadow(fontsize, xpos, y, .5f, BACKWARDS_PLAYBACK_OVERLAY_COLOR, line);
+            endHudChipScale(gl);
+        } catch (GLException e) {
+            log.log(Level.FINE, "backwards playback overlay: {0}", e.toString());
+        }
+    }
+
+    /**
+     * Blinks a red {@code Timestamps frozen} caption while
+     * {@link AEViewer#isEventTimestampsFrozen()} is set. On for
+     * {@link #FROZEN_TIMESTAMP_OVERLAY_ON_MS} of each
+     * {@link #FROZEN_TIMESTAMP_OVERLAY_PERIOD_MS}.
+     */
+    private void drawFrozenTimestampOverlayIfNeeded(final GLAutoDrawable drawable) {
+        AEViewer viewer = resolveAeViewer();
+        if (viewer == null || !viewer.isEventTimestampsFrozen()) {
+            return;
+        }
+        if (System.currentTimeMillis() % FROZEN_TIMESTAMP_OVERLAY_PERIOD_MS >= FROZEN_TIMESTAMP_OVERLAY_ON_MS) {
+            return;
+        }
+        String line = "Timestamps frozen";
+        try {
+            GL2 gl = drawable.getGL().getGL2();
+            float maxW = Math.max(8f, chip.getSizeX() * 0.85f);
+            float fontsize = overlayFontSize(10f);
+            fontsize = DrawGL.fontSizeToFitWidth(fontsize, new String[]{line}, maxW);
+            float xpos = getViewportCenterX();
+            float y = getViewportYAtFraction(0.55f);
+            beginHudChipScale(gl, xpos, y);
+            DrawGL.drawStringDropShadow(fontsize, xpos, y, .5f, FROZEN_TIMESTAMP_OVERLAY_COLOR, line);
+            endHudChipScale(gl);
+        } catch (GLException e) {
+            log.log(Level.FINE, "frozen timestamp overlay: {0}", e.toString());
+        }
+    }
+
+    /**
+     * Pale-blue time near the bottom of the chip view while the playback slider
+     * is dragged, or always during file playback if
+     * {@link AEViewer#isSliderTimeOverlayAlways()} (relative or absolute; see
+     * {@link AEViewer#isSliderTimeOverlayAbsolute()}). Analog clock (or
+     * stopwatch) at the lower-left of the viewport when
+     * {@link AEViewer#isShowAnalogClock()}, with {@code hh:mm:ss.dd} above the
+     * face and the date below; otherwise the digital caption.
+     */
+    private void drawSliderSeekTimeOverlayIfNeeded(final GLAutoDrawable drawable) {
+        AEViewer viewer = resolveAeViewer();
+        if (viewer == null) {
+            return;
+        }
+        AEViewer.SliderSeekOverlay overlay = viewer.getSliderSeekOverlay();
+        if (overlay == null || overlay.text == null || overlay.text.isEmpty()) {
+            return;
+        }
+        String text = overlay.text;
+        try {
+            GL2 gl = drawable.getGL().getGL2();
+            boolean analog = viewer.isShowAnalogClock();
+            float s = getHudChipScale();
+            if (analog) {
+                float analogRadius = overlayFontSize(33);
+                float margin = overlayFontSize(2) * s;
+                boolean analogDate = overlay.absolute && overlay.dateText != null;
+                float analogCx = getViewportXAtFraction(0f) + margin + analogRadius * s;
+                float captionFont = overlayFontSize(8 / 1.3f);
+                float dateLine = analogDate ? DrawGL.lineHeight(captionFont) : 0f;
+                float analogCy = getViewportYAtFraction(0f) + margin
+                        + (analogRadius + (analogDate ? dateLine * 1.15f : 0f)) * s;
+                beginHudChipScale(gl, analogCx, analogCy);
+                Color accent = SLIDER_SEEK_OVERLAY_COLOR;
+                Color face = new Color(0.08f, 0.10f, 0.14f, 0.62f);
+                if (overlay.absolute) {
+                    int h = overlay.hourOfDay;
+                    if (h >= 18 || h < 6) {
+                        accent = new Color(0.50f, 0.68f, 1f);
+                    } else {
+                        accent = new Color(1f, 0.92f, 0.50f);
+                    }
+                    DrawGL.drawAnalogClock(gl, analogCx, analogCy, analogRadius,
+                            overlay.hour12, overlay.minute, overlay.second, overlay.milli, accent, face);
+                    if (analogDate) {
+                        float dateX = analogCx - analogRadius;
+                        float dateY = analogCy - analogRadius - DrawGL.lineHeight(captionFont) * 1.05f;
+                        DrawGL.drawStringDropShadow(captionFont, dateX, dateY, 0f,
+                                SLIDER_SEEK_OVERLAY_COLOR, overlay.dateText);
+                    }
+                } else {
+                    DrawGL.drawAnalogStopwatch(gl, analogCx, analogCy, analogRadius,
+                            overlay.hourOfDay, overlay.minute, overlay.second, overlay.milli, accent, face);
+                }
+                if (overlay.timeText != null && !overlay.timeText.isEmpty()) {
+                    float timeY = analogCy + analogRadius + DrawGL.lineHeight(captionFont) * 0.25f;
+                    DrawGL.drawStringDropShadow(captionFont, analogCx, timeY, 0.5f,
+                            SLIDER_SEEK_OVERLAY_COLOR, overlay.timeText);
+                }
+                endHudChipScale(gl);
+                return;
+            }
+            float maxW = chip.getSizeX() * 0.92f;
+            float fontsize = sliderSeekDigitalFontSize();
+            fontsize = DrawGL.fontSizeToFitWidth(fontsize, new String[]{text}, maxW);
+            float xpos = getViewportCenterX();
+            float y = getViewportYAtFraction(0.07f);
+            beginHudChipScale(gl, xpos, y);
+            DrawGL.drawStringDropShadow(fontsize, xpos, y, .5f, SLIDER_SEEK_OVERLAY_COLOR, text);
+            endHudChipScale(gl);
+        } catch (GLException e) {
+            log.log(Level.FINE, "slider seek overlay: {0}", e.toString());
+        }
+    }
+
+    /**
+     * Chip-pixel size for the digital playback-time caption. {@link #overlayFontSize}
+     * grows with chip width so a DAVIS346 caption stays a similar fraction of the
+     * view; on a wide window (FlyBox is 2240 px across) that fraction is a banner.
+     * Keep the unzoomed on-screen size near 18 pt, and never larger than the
+     * 346-wide size.
+     */
+    private float sliderSeekDigitalFontSize() {
+        final float at346 = overlayFontSize(16f);
+        // 18 pt at 96 dpi. Clip scale is canvas pixels per chip pixel.
+        final float targetScreenPx = 18f * (96f / 72f);
+        float scale = getClipArea().getUnzoomedScale();
+        if (scale < 1e-3f) {
+            return Math.min(at346, 18f);
+        }
+        return Math.max(DrawGL.MIN_FONT_SIZE, Math.min(at346, targetScreenPx / scale));
+    }
+
+    private static final Color SKIP_RENDER_OVERLAY_COLOR = new Color(1f, 0.85f, 0.2f, 0.85f);
+
+    private AEViewer resolveAeViewer() {
+        if (chip instanceof AEChip) {
+            AEViewer v = ((AEChip) chip).getAeViewer();
+            if (v != null) {
+                return v;
+            }
+        }
+        return aeViewer;
+    }
+
+    /**
+     * True when a filter requested skip of chip pixmap rendering, or when the
+     * Welcome / opening overlay is active (WAITING, no open hardware). In both
+     * cases DisplayMethod (APS, DVS, IMU, frame markers) and annotations are
+     * omitted so the overlay is not painted over leftover events.
+     */
+    private boolean shouldSkipChipDisplay() {
+        if (isWelcomeOverlayActive()) {
+            return true;
+        }
+        AEViewer v = resolveAeViewer();
+        return v != null && v.isSkipChipRenderingRequested() && !v.isJaerAviRecordingActive();
+    }
+
+    /**
+     * Same gates as {@link #drawWelcomeOverlayIfNeeded}: WAITING, no open
+     * camera, overlay not cleared. Multiple Interface devices and in-progress
+     * USB open both use this so the chip pixmap is blank.
+     */
+    private boolean isWelcomeOverlayActive() {
+        String[] lines = welcomeOverlayLines;
+        if (lines != null && lines.length == 0) {
+            return false;
+        }
+        if (!(chip instanceof AEChip)) {
+            return false;
+        }
+        AEChip aeChip = (AEChip) chip;
+        AEViewer viewer = aeChip.getAeViewer();
+        if (viewer == null) {
+            viewer = aeViewer;
+        }
+        if (viewer == null || viewer.getPlayMode() != AEViewer.PlayMode.WAITING || viewer.isSuppressHardwareOpen()) {
+            return false;
+        }
+        if (chip.getCanvas() != null && chip.getCanvas() != this) {
+            return false;
+        }
+        HardwareInterface hw = aeChip.getHardwareInterface();
+        if (hw != null && hw.isOpen() && (viewer == null || !viewer.isCameraOpenInProgress())) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Overlay when a filter called
+     * {@link AEViewer#setSkipChipRenderingOverlay(String)}. Centered on the
+     * blank canvas so it names what is blocking the rendering update.
+     */
+    private void drawSkipChipRenderingOverlayIfNeeded(final GLAutoDrawable drawable) {
+        AEViewer viewer = resolveAeViewer();
+        if (viewer == null || viewer.isJaerAviRecordingActive()) {
+            return;
+        }
+        String text = viewer.getSkipChipRenderingOverlay();
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        String[] lines = text.split("\n", -1);
+        try {
+            GL2 gl = drawable.getGL().getGL2();
+            if (renderer == null) {
+                renderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, 36), true, true);
+                renderer.setUseVertexArrays(false);
+            }
+            float maxW = chip.getSizeX() * 0.92f;
+            float maxH = Math.max(8f, chip.getSizeY() * 0.10f);
+            float scale = Float.MAX_VALUE;
+            Rectangle2D[] bounds = new Rectangle2D[lines.length];
+            for (int i = 0; i < lines.length; i++) {
+                bounds[i] = renderer.getBounds(lines[i]);
+                if (bounds[i].getWidth() > 0) {
+                    scale = Math.min(scale, (float) (maxW / bounds[i].getWidth()));
+                }
+                if (bounds[i].getHeight() > 0) {
+                    scale = Math.min(scale, (float) (maxH / bounds[i].getHeight()));
+                }
+            }
+            if (scale == Float.MAX_VALUE || scale <= 0) {
+                scale = 0.25f;
+            }
+            float lineSpace = 0;
+            if (lines.length > 0 && bounds[0].getHeight() > 0) {
+                lineSpace = (float) bounds[0].getHeight() * scale * 1.35f;
+            }
+            float blockH = lines.length == 0 ? 0
+                    : ((lines.length - 1) * lineSpace) + (float) bounds[0].getHeight() * scale;
+            float y = getViewportCenterY() - blockH / 2f;
+            beginHudChipScale(gl);
+            renderer.begin3DRendering();
+            renderer.setColor(SKIP_RENDER_OVERLAY_COLOR);
+            for (int i = 0; i < lines.length; i++) {
+                float x = getViewportCenterX() - (float) (bounds[i].getWidth() * scale / 2f);
+                renderer.draw3D(lines[i], x, y + (lines.length - 1 - i) * lineSpace, 0, scale);
+            }
+            renderer.end3DRendering();
+            endHudChipScale(gl);
+        } catch (GLException e) {
+            log.log(Level.FINE, "skip-render overlay: {0}", e.toString());
+        }
+    }
+
+    /**
+     * Overlay while File → Remote sinks are publishing (ROS2 / Foxglove, DNN mmap, OpenCV MJPEG).
+     * Stacked from the bottom of the chip view. Gated by
+     * {@link AEViewer#isShowRosOutputOverlay()},
+     * {@link AEViewer#isShowDnnSharedMemoryOverlay()}, and
+     * {@link AEViewer#isShowOpenCvOutputOverlay()}.
+     */
+    private void drawRemoteOutputOverlaysIfNeeded(final GLAutoDrawable drawable) {
+        if (!(chip instanceof AEChip)) {
+            return;
+        }
+        AEChip aeChip = (AEChip) chip;
+        AEViewer viewer = aeChip.getAeViewer();
+        if (viewer == null) {
+            viewer = aeViewer;
+        }
+        if (viewer == null) {
+            return;
+        }
+        float y = getViewportYAtFraction(0.08f);
+        if (viewer.isShowRosOutputOverlay()) {
+            net.sf.jaer.eventio.ros2.ROSOutput ros = net.sf.jaer.eventio.ros2.ROSOutput.find(aeChip);
+            if (ros != null && ros.isFilterEnabled()) {
+                y = drawCenteredStatusOverlay(drawable, y, ros.getOverlayText());
+            }
+        }
+        if (viewer.isShowDnnSharedMemoryOverlay()) {
+            net.sf.jaer.util.avioutput.DNNOutputViaSharedMemory dnn
+                    = net.sf.jaer.util.avioutput.DNNOutputViaSharedMemory.find(aeChip);
+            if (dnn != null && dnn.isFilterEnabled()) {
+                y = drawCenteredStatusOverlay(drawable, y, dnn.getOverlayText());
+            }
+        }
+        if (viewer.isShowOpenCvOutputOverlay()) {
+            net.sf.jaer.eventio.opencv.OpenCVOutput opencv
+                    = net.sf.jaer.eventio.opencv.OpenCVOutput.find(aeChip);
+            if (opencv != null && opencv.isFilterEnabled()) {
+                y = drawCenteredStatusOverlay(drawable, y, opencv.getOverlayText());
+            }
+        }
+    }
+
+    /**
+     * Centered multi-line status text, white with drop shadow, font shrunk so
+     * the longest line fits the chip width. First line is {@code Streaming Active:}.
+     * Returns the chip-Y just above the block so another overlay can stack on top.
+     */
+    private float drawCenteredStatusOverlay(final GLAutoDrawable drawable, float yChip, String text) {
+        if (text == null || text.isEmpty()) {
+            return yChip;
+        }
+        String[] lines = ("Streaming Active:\n" + text).split("\n", -1);
+        try {
+            GL2 gl = drawable.getGL().getGL2();
+            float chipW = Math.max(1, chip.getSizeX());
+            float fontsize = overlayFontSize(12);
+            fontsize = DrawGL.fontSizeToFitWidth(fontsize, lines, chipW * 0.94f);
+            float lineSpace = fontsize * 2.2f;
+            float xpos = getViewportCenterX();
+            beginHudChipScale(gl, xpos, yChip);
+            for (int i = 0; i < lines.length; i++) {
+                float y = yChip + (lines.length - 1 - i) * lineSpace;
+                DrawGL.drawStringDropShadow(fontsize, xpos, y, .5f, Color.white, lines[i]);
+            }
+            endHudChipScale(gl);
+            return yChip + lines.length * lineSpace + chip.getSizeY() * 0.02f;
+        } catch (GLException e) {
+            log.log(Level.FINE, "status overlay: {0}", e.toString());
+            return yChip;
+        }
+    }
+
+    /**
+     * Sets centered welcome overlay lines. {@code null} restores
+     * {@link Welcome#linesFor(AEViewer)} defaults. An empty array suppresses
+     * drawing (see {@link #clearWelcomeOverlay()}).
+     * Visibility is still gated by WAITING / no-open-hardware in
+     * {@link #drawWelcomeOverlayIfNeeded}.
+     *
+     * @param lines overlay lines, {@code null} for defaults, empty to hide
+     */
+    public void setWelcomeOverlay(String[] lines) {
+        welcomeOverlayLines = lines;
+    }
+
+    /**
+     * Stops drawing the welcome overlay even while WAITING.
+     */
+    public void clearWelcomeOverlay() {
+        welcomeOverlayLines = new String[0];
+    }
+
+    /**
+     * Lines that will be drawn (defaults from {@link Welcome} if none were set).
+     *
+     * @return overlay lines, never {@code null}; empty if cleared
+     */
+    public String[] getWelcomeOverlay() {
+        String[] lines = welcomeOverlayLines;
+        if (lines != null) {
+            return lines;
+        }
+        return Welcome.linesFor(resolveAeViewer());
+    }
+
+    /**
+     * Centered welcome text when waiting with no open hardware (blank AEChip view).
+     * Copy comes from {@link #setWelcomeOverlay(String[])} or {@link Welcome}.
+     */
+    private void drawWelcomeOverlayIfNeeded(final GLAutoDrawable drawable) {
+        if (!isWelcomeOverlayActive()) {
+            return;
+        }
+        String[] lines = welcomeOverlayLines;
+        AEViewer viewer = resolveAeViewer();
+        if (lines == null) {
+            lines = Welcome.linesFor(viewer);
+        }
+        if (lines == null || lines.length == 0) {
+            return;
+        }
+        try {
+            GL2 gl = drawable.getGL().getGL2();
+            // ~1.5× smaller than initial welcome overlay sizing
+            float fontsize = overlayFontSize(10 / 1.5f);
+            float scale = 1f;
+            if (fontsize < 10) {
+                fontsize *= 2;
+                scale = .5f;
+            }
+            beginHudChipScale(gl);
+            gl.glPushMatrix();
+            gl.glScalef(scale, scale, scale);
+            float lineSpace = fontsize * 1.55f;
+            float blockH = lineSpace * lines.length;
+            float xpos = getViewportCenterX() / scale;
+            float y = getViewportCenterY() / scale + (blockH / 2f) - fontsize;
+            for (String line : lines) {
+                DrawGL.drawStringDropShadow(fontsize, xpos, y, .5f, Color.white, line);
+                y -= lineSpace;
+            }
+            gl.glPopMatrix();
+            endHudChipScale(gl);
+        } catch (GLException e) {
+            log.log(Level.FINE, "welcome overlay: {0}", e.toString());
+        }
+    }
+
+    /**
+     * Show USB speed/topology on the chip view for {@link #USB_LINK_OVERLAY_MS}
+     * after a live camera open (AEChip already matched). Pass {@code null} to
+     * hide immediately (unplug / WAITING).
+     */
+    public void showUsbLinkOverlay(String text) {
+        if (text == null || text.isEmpty()) {
+            clearUsbLinkOverlay();
+            return;
+        }
+        usbLinkOverlayText = text;
+        usbLinkOverlayUntilMs = System.currentTimeMillis() + USB_LINK_OVERLAY_MS;
+    }
+
+    /** Hide the USB bus-speed overlay (unplug, Interface → None, Welcome). */
+    public void clearUsbLinkOverlay() {
+        usbLinkOverlayText = null;
+        usbLinkOverlayUntilMs = 0;
+    }
+
+    private void drawUsbLinkOverlayIfNeeded(final GLAutoDrawable drawable) {
+        String text = usbLinkOverlayText;
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        if (isWelcomeOverlayActive()) {
+            // Unplug returns WAITING while the 3 s overlay is still armed; do not
+            // paint SuperSpeed text over Welcome / Opening.
+            return;
+        }
+        if (System.currentTimeMillis() > usbLinkOverlayUntilMs) {
+            usbLinkOverlayText = null;
+            return;
+        }
+        try {
+            GL2 gl = drawable.getGL().getGL2();
+            String[] lines = text.split("\n", -1);
+            float chipW = Math.max(1, chip.getSizeX());
+            float fontsize = overlayFontSize(6);
+            fontsize = DrawGL.fontSizeToFitWidth(fontsize, lines, chipW * 0.94f);
+            float lineSpace = fontsize * 2.0f;
+            float blockH = lineSpace * lines.length;
+            float xpos = getViewportCenterX();
+            float y = getViewportCenterY() + (blockH / 2f) - fontsize;
+            beginHudChipScale(gl);
+            for (String line : lines) {
+                DrawGL.drawStringDropShadow(fontsize, xpos, y, .5f, Color.white, line);
+                y -= lineSpace;
+            }
+            endHudChipScale(gl);
+        } catch (GLException e) {
+            log.log(Level.FINE, "USB link overlay: {0}", e.toString());
+        }
+    }
 
     public void displayChanged(final GLAutoDrawable drawable, final boolean modeChanged, final boolean deviceChanged) {
         log.info("display changed");
@@ -561,6 +1298,20 @@ public class ChipCanvas implements GLEventListener, Observer {
      */
     public float getScale() {
         return getZoom().getClipArea().getScale();
+    }
+
+    /**
+     * glPixelZoom factors for {@link GL2#glDrawPixels}: viewport uses surface
+     * (device) pixels while clip bounds use component (logical) pixels.
+     */
+    public float getPixelZoomX(GLAutoDrawable drawable) {
+        final int componentW = Math.max(1, getCanvas().getWidth());
+        return getScale() * drawable.getSurfaceWidth() / componentW;
+    }
+
+    public float getPixelZoomY(GLAutoDrawable drawable) {
+        final int componentH = Math.max(1, getCanvas().getHeight());
+        return getScale() * drawable.getSurfaceHeight() / componentH;
     }
 
     /**
@@ -608,10 +1359,13 @@ public class ChipCanvas implements GLEventListener, Observer {
      */
     public Point getPixelFromMouseEvent(final MouseEvent evt) {
         final Point mp = evt.getPoint();
-        if (mp == null) {
+        if (mp == null || glCanvas == null) {
             return null;
         }
         Point p = getPixelFromMousePoint(mp);
+        if (p == null) {
+            return null;
+        }
         clipPoint(p);
         return p;
     }
@@ -624,11 +1378,10 @@ public class ChipCanvas implements GLEventListener, Observer {
      */
     private Point getPixelFromMouseEventUnclipped(final MouseEvent evt) {
         final Point mp = evt.getPoint();
-        if (mp == null) {
+        if (mp == null || glCanvas == null) {
             return null;
         }
-        Point p = getPixelFromMousePoint(mp);
-        return p;
+        return getPixelFromMousePoint(mp);
     }
 
     /**
@@ -641,15 +1394,13 @@ public class ChipCanvas implements GLEventListener, Observer {
      * valid.
      */
     private Point getPixelFromMousePoint(final Point mp) {
-        getZoom().computeMouseFrac(mp);
-
-        if (mp == null) {
+        if (mp == null || glCanvas == null) {
             return null;
         }
-//        // May 2021, Tobi changed to use simpler clipArea object along with chip size.
-//        // Former method using all the matrices was just too cryptic to understand
+        getZoom().computeMouseFrac(mp);
+
         int x = (int) ((mp.getX() / getScale()) + getClipArea().getLeft());
-        int y = (int) (((getCanvas().getHeight() - mp.getY()) / getScale()) + getClipArea().getBottom());
+        int y = (int) (((glCanvas.getHeight() - mp.getY()) / getScale()) + getClipArea().getBottom());
 //
         final Point p = new Point(x, y);
         mouseWasInsideChipBounds = !((p.x < 0) || (p.x > (chip.getSizeX() - 1)) || ((p.y < 0) | (p.y > (chip.getSizeY() - 1))));
@@ -747,6 +1498,11 @@ public class ChipCanvas implements GLEventListener, Observer {
 
 //        gl.setSwapInterval(0);
         gl.glShadeModel(GLLightingFunc.GL_FLAT);
+        resetFixedFunctionState(gl);
+        if (chip != null && chip.getNumPixels() > 0) {
+            ZCLIP = chip.getMaxSize();
+            unzoom();
+        }
 
         gl.glClearColor(0, 0, 0, 0f);
         gl.glClear(GL.GL_COLOR_BUFFER_BIT);
@@ -758,9 +1514,49 @@ public class ChipCanvas implements GLEventListener, Observer {
         checkGLError(gl, glu, "after init");
     }
 
+    /**
+     * Clears shader / texture-unit state left by a previous AEChip on a reused
+     * {@link GLCanvas} (CDAVIS GPU display leaves {@code GL_TEXTURE1} and a
+     * program bound). Event-only chips then draw with the fixed-function path.
+     */
+    public static void resetFixedFunctionState(final GL2 gl) {
+        if (gl == null) {
+            return;
+        }
+        gl.glUseProgram(0);
+        gl.glBindBuffer(GL.GL_ARRAY_BUFFER, 0);
+        gl.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, 0);
+        gl.glActiveTexture(GL.GL_TEXTURE0);
+        gl.glBindTexture(GL.GL_TEXTURE_2D, 0);
+        gl.glDisable(GL.GL_TEXTURE_2D);
+        gl.glDisable(GL.GL_BLEND);
+        gl.glDisable(GL2.GL_ALPHA_TEST);
+        gl.glDisable(GL.GL_DEPTH_TEST);
+        gl.glDisable(GL.GL_SCISSOR_TEST);
+        gl.glDisable(GL.GL_CULL_FACE);
+        gl.glDisable(GL2.GL_LIGHTING);
+        gl.glDisable(GL.GL_STENCIL_TEST);
+        // TextRenderer / gluDisk can leave these set. They are not in the enables
+        // above, and a stuck color mask or scissor blanks the chip until restart
+        // even after the filter that caused it is disabled.
+        gl.glColorMask(true, true, true, true);
+        gl.glDepthMask(true);
+        gl.glDisableClientState(GL2.GL_VERTEX_ARRAY);
+        gl.glDisableClientState(GL2.GL_COLOR_ARRAY);
+        gl.glDisableClientState(GL2.GL_TEXTURE_COORD_ARRAY);
+        gl.glDisableClientState(GL2.GL_NORMAL_ARRAY);
+        gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
+        gl.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1);
+        gl.glPixelStorei(GL2.GL_UNPACK_ROW_LENGTH, 0);
+        gl.glPixelStorei(GL2.GL_UNPACK_SKIP_PIXELS, 0);
+        gl.glPixelStorei(GL2.GL_UNPACK_SKIP_ROWS, 0);
+    }
+
+    private ZoomMouseAdaptor zoomMouseAdaptor;
+
     protected void initComponents() {
-        if (getRenderer() != null) {
-            final ZoomMouseAdaptor zoomMouseAdaptor = new ZoomMouseAdaptor();
+        if (getRenderer() != null && glCanvas != null) {
+            zoomMouseAdaptor = new ZoomMouseAdaptor();
             glCanvas.addMouseListener(zoomMouseAdaptor);
             glCanvas.addMouseMotionListener(zoomMouseAdaptor);
         }
@@ -768,6 +1564,52 @@ public class ChipCanvas implements GLEventListener, Observer {
 
     public boolean is3DEnabled() {
         return displayMethod instanceof DisplayMethod3D;
+    }
+
+    /**
+     * True while the user is actively dragging a 3D rotate/pan. Becomes false
+     * after {@link #INTERACTION_PREVIEW_PAUSE_MS} of no motion (button may
+     * still be down) so display methods can draw events and labels again.
+     */
+    public boolean isInteractionPreview3d() {
+        return interactionPreview3d;
+    }
+
+    private void setInteractionPreview3d(boolean preview) {
+        interactionPreview3d = preview;
+    }
+
+    /** Start or continue 3D interaction preview; arm pause-to-full-render timer. */
+    private void begin3dInteractionPreview() {
+        setInteractionPreview3d(true);
+        armInteractionPreviewPauseTimer();
+    }
+
+    /** Full 3D render; stop the pause timer (mouse released). */
+    private void end3dInteractionPreview() {
+        setInteractionPreview3d(false);
+        if (interactionPreview3dPauseTimer != null) {
+            interactionPreview3dPauseTimer.stop();
+        }
+    }
+
+    private void armInteractionPreviewPauseTimer() {
+        Runnable arm = () -> {
+            if (interactionPreview3dPauseTimer == null) {
+                interactionPreview3dPauseTimer = new javax.swing.Timer(INTERACTION_PREVIEW_PAUSE_MS, e -> {
+                    setInteractionPreview3d(false);
+                    repaint();
+                });
+                interactionPreview3dPauseTimer.setRepeats(false);
+            }
+            interactionPreview3dPauseTimer.setInitialDelay(INTERACTION_PREVIEW_PAUSE_MS);
+            interactionPreview3dPauseTimer.restart();
+        };
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+            arm.run();
+        } else {
+            javax.swing.SwingUtilities.invokeLater(arm);
+        }
     }
 
     /**
@@ -779,6 +1621,9 @@ public class ChipCanvas implements GLEventListener, Observer {
      * @see #display(com.jogamp.opengl.GLAutoDrawable)
      */
     public void paintFrame() {
+        if (glCanvas == null || skipGlBecauseWindowGeometry()) {
+            return;
+        }
 //        synchronized (glCanvas.getTreeLock()) {
         try {
 //                glCanvas.getContext().makeCurrent();
@@ -799,6 +1644,123 @@ public class ChipCanvas implements GLEventListener, Observer {
 //        }
     }
 
+    /**
+     * True while the AEViewer window is being moved or resized, including
+     * dragged onto another screen. Skip JOGL so NVIDIA/X11 does not SIGSEGV in
+     * {@code glDrawArrays} from {@code TextRenderer}.
+     */
+    public boolean shouldSuppressGlForWindowGeometry() {
+        return System.currentTimeMillis() < suppressGlUntilMs;
+    }
+
+    /**
+     * Called from {@link AEViewer} on move/resize. Also used when
+     * {@link #display} sees a {@link GraphicsDevice} change.
+     */
+    public void onWindowGeometryChanging() {
+        suppressGlUntilMs = System.currentTimeMillis() + WINDOW_GEOMETRY_SETTLE_MS;
+        // Do not setIgnoreRepaint(true): after a Windows resize the WGL surface
+        // needs AWT paint/reshape, and ViewLoop then never fills the canvas.
+        Runnable armTimer = () -> {
+            if (windowGeometrySettleTimer == null) {
+                windowGeometrySettleTimer = new javax.swing.Timer(WINDOW_GEOMETRY_SETTLE_MS, e -> onWindowGeometrySettled());
+                windowGeometrySettleTimer.setRepeats(false);
+            }
+            windowGeometrySettleTimer.setInitialDelay(WINDOW_GEOMETRY_SETTLE_MS);
+            windowGeometrySettleTimer.restart();
+        };
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+            armTimer.run();
+        } else {
+            javax.swing.SwingUtilities.invokeLater(armTimer);
+        }
+    }
+
+    private boolean skipGlBecauseWindowGeometry() {
+        if (shouldSuppressGlForWindowGeometry()) {
+            return true;
+        }
+        GraphicsDevice now = currentWindowGraphicsDevice();
+        if (now != null && !sameGraphicsDevice(lastGraphicsDevice, now)) {
+            if (lastGraphicsDevice != null) {
+                log.info("OpenGL display on a different screen than last frame ("
+                        + lastGraphicsDevice.getIDstring() + " -> " + now.getIDstring()
+                        + "); skipping until the window settles");
+                dropTextRenderersWithoutDispose();
+                onWindowGeometryChanging();
+                lastGraphicsDevice = now;
+                return true;
+            }
+            lastGraphicsDevice = now;
+        }
+        return false;
+    }
+
+    private static boolean sameGraphicsDevice(GraphicsDevice a, GraphicsDevice b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        String ida = a.getIDstring();
+        String idb = b.getIDstring();
+        return ida != null && ida.equals(idb);
+    }
+
+    private void onWindowGeometrySettled() {
+        GraphicsDevice now = currentWindowGraphicsDevice();
+        if (now != null && lastGraphicsDevice != null && !sameGraphicsDevice(lastGraphicsDevice, now)) {
+            log.info("AEViewer moved to a different screen (" + lastGraphicsDevice.getIDstring()
+                    + " -> " + now.getIDstring()
+                    + "); dropping GL text renderers without dispose()");
+            dropTextRenderersWithoutDispose();
+        }
+        if (now != null) {
+            lastGraphicsDevice = now;
+        }
+        suppressGlUntilMs = 0L;
+        getClipArea().setDirty();
+        if (glCanvas != null) {
+            glCanvas.repaint();
+        }
+    }
+
+    private GraphicsDevice currentWindowGraphicsDevice() {
+        if (glCanvas == null) {
+            return null;
+        }
+        try {
+            java.awt.Window w = javax.swing.SwingUtilities.getWindowAncestor(glCanvas);
+            if (w != null && w.getGraphicsConfiguration() != null) {
+                return w.getGraphicsConfiguration().getDevice();
+            }
+            if (glCanvas.getGraphicsConfiguration() != null) {
+                return glCanvas.getGraphicsConfiguration().getDevice();
+            }
+        } catch (Exception e) {
+            log.log(Level.FINE, "currentWindowGraphicsDevice: {0}", e.toString());
+        }
+        return null;
+    }
+
+    /**
+     * Drop JOGL text objects without native {@code dispose()} — that call can
+     * SIGSEGV after a screen change.
+     */
+    private void dropTextRenderersWithoutDispose() {
+        renderer = null;
+        spikeMarkerTextRenderer = null;
+        GLContext ctx = glCanvas != null ? glCanvas.getContext() : null;
+        if (ctx != null) {
+            DrawGL.forgetContext(ctx);
+        }
+        DisplayMethod m = getDisplayMethod();
+        if (m != null) {
+            m.onGlContextUnreliable();
+        }
+    }
+
     public void removeGLEventListener(final GLEventListener listener) {
     }
 
@@ -810,7 +1772,9 @@ public class ChipCanvas implements GLEventListener, Observer {
      * calls repaint on the glCanvas
      */
     public void repaint() {
-        glCanvas.repaint();
+        if (glCanvas != null && !shouldSuppressGlForWindowGeometry()) {
+            glCanvas.repaint();
+        }
     }
 
     /**
@@ -819,7 +1783,9 @@ public class ChipCanvas implements GLEventListener, Observer {
      * @param tm time to repaint within, in ms
      */
     public void repaint(final long tm) {
-        glCanvas.repaint(tm);
+        if (glCanvas != null && !shouldSuppressGlForWindowGeometry()) {
+            glCanvas.repaint(tm);
+        }
     }
 
     /**
@@ -830,8 +1796,11 @@ public class ChipCanvas implements GLEventListener, Observer {
      */
     @Override
     public void reshape(final GLAutoDrawable drawable, final int x, final int y, final int width, final int height) {
-        final GL2 gl = drawable.getGL().getGL2();
         getClipArea().setDirty();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        final GL2 gl = drawable.getGL().getGL2();
         getZoom().applyProjection(gl);
         gl.glViewport(0, 0, width, height);
 //        checkGLError(gl, glu, "at start of reshape");
@@ -907,6 +1876,112 @@ public class ChipCanvas implements GLEventListener, Observer {
      */
     public Zoom.ClipArea getClipArea() {
         return getZoom().getClipArea();
+    }
+
+    /**
+     * Chip-pixel X at the center of the current GL viewport (clip area). HUD
+     * overlays should use this so they stay on-screen when the view is zoomed
+     * or panned. Falls back to chip center if clip bounds are not ready.
+     */
+    public float getViewportCenterX() {
+        Zoom.ClipArea a = getClipArea();
+        float w = a.getWidth();
+        if (w > 1e-3f) {
+            return a.getLeft() + w * 0.5f;
+        }
+        return chip != null ? chip.getSizeX() / 2f : 0f;
+    }
+
+    /**
+     * Chip-pixel Y at the center of the current GL viewport (clip area).
+     */
+    public float getViewportCenterY() {
+        Zoom.ClipArea a = getClipArea();
+        float h = a.getHeight();
+        if (h > 1e-3f) {
+            return a.getBottom() + h * 0.5f;
+        }
+        return chip != null ? chip.getSizeY() / 2f : 0f;
+    }
+
+    /**
+     * Chip-pixel Y at a fraction of the current viewport height (0 bottom, 1
+     * top). For HUD lines that sit near the top or bottom of the view.
+     */
+    public float getViewportYAtFraction(float fracFromBottom) {
+        Zoom.ClipArea a = getClipArea();
+        float h = a.getHeight();
+        if (h > 1e-3f) {
+            return a.getBottom() + h * fracFromBottom;
+        }
+        return chip != null ? chip.getSizeY() * fracFromBottom : 0f;
+    }
+
+    /**
+     * Chip-pixel X at a fraction of the current viewport width (0 left, 1
+     * right). HUD elements at the viewport edge (including the analog clock in
+     * the left-bottom border) should use this rather than chip origin.
+     */
+    public float getViewportXAtFraction(float fracFromLeft) {
+        Zoom.ClipArea a = getClipArea();
+        float w = a.getWidth();
+        if (w > 1e-3f) {
+            return a.getLeft() + w * fracFromLeft;
+        }
+        return chip != null ? chip.getSizeX() * fracFromLeft : 0f;
+    }
+
+    /**
+     * Chip-pixel HUD font size. {@code sizeAt346} is the size used on a 346-wide
+     * chip (DAVIS346). Scales with {@link Chip2D#getSizeX()} so on-screen size
+     * is similar across chips (a floor of 8 made DVS128 overlays huge).
+     */
+    public float overlayFontSize(float sizeAt346) {
+        if (chip == null || chip.getSizeX() <= 0) {
+            return Math.max(DrawGL.MIN_FONT_SIZE, sizeAt346);
+        }
+        return Math.max(DrawGL.MIN_FONT_SIZE, sizeAt346 * (chip.getSizeX() / 346f));
+    }
+
+    /**
+     * Chip-space scale so HUD text drawn in chip pixels keeps the same on-screen
+     * size as the unzoomed view. {@code unzoomedScale / currentScale}.
+     */
+    public float getHudChipScale() {
+        float current = getScale();
+        float unzoomed = getClipArea().getUnzoomedScale();
+        if (current < 1e-6f || unzoomed < 1e-6f) {
+            return 1f;
+        }
+        return unzoomed / current;
+    }
+
+    /**
+     * Scale subsequent drawing around {@code anchor} so chip-pixel fonts do not
+     * grow with zoom. Pair with {@link #endHudChipScale(GL2)}.
+     */
+    public void beginHudChipScale(GL2 gl, float anchorX, float anchorY) {
+        gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
+        gl.glPushMatrix();
+        float s = getHudChipScale();
+        if (Math.abs(s - 1f) < 1e-3f) {
+            return;
+        }
+        gl.glTranslatef(anchorX, anchorY, 0);
+        gl.glScalef(s, s, 1f);
+        gl.glTranslatef(-anchorX, -anchorY, 0);
+    }
+
+    /**
+     * Scale around the viewport center. Pair with {@link #endHudChipScale(GL2)}.
+     */
+    public void beginHudChipScale(GL2 gl) {
+        beginHudChipScale(gl, getViewportCenterX(), getViewportCenterY());
+    }
+
+    public void endHudChipScale(GL2 gl) {
+        gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
+        gl.glPopMatrix();
     }
 
 //    /**
@@ -1002,32 +2077,66 @@ public class ChipCanvas implements GLEventListener, Observer {
      * number of spikes in this 'frame'
      */
     protected void showSpike(final GL2 gl, final int x, final int y, int size) {
-        // circle
-        gl.glPushMatrix();
-        gl.glColor4f(0, 0, 1f, 0f);
-        if (size > (chip.getMinSize() / 3)) {
-            size = chip.getMinSize() / 3;
+        // Color4f alpha=0 was invisible whenever GL_BLEND was left on (common after
+        // texture/TextRenderer paths used by event-only ChipRendererDisplayMethod).
+        final float scale = spikeMarkerScale;
+        gl.glPushAttrib(GL2.GL_ENABLE_BIT | GL2.GL_COLOR_BUFFER_BIT | GL2.GL_CURRENT_BIT | GL2.GL_TEXTURE_BIT);
+        try {
+            gl.glDisable(GL.GL_DEPTH_TEST);
+            gl.glDisable(GL.GL_BLEND);
+            gl.glDisable(GL2.GL_ALPHA_TEST);
+            gl.glDisable(GL.GL_TEXTURE_2D);
+            gl.glBindTexture(GL.GL_TEXTURE_2D, 0);
+            gl.glColor3f(0, 0, 1f);
+
+            // Diameter grows with spike count: 0→1×, 1→2×, 2→3× base (was Math.max(size,2)
+            // which kept 0/1/2 identical). Base radius is spikeMarkerScale chip pixels.
+            float radius = (size + 1) * scale;
+            final float maxRadius = chip.getMinSize() / 3f;
+            if (radius > maxRadius) {
+                radius = maxRadius;
+            }
+
+            gl.glPushMatrix();
+            gl.glTranslatef(x + .5f, y + .5f, 0);
+            selectedQuad = glu.gluNewQuadric();
+            glu.gluQuadricDrawStyle(selectedQuad, GLU.GLU_FILL);
+            // Filled disk so diameter change is obvious (thin ring growth is hard to see)
+            glu.gluDisk(selectedQuad, 0, radius, 16, 1);
+            glu.gluDeleteQuadric(selectedQuad);
+            gl.glPopMatrix();
+
+            final float fs = Math.max(1f, scale); // text offset in chip pixels
+            if (spikeMarkerTextRenderer == null) {
+                spikeMarkerTextRenderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, SPIKE_MARKER_FONT_ATLAS), true, true);
+                spikeMarkerTextRenderer.setUseVertexArrays(false);
+            }
+            final String label = x + "," + y;
+            spikeMarkerTextRenderer.begin3DRendering();
+            spikeMarkerTextRenderer.setColor(selectedPixelColor);
+            spikeMarkerTextRenderer.draw3D(label, x + fs, y + fs, 0, spikeMarkerTextDrawScale);
+            spikeMarkerTextRenderer.end3DRendering();
+        } finally {
+            gl.glPopAttrib();
         }
-        gl.glTranslatef(x + .5f, y + .5f, -1);
-        selectedQuad = glu.gluNewQuadric();
-        glu.gluQuadricDrawStyle(selectedQuad, GLU.GLU_FILL);
-        glu.gluDisk(selectedQuad, size, size + 1, 16, 1);
-        glu.gluDeleteQuadric(selectedQuad);
-        gl.glPopMatrix();
-
-        final int font = GLUT.BITMAP_HELVETICA_18;
-
-        gl.glPushMatrix();
-
-        final int FS = 1; // distance in pixels of text from selected pixel
-
-        gl.glRasterPos3f(x + FS, y + FS, 0);
-        glut.glutBitmapString(font, x + "," + y);
-
-        gl.glPopMatrix();
 
         checkGLError(gl, glu, "showSpike");
 
+    }
+
+    /**
+     * Sets selected-pixel marker scale from {@link Chip2D#getMaxSize()} relative to
+     * Davis346 (346). Called at construction and when chip size changes.
+     */
+    private void updateSpikeMarkerScale() {
+        int max = (chip != null) ? chip.getMaxSize() : SPIKE_MARKER_REF_MAX_SIZE;
+        if (max <= 0) {
+            max = SPIKE_MARKER_REF_MAX_SIZE;
+        }
+        spikeMarkerScale = max / (float) SPIKE_MARKER_REF_MAX_SIZE;
+        // TextRenderer font size is atlas pixels; draw3D scale yields chip-pixel height.
+        spikeMarkerTextDrawScale = (SPIKE_MARKER_TEXT_CHIP_PX_REF * spikeMarkerScale) / SPIKE_MARKER_FONT_ATLAS;
+        spikeMarkerTextRenderer = null; // recreate lazily (atlas size is fixed; reset anyway)
     }
 
     /**
@@ -1078,6 +2187,18 @@ public class ChipCanvas implements GLEventListener, Observer {
      */
     public void unzoom() {
         getZoom().unzoom();
+        if (displayMethod instanceof DisplayMethod3D) {
+            ((DisplayMethod3D) displayMethod).unzoomToFitVolume();
+        }
+        repaint(100);
+    }
+
+    /**
+     * Zoom so each chip pixel maps to one display pixel.
+     * The current view center is kept.
+     */
+    public void zoomToPixels() {
+        getZoom().zoomToPixels();
         repaint(100);
     }
 
@@ -1103,7 +2224,11 @@ public class ChipCanvas implements GLEventListener, Observer {
         // if observable is a chip object and arg is a string size property then set a new scaleChipPixels2ScreenPixels
         if ((o == chip) && (arg instanceof String)) {
             if (arg.equals(Chip2D.EVENT_SIZEX) || arg.equals(Chip2D.EVENT_SIZEY)) {
+                if (chip.getNumPixels() == 0) {
+                    return;
+                }
                 ZCLIP = chip.getMaxSize();
+                updateSpikeMarkerScale();
                 unzoom();
             }
         }
@@ -1436,6 +2561,13 @@ public class ChipCanvas implements GLEventListener, Observer {
             }
 
             /**
+             * Screen pixels per chip pixel for the default (unzoomed) view.
+             */
+            public float getUnzoomedScale() {
+                return unzoomedScreenPixelsPerChipPixelScale;
+            }
+
+            /**
              * Computes the tricky orthographic clip area for the view for
              * unzoomed or zoomed projection
              */
@@ -1445,7 +2577,11 @@ public class ChipCanvas implements GLEventListener, Observer {
                     return;
                 }
                 if (chip.getNumPixels() == 0) {
-                    log.warning("chip is not initialized yet");
+                    // Observer unzoom on EVENT_SIZEX can run before sizeY is set.
+                    log.fine("chip is not initialized yet; clip bounds deferred until size is set");
+                    return;
+                }
+                if (glCanvas.getWidth() <= 0 || glCanvas.getHeight() <= 0) {
                     return;
                 }
                 if (currentZoomChipPixel == null) {
@@ -1453,14 +2589,25 @@ public class ChipCanvas implements GLEventListener, Observer {
                 }
 
                 if (getClipArea().isDirty()) {
-                    Vec totalPan=panPx.add(dragPx);
-                    panFromCurrentBy(totalPan.negate());
                     if (!isZoomed()) {
+                        // Rebuild default view, then apply pan bookkeeping.
                         computeUnzoomedBounds();
+                        Vec totalPan = panPx.add(dragPx);
+                        // panFromCurrentBy(Vec) negates; use float form so drag-right moves content with mouse.
+                        panFromCurrentBy(-totalPan.x, -totalPan.y);
+                        previousZoomFactor = 1;
                     } else {
+                        // Incremental zoom around mouse. Prior pan is already baked into left/right/bot/top.
+                        // Do not re-apply panPx here: while zoomed, pan is applied directly in mouseDragged.
+                        // Clearing pan bookkeeping avoids double-applying if we later return to unzoomed.
                         computeAdditionalZoom();
+                        // Uniform zoom can still leave clip AR ≠ canvas AR (legacy inset mix, window
+                        // reshape). Square chip pixels require clipW/clipH == canvasW/canvasH.
+                        matchClipAspectToCanvas();
+                        if (panPx.isNonZero()) {
+                            panPx.clear();
+                        }
                     }
-                    panFromCurrentBy(totalPan);
                     computeCenterPixel();
                     final float scalex = (float) glCanvas.getWidth() / (getWidth());
                     final float scaley = (float) glCanvas.getHeight() / getHeight();
@@ -1489,13 +2636,13 @@ public class ChipCanvas implements GLEventListener, Observer {
                     log.warning("clip area has zera area, cannot zoom");
                     return;
                 }
-                // recompute width and height after unzoom above
+                // Clip size is already in chip pixels and already includes the unzoomed
+                // letterbox. Do not add screen-pixel insets here: they are a different unit,
+                // and top inset is larger than left/right (DAVIS stats bar), so each zoom
+                // step would shrink height more than width (tall rectangles at high zoom).
+                final float clipw = getWidth();
+                final float cliph = getHeight();
 
-                // compute the actual (unzoomed) clip width and height including insets.
-                float clipw = getWidth() + insets.left + insets.right;
-                float cliph = getHeight() + insets.bottom + insets.top;
-
-//                float zfac1 = (zoomFactor - 1) / zoomFactor; // zfac=2 gives .5, zfac=.5 gives -1
                 float zfac1 = (zoomChangedFactor - 1) / zoomChangedFactor; // zfac=2 gives .5, zfac=.5 gives -1
 
                 // Now tricky part, change the boundaries so that 
@@ -1508,6 +2655,32 @@ public class ChipCanvas implements GLEventListener, Observer {
                 previousZoomFactor = zoomFactor;
                 log.fine(String.format("zoomed around frac pos [%.2f, %.2f]", fx, fy));
 //                    panFromCurrentBy(panPx.add(dragPx));
+            }
+
+            /**
+             * Force orthographic clip aspect ratio to match the GL canvas so
+             * chip pixels stay square. Keeps the clip center; uses the average
+             * of current X/Y scales so neither axis jumps.
+             */
+            private void matchClipAspectToCanvas() {
+                final int canw = glCanvas.getWidth();
+                final int canh = glCanvas.getHeight();
+                final float clipW = getWidth();
+                final float clipH = getHeight();
+                if (canw <= 0 || canh <= 0 || clipW <= 0 || clipH <= 0) {
+                    return;
+                }
+                final float canvasAR = (float) canw / (float) canh;
+                final float clipAR = clipW / clipH;
+                if (Math.abs(clipAR - canvasAR) / canvasAR < 1e-4f) {
+                    return;
+                }
+                final float scale = 0.5f * (canw / clipW + canh / clipH);
+                final float newW = canw / scale;
+                final float newH = canh / scale;
+                final float cx = (left + right) * 0.5f;
+                final float cy = (bot + top) * 0.5f;
+                set(cx - newW * 0.5f, cx + newW * 0.5f, cy - newH * 0.5f, cy + newH * 0.5f);
             }
 
             private void computeUnzoomedBounds() {
@@ -1653,7 +2826,7 @@ public class ChipCanvas implements GLEventListener, Observer {
             return String.format("Zoom: fact=%.2f, pan=%s, drag=%s, clipArea=%s", getZoomFactor(), panPx, dragPx, getClipArea());
         }
 
-        private void applyProjection(final GL2 gl) {
+        public void applyProjection(final GL2 gl) {
             if (getClipArea().isDirty()) {
                 getClipArea().computeBounds();
             }
@@ -1663,12 +2836,15 @@ public class ChipCanvas implements GLEventListener, Observer {
             gl.glLoadIdentity();
             gl.glMatrixMode(GLMatrixFunc.GL_PROJECTION);
             gl.glLoadIdentity();
-            // project applied depends on zoomed being set or not
-            gl.glOrtho(getClipArea().getLeft(),
-                    getClipArea().getRight(),
-                    getClipArea().getBottom(),
-                    getClipArea().getTop(),
-                    ZCLIP, -ZCLIP); // clip area
+            // Reused GLCanvas can display before the new AEChip has a size; glOrtho(0,0,0,0)
+            // is undefined and some drivers then draw nothing until restart.
+            if (getClipArea().getWidth() > 0 && getClipArea().getHeight() > 0) {
+                gl.glOrtho(getClipArea().getLeft(),
+                        getClipArea().getRight(),
+                        getClipArea().getBottom(),
+                        getClipArea().getTop(),
+                        ZCLIP, -ZCLIP);
+            }
             gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
 
             checkGLError(gl, glu, "after applyZoomProjection");
@@ -1739,6 +2915,69 @@ public class ChipCanvas implements GLEventListener, Observer {
         }
 
         /**
+         * Magnify so one chip pixel covers one display pixel.
+         * Display pixels are the GL surface size when the canvas is realized,
+         * otherwise AWT canvas pixels. The view center is kept.
+         */
+        private void zoomToPixels() {
+            if (glCanvas == null || chip == null || chip.getNumPixels() == 0) {
+                return;
+            }
+            final int canw = glCanvas.getWidth();
+            final int canh = glCanvas.getHeight();
+            if (canw <= 0 || canh <= 0) {
+                return;
+            }
+            if (getClipArea().isDirty() || getClipArea().getWidth() <= 0f || getClipArea().getHeight() <= 0f) {
+                getClipArea().computeBounds();
+            }
+            if (getClipArea().getWidth() <= 0f || getClipArea().getHeight() <= 0f) {
+                return;
+            }
+            final float cx = (getClipArea().getLeft() + getClipArea().getRight()) * 0.5f;
+            final float cy = (getClipArea().getBottom() + getClipArea().getTop()) * 0.5f;
+
+            int displayW = glCanvas.getSurfaceWidth();
+            int displayH = glCanvas.getSurfaceHeight();
+            if (displayW <= 0 || displayH <= 0) {
+                displayW = canw;
+                displayH = canh;
+            }
+            // Framebuffer pixels per AWT pixel. 1 on a 100% display.
+            final float devicePerLogical = 0.5f * ((float) displayW / canw + (float) displayH / canh);
+            if (devicePerLogical < 1e-6f) {
+                return;
+            }
+            // Clip size in chip pixels equals the framebuffer size, so GL maps
+            // one chip pixel onto one display pixel. Aspect matches the canvas.
+            final float clipW = canw * devicePerLogical;
+            final float clipH = canh * devicePerLogical;
+
+            // Refresh the bordered-view scale, then replace that clip with 1:1.
+            getClipArea().computeUnzoomedBounds();
+            final float unzoomedScale = getClipArea().unzoomedScreenPixelsPerChipPixelScale;
+            getClipArea().set(cx - clipW * 0.5f, cx + clipW * 0.5f, cy - clipH * 0.5f, cy + clipH * 0.5f);
+
+            final float logicalScale = 1f / devicePerLogical;
+            getClipArea().zoomedScreenPixelsPerChipPixelScale = logicalScale;
+
+            float z = unzoomedScale > 1e-6f ? logicalScale / unzoomedScale : 1f;
+            // setZoomFactor snaps |z-1|<1e-3 to 1, and isZoomed() then rebuilds the
+            // bordered view on the next paint. Stay just off 1 so this clip is kept.
+            if (Math.abs(z - 1f) <= 1e-3f) {
+                z = z >= 1f ? 1.002f : 0.998f;
+            }
+            zoomFactor = z;
+            previousZoomFactor = z;
+            clearPan();
+            currentZoomChipPixel = new Point(Math.round(cx), Math.round(cy));
+            getClipArea().computeCenterPixel();
+            getClipArea().clearDirty();
+            log.fine(String.format("zoom to pixels: 1 display px/chip px (%.3f canvas px), zoomFactor=%.3f",
+                    logicalScale, z));
+        }
+
+        /**
          * If zoomed, then the border insets do not apply to view
          *
          * @return true if zoomFactor!=1
@@ -1756,7 +2995,17 @@ public class ChipCanvas implements GLEventListener, Observer {
         }
 
         private void computeMouseFrac(Point p) {
-            mouseFrac.setLocation((float) p.x / glCanvas.getWidth(), 1 - (float) p.y / glCanvas.getHeight());
+            if (glCanvas == null || p == null) {
+                mouseFrac.setLocation(0.5f, 0.5f);
+                return;
+            }
+            final int w = glCanvas.getWidth();
+            final int h = glCanvas.getHeight();
+            if (w <= 0 || h <= 0) {
+                mouseFrac.setLocation(0.5f, 0.5f);
+                return;
+            }
+            mouseFrac.setLocation((float) p.x / w, 1 - (float) p.y / h);
         }
 
         /**
@@ -1826,6 +3075,9 @@ public class ChipCanvas implements GLEventListener, Observer {
         if (!annotationEnabled) {
             return;
         }
+        if (shouldSkipChipDisplay()) {
+            return;
+        }
         if (getDisplayMethod() == null) {
             return;
         }
@@ -1891,6 +3143,10 @@ public class ChipCanvas implements GLEventListener, Observer {
                 final int lineNumber = trace[2].getLineNumber();
                 log.warning("GL error number " + error + " " + glu.gluErrorString(error) + " : " + msg + " at "
                         + className + "." + methodName + " (line " + lineNumber + ")");
+                if (error == GL.GL_OUT_OF_MEMORY) {
+                    net.sf.jaer.util.MemoryDiagnostics.logSummaryRateLimited(log,
+                            "GL_OUT_OF_MEMORY (GPU/native) during rendering:");
+                }
             } else {
                 log.warning("GL error number " + error + " " + glu.gluErrorString(error) + " : " + msg);
             }
@@ -1994,6 +3250,148 @@ public class ChipCanvas implements GLEventListener, Observer {
     @Override
     public void dispose(final GLAutoDrawable arg0) {
         log.fine("disposing " + arg0);
+        disposeGlTextResources();
+    }
+
+    /**
+     * Frees JOGL {@link TextRenderer} glyph textures for this canvas's GL
+     * context. Requires that context to be current. Idempotent.
+     */
+    private void disposeGlTextResources() {
+        DrawGL.disposeCurrentContextRenderers();
+        if (renderer != null) {
+            try {
+                renderer.dispose();
+            } catch (RuntimeException e) {
+                log.log(Level.FINE, "ChipCanvas TextRenderer.dispose: {0}", e.toString());
+            }
+            renderer = null;
+        }
+        if (spikeMarkerTextRenderer != null) {
+            try {
+                spikeMarkerTextRenderer.dispose();
+            } catch (RuntimeException e) {
+                log.log(Level.FINE, "spike-marker TextRenderer.dispose: {0}", e.toString());
+            }
+            spikeMarkerTextRenderer = null;
+        }
+    }
+
+    /**
+     * Makes {@code canvas}'s context current if needed, then
+     * {@link #disposeGlTextResources()}.
+     */
+    private void disposeGlTextResourcesOnCanvas(final GLCanvas canvas) {
+        if (canvas == null) {
+            return;
+        }
+        final GLContext ctx = canvas.getContext();
+        if (ctx == null) {
+            return;
+        }
+        final GLContext previous = GLContext.getCurrent();
+        boolean madeCurrent = false;
+        try {
+            if (previous != ctx) {
+                ctx.makeCurrent();
+                madeCurrent = true;
+            }
+            disposeGlTextResources();
+        } catch (GLException e) {
+            DrawGL.forgetContext(ctx);
+            log.log(Level.FINE, "GL TextRenderer dispose skipped: {0}", e.toString());
+        } finally {
+            if (madeCurrent) {
+                try {
+                    ctx.release();
+                } catch (GLException e) {
+                    log.log(Level.FINE, "GLContext.release: {0}", e.toString());
+                }
+                if (previous != null && previous != ctx) {
+                    try {
+                        previous.makeCurrent();
+                    } catch (GLException e) {
+                        log.log(Level.FINE, "restore GLContext: {0}", e.toString());
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Detaches this ChipCanvas from its {@link GLCanvas} without destroying the
+     * native drawable. Used when switching AEChips so the same GLCanvas can be
+     * reused — creating a second realized GLCanvas crashes some GPU drivers
+     * during {@code SetPixelFormat} (Intel Arc {@code igxelpgicd64.dll}).
+     *
+     * @return the detached GLCanvas, or null
+     */
+    public GLCanvas detachGlCanvas() {
+        final GLCanvas c = glCanvas;
+        if (c == null) {
+            return null;
+        }
+        log.fine("detaching GLCanvas (keeping native drawable) " + c);
+        try {
+            c.removeGLEventListener(this);
+        } catch (final Exception e) {
+            log.log(Level.WARNING, "removeGLEventListener during detachGlCanvas: " + e, e);
+        }
+        if (zoomMouseAdaptor != null) {
+            try {
+                c.removeMouseListener(zoomMouseAdaptor);
+                c.removeMouseMotionListener(zoomMouseAdaptor);
+            } catch (final Exception e) {
+                log.log(Level.WARNING, "remove mouse listeners during detachGlCanvas: " + e, e);
+            }
+            zoomMouseAdaptor = null;
+        }
+        // Filters (MLPNoiseFilter, EventFilter2DMouseAdaptor, …) add themselves to
+        // this GLCanvas. After glCanvas=null they still receive mouseMoved and NPE.
+        for (MouseListener l : c.getMouseListeners()) {
+            c.removeMouseListener(l);
+        }
+        for (MouseMotionListener l : c.getMouseMotionListeners()) {
+            c.removeMouseMotionListener(l);
+        }
+        for (MouseWheelListener l : c.getMouseWheelListeners()) {
+            c.removeMouseWheelListener(l);
+        }
+        glCanvas = null;
+        return c;
+    }
+
+    /**
+     * Destroys the native OpenGL drawable. Call on the EDT only when the
+     * GLCanvas will not be reused (e.g. viewer shutdown). Prefer
+     * {@link #detachGlCanvas()} + {@link #setGlCanvasToAdopt(GLCanvas)} on AEChip switch.
+     */
+    public void destroy() {
+        if (glCanvas == null) {
+            return;
+        }
+        log.fine("destroying GLCanvas " + glCanvas);
+        disposeGlTextResourcesOnCanvas(glCanvas);
+        try {
+            glCanvas.removeGLEventListener(this);
+        } catch (final Exception e) {
+            log.log(Level.WARNING, "removeGLEventListener during ChipCanvas.destroy: " + e, e);
+        }
+        if (zoomMouseAdaptor != null) {
+            try {
+                glCanvas.removeMouseListener(zoomMouseAdaptor);
+                glCanvas.removeMouseMotionListener(zoomMouseAdaptor);
+            } catch (final Exception e) {
+                log.log(Level.WARNING, "remove mouse listeners during destroy: " + e, e);
+            }
+            zoomMouseAdaptor = null;
+        }
+        try {
+            glCanvas.destroy();
+        } catch (final Exception e) {
+            log.log(Level.WARNING, "GLCanvas.destroy failed: " + e, e);
+        }
+        glCanvas = null;
     }
 
     private static boolean checkedRetinaDisplay = false;
@@ -2072,18 +3470,19 @@ public class ChipCanvas implements GLEventListener, Observer {
         @Override
         public void mousePressed(final MouseEvent evt) {
             dragging = false;
-            if (evt.getButton() == MouseEvent.BUTTON3) {
+            if (is3DEnabled()) {
+                final int btn = evt.getButton();
+                if (btn == MouseEvent.BUTTON1 || btn == MouseEvent.BUTTON3) {
+                    begin3dInteractionPreview();
+                }
+            }
+            if (evt.getButton() == MouseEvent.BUTTON1 && !is3DEnabled() && !canvasFilterClaimsLeftDrag()) {
+                // One-finger touchpad press-and-slide is a left-button drag.
+                begin2dPan(evt.getPoint());
+            } else if (evt.getButton() == MouseEvent.BUTTON3) {
                 dragging = true;
                 origin3dMouseDragStartPoint.setLocation(origin3dx, origin3dy);
-
-                if (mdStPt == null) {
-                    mdStPt = new Point(evt.getPoint());
-                } else {
-                    mdStPt.setLocation(evt.getPoint());
-                }
-                drStPx = new Vec(mdStPt.x / getScale(),
-                        -mdStPt.y / getScale()); //getPixelUnclippedFromMouseEvent(evt);
-                getZoom().dragPx.clear();
+                begin2dPan(evt.getPoint());
                 log.fine(getMousePixel().toString());
             }
             log.fine("pressed pixel " + getPixelFromMouseEventUnclipped(evt));
@@ -2091,17 +3490,24 @@ public class ChipCanvas implements GLEventListener, Observer {
 
         @Override
         public void mouseReleased(final MouseEvent evt) {
-            dragging=false;
+            final boolean wasDragging = dragging;
+            dragging = false;
+            end3dInteractionPreview();
             if (is3DEnabled()) {
                 log.fine("3d rotation: angley=" + angley + " deg anglex=" + anglex + " deg 3d origin: x="
                         + getOrigin3dx() + " y=" + getOrigin3dy());
-            } else if (dragging) {
-                // drag end
-                getZoom().panPx = new Vec(getZoom().panPx.add(getZoom().dragPx));
+            } else if (wasDragging) {
+                if (!isZoomed()) {
+                    // Unzoomed pan is reapplied from panPx on each computeBounds.
+                    getZoom().panPx = new Vec(getZoom().panPx.add(getZoom().dragPx));
+                    getClipArea().setDirty();
+                }
+                // While zoomed, pan was baked into the clip area during mouseDragged.
                 getZoom().dragPx.clear();
-                getClipArea().setDirty();
                 log.fine(String.format("pan=%s, zoom=%s", getZoom().panPx, zoom));
             }
+            drStPx = null;
+            mdStPt = null;
             log.fine("released pixel " + getPixelFromMouseEventUnclipped(evt));
             repaint();
         }
@@ -2111,13 +3517,19 @@ public class ChipCanvas implements GLEventListener, Observer {
             final int screenX = e.getX();
             final int screenY = e.getY();
             final int but1mask = InputEvent.BUTTON1_DOWN_MASK, but3mask = InputEvent.BUTTON3_DOWN_MASK;
+            if (is3DEnabled()
+                    && ((e.getModifiersEx() & but1mask) == but1mask || (e.getModifiersEx() & but3mask) == but3mask)) {
+                begin3dInteractionPreview();
+            }
             if ((e.getModifiersEx() & but1mask) == but1mask) {
                 if (is3DEnabled()) {
                     final float maxAngle = 180f;
                     setAngley((maxAngle * (screenX - (glCanvas.getWidth() / 2))) / glCanvas.getWidth());
                     setAnglex((maxAngle * (screenY - (glCanvas.getHeight() / 2))) / glCanvas.getHeight());
                     log.fine(String.format("angleX=%6.1f deg, angleY=%6.1f", anglex, angley));
-                    getClipArea().setDirty();
+                    // Keep current 3D frustum; dirtying the 2D clip area changes apparent zoom.
+                } else if (!canvasFilterClaimsLeftDrag()) {
+                    pan2d(e);
                 }
             } else if ((e.getModifiersEx() & but3mask) == but3mask) { // right mouse button drag
                 if (is3DEnabled()) {
@@ -2126,24 +3538,72 @@ public class ChipCanvas implements GLEventListener, Observer {
                     // chip coordinates (transformation applied). therefore here we set origin in pixel coordinates
                     // based on mouse
                     // position in window.
+                    if (mdStPt == null) {
+                        mdStPt = new Point(screenX, screenY);
+                        origin3dMouseDragStartPoint.setLocation(origin3dx, origin3dy);
+                    }
                     float dx = screenX - mdStPt.x;
                     float dy = screenY - mdStPt.y;
                     origin3dx = origin3dMouseDragStartPoint.x + Math.round((getChip().getMaxSize() * ((float) dx)) / glCanvas.getWidth());
                     origin3dy = origin3dMouseDragStartPoint.y + Math.round((getChip().getMaxSize() * ((float) -dy)) / glCanvas.getHeight());
-                } else { // normal pan
-                    Point mPt = e.getPoint();
-//                    Point2D.Float mdpx = new Point2D.Float(mPt.x / getScale(),
-//                            -mPt.y / getScale()); // current px, arbitrary origin
-                    Vec dr=new Vec(mPt.x/getScale(),-mPt.y/getScale()); // drag in chip px is flipped vertically from screen drag
-                    
-//                    float pxDx = mdpx.x - dragLastPx.x, pxDy = mdpx.y - dragLastPx.y;
-//                    getZoom().dragPx = new Vec(pxDx, pxDy);
-                    getZoom().dragPx = dr.subtract(drStPx);
-                    getClipArea().setDirty();
+                } else {
+                    pan2d(e);
                 }
             }
             repaint();
         }
 
+        private void begin2dPan(Point p) {
+            dragging = true;
+            if (mdStPt == null) {
+                mdStPt = new Point(p);
+            } else {
+                mdStPt.setLocation(p);
+            }
+            drStPx = new Vec(mdStPt.x / getScale(), -mdStPt.y / getScale());
+            getZoom().dragPx.clear();
+        }
+
+        /** Pan in chip pixels. Drag-right moves the image with the pointer. */
+        private void pan2d(final MouseEvent e) {
+            Point mPt = e.getPoint();
+            // drag in chip px is flipped vertically from screen drag
+            Vec dr = new Vec(mPt.x / getScale(), -mPt.y / getScale());
+            // mouseDragged can arrive without mousePressed (GLCanvas rebuilt on
+            // chip switch / file close, or drag entered from outside the canvas).
+            if (drStPx == null) {
+                drStPx = new Vec(dr);
+                getZoom().dragPx.clear();
+                dragging = true;
+            }
+            Vec newDrag = dr.subtract(drStPx);
+            if (isZoomed()) {
+                // While zoomed, clip bounds are incremental; apply only the delta since last drag event.
+                Vec delta = newDrag.subtract(getZoom().dragPx);
+                getZoom().dragPx = newDrag;
+                getClipArea().panFromCurrentBy(-delta.x, -delta.y);
+                getClipArea().computeCenterPixel();
+            } else {
+                getZoom().dragPx = newDrag;
+                getClipArea().setDirty();
+            }
+        }
+
+    }
+
+    /**
+     * True when a selected filter owns left-drag (ROI, prober, labeler, …).
+     * One-finger and left-button pans wait for that filter.
+     */
+    private boolean canvasFilterClaimsLeftDrag() {
+        if (glCanvas == null) {
+            return false;
+        }
+        for (MouseMotionListener listener : glCanvas.getMouseMotionListeners()) {
+            if (listener instanceof CanvasLeftDragClaim claim && claim.claimsCanvasLeftDrag()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

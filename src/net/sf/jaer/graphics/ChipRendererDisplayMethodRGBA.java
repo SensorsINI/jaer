@@ -54,6 +54,11 @@ public class ChipRendererDisplayMethodRGBA extends DisplayMethod implements Disp
         super(chipCanvas);
     }
 
+    @Override
+    public void onGlContextUnreliable() {
+        textRenderer = null;
+    }
+
     /**
      * called by ChipCanvas.display(GLAutoDrawable) to draw the RGB fr histogram
      * values. The GL context is assumed to already be transformed so that chip
@@ -75,8 +80,11 @@ public class ChipRendererDisplayMethodRGBA extends DisplayMethod implements Disp
         return gray;
     }
 
-    private void displayQuad(final GLAutoDrawable drawable) {
+        protected void displayQuad(final GLAutoDrawable drawable) {
         final Chip2DRenderer renderer = getChipCanvas().getRenderer();
+        if (renderer instanceof DavisRenderer) {
+            ((DavisRenderer) renderer).checkPixmapAllocation();
+        }
         final FloatBuffer pixmap = renderer.getPixmap();
         FloatBuffer dvsEventsMap = null;
 //		FloatBuffer offMap = null;
@@ -89,10 +97,12 @@ public class ChipRendererDisplayMethodRGBA extends DisplayMethod implements Disp
             final DavisRenderer frameRenderer = (DavisRenderer) renderer;
             dvsEventsMap = frameRenderer.getDvsEventsMap();
 //			offMap = frameRenderer.getOffMap();
-            annotateMap = frameRenderer.getAnnotateMap();
             displayFrames = frameRenderer.isDisplayFrames();
             displayEvents = frameRenderer.isDisplayEvents();
             displayAnnotation = frameRenderer.isDisplayAnnotation();
+            if (displayAnnotation) {
+                annotateMap = frameRenderer.getAnnotateMap();
+            }
         }
 
         final int width = renderer.getWidth();
@@ -108,6 +118,7 @@ public class ChipRendererDisplayMethodRGBA extends DisplayMethod implements Disp
 
         gl.glDisable(GL.GL_DEPTH_TEST);
         final int nearestFilter = GL.GL_NEAREST;
+        gl.glActiveTexture(GL.GL_TEXTURE0);
         // Tobi: changed to GL_NEAREST so that pixels are not interpolated but
         // rather are rendered exactly as they come from data no matter
         // what zoom.
@@ -272,7 +283,9 @@ public class ChipRendererDisplayMethodRGBA extends DisplayMethod implements Disp
             gl.glRotated(90, 0, 0, 1);
             if (textRenderer == null) {
                 textRenderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, 36));
-                // textRenderer.setUseVertexArrays(false);
+                // NVIDIA + multi-monitor and Intel Arc can SIGSEGV in glDrawArrays
+                // from TextRenderer's Pipelined_QuadRenderer.
+                textRenderer.setUseVertexArrays(false);
             }
             getChipCanvas().checkGLError(gl, glu, "after transforms and possibily allocating text renderer rendering special event count");
             textRenderer.begin3DRendering();

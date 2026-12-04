@@ -31,24 +31,18 @@ import java.nio.MappedByteBuffer;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
-import java.text.DateFormat;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
-import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.TreeSet;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
 import java.util.stream.Collectors;
+import javax.swing.SwingUtilities;
 import net.sf.jaer.JaerConstants;
 
 import net.sf.jaer.aemonitor.AEPacketRaw;
@@ -57,6 +51,7 @@ import net.sf.jaer.aemonitor.EventRaw.EventType;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.chip.EventExtractor2D;
 import net.sf.jaer.util.EngineeringFormat;
+import net.sf.jaer.util.JaerTmpdir;
 import net.sf.jaer.util.PrefObj;
 
 /**
@@ -118,7 +113,9 @@ import net.sf.jaer.util.PrefObj;
 public class AEFileInputStream extends DataInputStream implements AEFileInputStreamInterface { // TODO extend
 
     static final private Logger log = Logger.getLogger("net.sf.jaer");
-    private static HashMap<String, Marks> marksFilesMap = null; // stores previous marks on files
+    private static HashMap<String, Marks> marksFilesMap = null; // legacy prefs fallback; new writes are CSV under JaerTmpdir.markers()
+    /** True after {@link #marksInitialize()}; preview-only streams never set this, so close() must not persist marks. */
+    private boolean marksInitialized = false;
     private static final Preferences prefs = JaerConstants.PREFS_ROOT.node("AEFileInputStream");
 
     // AEInputStream
@@ -149,9 +146,20 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
     private int numHeaderLines = 0;
     private boolean rewindFlag = false;
 
+    /**
+     * Serializable IN/OUT/other marks cached as CSV under
+     * {@link net.sf.jaer.util.JaerTmpdir#markers()} (one file per recording).
+     * Shared with {@link net.sf.jaer.eventio.aedat4.Aedat4FileInputStream}.
+     * Positions are stream-specific (AEDAT-2: byte offsets; AEDAT-4: event indices).
+     */
     public static class Marks implements Serializable {
 
+        private static final long serialVersionUID = 1L;
+
         transient AEFileInputStream aeFileInputStream;
+
+        public Marks() {
+        }
 
         public Marks(AEFileInputStream aeFileInputStream) {
             this.aeFileInputStream = aeFileInputStream;
@@ -159,6 +167,8 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
 
         public long markIn = 0, markOut = Long.MAX_VALUE;
         public TreeSet<Long> otherMarks = new TreeSet();
+        /** Playback markers placed by a filter. A subset of {@link #otherMarks}. */
+        public TreeSet<Long> flightMarks = new TreeSet<>();
 
         @Override
         public String toString() {
@@ -368,14 +378,25 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
     }
 
     /**
+     * Base implementation: no file-info summary for AEDAT-2 / generic streams.
+     * AEDAT-4 overrides this in {@link net.sf.jaer.eventio.aedat4.Aedat4FileInputStream}.
+     */
+    @Override
+    public String getFileInfo() {
+        return "";
+    }
+
+    /**
      * Loads markers and sets up AEPlayer slider marks from the marks. Should be
      * called *after* the AEFileInputStream is constructed completely; otherwise
      * the callees will not have neccessary information like size of file.
      */
+    @Override
     public void marksInitialize() {
-        marksLoadMapFromPreferences();
-        Marks savedMarks = marksFilesMap.get(getFile().getAbsolutePath());
+        marksInitialized = true;
+        Marks savedMarks = marksGetForFile(getFile());
         if (savedMarks == null) {
+            log.info("no marks for this file");
             clearMarks();
             return;
         }
@@ -385,12 +406,17 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
 //        long oldOut = savedMarks.markOut;
         marks.markOut = savedMarks.markOut;
         marks.otherMarks.addAll(savedMarks.otherMarks);
-        getSupport().firePropertyChange(AEInputStream.EVENT_MARKS_LOADED, null, marks); // so that AEPlayerAdvanceControlPanel computes the slider markers
-        // mark loading occurs during construction, before listeners have been added.
-        // directly call the AEPlayer controls to load marks to slider
-        if (chip.getAeViewer() != null && chip.getAeViewer().getAePlayer() != null) {
-            chip.getAeViewer().getPlayerControls().setMarks(marks);
+        if (savedMarks.flightMarks != null) {
+            marks.flightMarks.addAll(savedMarks.flightMarks);
         }
+        getSupport().firePropertyChange(AEInputStream.EVENT_MARKS_LOADED, null, marks); // so that AEPlayerAdvanceControlPanel computes the slider markers
+        // Do not call setMarks here: AEPlayer may not have assigned aeInputStream yet.
+        // AEPlayer.done() applies marks on the EDT after the stream is live.
+    }
+
+    /** Current IN/OUT/other marks (for player UI after open). */
+    public Marks getMarks() {
+        return marks;
     }
 
     /**
@@ -558,7 +584,7 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
                 log.info(String.format("Closing file; FileChannel was closed by interrupt from another thread (probably GUI Swing thread): %s", cbi.toString()));
                 close();
                 return null;
-            } catch (IOException eof) {
+            } catch (EOFException eof) {
 //                byteBuffer = null;
                 System.gc(); // all the byteBuffers have referred to mapped files and use up all memory, now free them
                 // since we're at end of file anyhow
@@ -677,20 +703,27 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
         try {
             if (n > 0) {
                 for (int i = 0; i < n; i++) {
-                    ev = readEventForwards();  // TODO since repeat is always true in existing code, then can never get null event right now TODO; fix this
-                    count++;
-                    addr[i] = ev.address; // could get null pointer exception here if repeat was false
+                    ev = readEventForwards();
+                    // repeat=false at OUT/EOF returns null (javadoc also allows EOFException)
+                    if (ev == null) {
+                        break;
+                    }
+                    addr[i] = ev.address;
                     ts[i] = ev.timestamp;
                     currentStartTimestamp = ts[i];
+                    count++;
                 }
             } else { // backwards
                 n = -n;
                 for (int i = 0; i < n; i++) {
-                    ev = readEventBackwards(); // TODO fix for repeat = false
-                    count++;
+                    ev = readEventBackwards();
+                    if (ev == null) {
+                        break;
+                    }
                     addr[i] = ev.address;
                     ts[i] = ev.timestamp;
                     currentStartTimestamp = ts[i];
+                    count++;
                 }
             }
         } catch (WrappedTimeException e) {
@@ -897,13 +930,14 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
         // log.info("Listeners for EVENT_REWOUND of "+this+" are \n"+s);
     }
 
-    private long lastJumpTimeMs = System.currentTimeMillis();
+    /** 0 = no prior jump; used so a prev soon after next skips the marker just landed on. */
+    private long lastJumpTimeMs;
 
     @Override
-    public boolean jumpToNextMarker() {
+    public synchronized boolean jumpToNextMarker() {
         lastJumpTimeMs = System.currentTimeMillis();
         long oldPosition = position();
-        Long marker = marks.otherMarks.ceiling(oldPosition);
+        Long marker = marks.otherMarks.higher(oldPosition); // strictly after current (not ceiling: stay put)
         if (marker != null) {
             position(marker);
             try {
@@ -919,45 +953,32 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
     }
 
     @Override
-    public boolean jumpToPrevMarker() {
+    public synchronized boolean jumpToPrevMarker() {
         long oldPosition = position();
-        // jump back to previous marker that is less than current position,
-        // or if time is less than 1 second since last jump, then
-        // to 2nd previous marker
-        Iterator<Long> it = marks.otherMarks.reversed().iterator();
-        while (it.hasNext()) {
-            Long m = it.next();
-            if (m != null && m < oldPosition) {
-                if (System.currentTimeMillis() - lastJumpTimeMs > 2000) {
-                    position(m);
-                    currentStartTimestamp = mostRecentTimestamp;
-                    lastJumpTimeMs = System.currentTimeMillis();
-                    log.fine(String.format("Jumped back to previous marker at %,d", m));
-
-                    return true;
-                } else {
-                    if (it.hasNext()) {
-                        m = it.next();
-                        if (m != null) {
-                            position(m);
-                            currentStartTimestamp = mostRecentTimestamp;
-                            lastJumpTimeMs = System.currentTimeMillis();
-                            log.fine(String.format("Quick jumped back to 2nd previous marker at %,d", m));
-                            return true;
-                        }
-                    } else {
-                        position(m);
-                        currentStartTimestamp = mostRecentTimestamp;
-                        lastJumpTimeMs = System.currentTimeMillis();
-                        log.fine(String.format("Jumped back to first marker at %,d", m));
-
-                        return true;
-                    }
-                    return false;
-                }
+        // Jump back to previous marker; if another jump was within 2s (e.g. just used
+        // next), skip that marker and go to the 2nd previous so prev is not a no-op.
+        Long prev = marks.otherMarks.lower(oldPosition);
+        if (prev == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() - lastJumpTimeMs <= 2000) {
+            Long earlier = marks.otherMarks.lower(prev);
+            if (earlier != null) {
+                prev = earlier;
             }
         }
-        return false;
+        position(prev);
+        try {
+            readEventForwards();
+            currentStartTimestamp = mostRecentTimestamp;
+        } catch (IOException | NonMonotonicTimeException ex) {
+            Logger.getLogger(AEFileInputStream.class.getName()).log(Level.SEVERE, null, ex);
+            // position() does not refresh mostRecentTimestamp; keep time coherent for readPacketByTime
+            currentStartTimestamp = mostRecentTimestamp;
+        }
+        lastJumpTimeMs = System.currentTimeMillis();
+        log.fine(String.format("Jumped back to previous marker at %,d", prev));
+        return true;
     }
 
     /**
@@ -1124,8 +1145,13 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
      */
     @Override
     public boolean toggleMarker() {
+        return toggleMarkerAt(position());
+    }
+
+    @Override
+    public boolean toggleMarkerAt(long eventPos) {
         final long EVENT_COUNT_TOLERANCE = 1000000L;
-        long here = (position() / eventSizeBytes) * eventSizeBytes;
+        long here = (eventPos / eventSizeBytes) * eventSizeBytes;
         boolean added = false;
         Long ceil = marks.otherMarks.ceiling(here), floor = marks.otherMarks.floor(here);
 
@@ -1159,6 +1185,9 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
         marks.markOut = size() - 1;
         marks.markIn = 0;
         marks.otherMarks.clear();
+        if (marks.flightMarks != null) {
+            marks.flightMarks.clear();
+        }
         long[] newMarks = {marks.markIn, marks.markOut};
 
         getSupport().firePropertyChange(AEInputStream.EVENT_MARKS_CLEARED, null, newMarks); // always send p;op change, e.g. on opening file
@@ -1226,27 +1255,48 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
     }
 
     @Override
-    public void close() throws IOException {
-        super.close();
-        if (fileChannel != null) {
-            // tobi commented out since it causes a crash in JDK21
+    public synchronized void close() throws IOException {
+        try {
+            super.close();
+            if (fileChannel != null) {
+                // tobi commented out since it causes a crash in JDK21
 //            if (getByteBuffer() != null && getByteBuffer().isDirect()) {
 //                closeDirectBuffer(getByteBuffer());
 //            }
-            fileChannel.close();
-            fileChannel = null;
-        }
-        if (fileInputStream != null) {
-            fileInputStream.close(); // should have been done by super(), but file seems to be kept open
-        }
-        if ((isMarkInSet() || isMarkOutSet() || !marks.otherMarks.isEmpty())) {
-            marksFilesMap.put(file.getAbsolutePath(), marks);
-        } else {
-            marksFilesMap.put(file.getAbsolutePath(), null);
-        }
-        marksSaveToPreferences();
-        System.gc();
+                fileChannel.close();
+                fileChannel = null;
+            }
+            if (fileInputStream != null) {
+                fileInputStream.close(); // should have been done by super(), but file seems to be kept open
+                fileInputStream = null;
+            }
+        } finally {
+            persistMarksOnClose();
+            System.gc();
 //        System.runFinalization(); // try to free memory mapped file buffers so file can be deleted....
+        }
+    }
+
+    /**
+     * Writes IN/OUT/other marks to {@link JaerTmpdir#markers()} only if they
+     * were loaded for playback. File-dialog preview never calls
+     * {@link #marksInitialize()}, so it must not overwrite saved marks with
+     * empty defaults.
+     */
+    private void persistMarksOnClose() {
+        if (file == null) {
+            return;
+        }
+        if (!marksInitialized) {
+            log.info("no marks for this file");
+            return;
+        }
+        Marks toStore = (isMarkInSet() || isMarkOutSet() || !marks.otherMarks.isEmpty()) ? marks : null;
+        try {
+            marksPutForFile(file, toStore);
+        } catch (Exception e) {
+            log.warning(String.format("Could not store marks; got %s", e));
+        }
     }
 
     /**
@@ -1474,12 +1524,20 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
         if ((start + numBytesToMap) >= fileSize) {
             numBytesToMap = fileSize - start;
         }
-        if (!fileChannel.isOpen()) {
-            fileChannel = fileInputStream.getChannel();
-            if (!fileChannel.isOpen()) {
+        if (fileChannel == null || !fileChannel.isOpen()) {
+            FileChannel ch = null;
+            if (fileInputStream != null) {
+                try {
+                    ch = fileInputStream.getChannel();
+                } catch (Exception e) {
+                    throw new IOException("fileChannel is closed", e);
+                }
+            }
+            if (ch == null || !ch.isOpen()) {
                 log.warning("fileChannel unexpectedly was closed");
                 throw new IOException("fileChannel unexpectedly was closed");
             }
+            fileChannel = ch;
             log.info("had to reopen fileChannel from fileInputStream");
         }
         byteBuffer = fileChannel.map(FileChannel.MapMode.READ_ONLY, start, numBytesToMap);
@@ -1798,35 +1856,14 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
      * @return start of logging time in ms, i.e., in "java" time, since 1970
      */
     private long parseAbsoluteStartingTimeMsFromFile(File f) {
-        if (f == null) {
+        AEDataFile.FilenameStart start = AEDataFile.parseFilenameStart(f);
+        if (start == null) {
             return 0;
         }
-        try {
-            String fn = f.getName();
-            String dateStr = fn.substring(fn.indexOf('-') + 1); // guess that datestamp is right after first - which
-            // follows Chip classname, but which include -SN and other text, which is serial number of camera and other trailing text annotation
-            if (dateStr.length() < 25) {
-                log.warning(f.getName() + " name is too short to hold date/time string, not trying to parse time from it");
-                return 0;
-            }
-            dateStr = dateStr.substring(0, 24);
-            try {
-                DateTimeFormatter dtf = DateTimeFormatter.ofPattern(AEDataFile.YYYY_M_MDD_TH_HMMSS_Z).withResolverStyle(ResolverStyle.SMART);
-                ZonedDateTime zdt = ZonedDateTime.parse(dateStr, dtf);
-                zoneId = zdt.getZone();
-                return zdt.toEpochSecond() * 1000;
-            } catch (DateTimeParseException e) {
-                log.warning("could not parse a ZonedDateTime from " + dateStr + ": " + e);
-            }
-            DateFormat sdf = AEDataFile.DATE_FORMAT;
-            Date date = sdf.parse(dateStr);
-            Calendar cal = sdf.getCalendar();
-            log.info(fn + " has from file name the absolute starting date of " + date.toString() + " with time zone " + cal.getTimeZone().toString());
-            return date.getTime();
-        } catch (Exception e) {
-            log.warning(e.toString());
-            return 0;
+        if (start.zone != null) {
+            zoneId = start.zone;
         }
+        return start.epochMs;
     }
 
     @Override
@@ -1861,9 +1898,76 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
     }
 
     /**
-     * Stores the map of previous marks
+     * Sidecar name under {@link JaerTmpdir#markers()}: recording name plus a
+     * stable hash of the absolute path so two files with the same basename do
+     * not share marks.
      */
-    static void marksSaveToPreferences() {
+    public static String marksCacheFileName(File file) {
+        return marksCacheFileName(file, -1);
+    }
+
+    /**
+     * Per-stream sidecar. A multi-camera AEDAT-4 file has one path and several
+     * event indices; stream {@code 0}'s event count must not become stream
+     * {@code 3}'s OUT marker.
+     *
+     * @param streamId AEDAT-4 stream id, or negative for the whole file
+     */
+    public static String marksCacheFileName(File file, int streamId) {
+        if (file == null) {
+            return streamId < 0 ? "unknown.marks.csv" : "unknown.s" + streamId + ".marks.csv";
+        }
+        String name = file.getName();
+        if (name == null || name.isEmpty()) {
+            name = "unknown";
+        }
+        String base = name + "." + Integer.toHexString(file.getAbsolutePath().hashCode());
+        if (streamId >= 0) {
+            base = base + ".s" + streamId;
+        }
+        return base + ".marks.csv";
+    }
+
+    /** Write/read location for this recording's marks CSV ({@code jaer/markers/…}). */
+    public static File marksCacheFile(File file) {
+        return JaerTmpdir.markersFile(marksCacheFileName(file));
+    }
+
+    /** Per-stream marks CSV. {@code streamId < 0} is the whole-file sidecar. */
+    public static File marksCacheFile(File file, int streamId) {
+        return JaerTmpdir.markersFile(marksCacheFileName(file, streamId));
+    }
+
+    /**
+     * True when a whole-file sidecar can belong to a stream of {@code eventCount}
+     * events. Unset OUT used to be stored as that count. Another camera in the
+     * same file has a different count, so it must not treat the number as OUT.
+     * An explicit OUT (any index short of {@code eventCount}) is not claimed:
+     * the old sidecar does not say which camera set it.
+     */
+    public static boolean marksBelongToStream(Marks marks, long eventCount) {
+        if (marks == null || eventCount <= 0) {
+            return false;
+        }
+        if (marks.markIn < 0 || marks.markIn > eventCount) {
+            return false;
+        }
+        if (marks.otherMarks != null) {
+            for (Long m : marks.otherMarks) {
+                if (m == null || m < 0 || m >= eventCount) {
+                    return false;
+                }
+            }
+        }
+        long out = marks.markOut;
+        return out == eventCount || out == Long.MAX_VALUE || out < 0;
+    }
+
+    /**
+     * Stores the map of previous marks (legacy Java Preferences; new writes go
+     * to {@link JaerTmpdir#markers()}).
+     */
+    public static void marksSaveToPreferences() {
         try {
             PrefObj.putObject(prefs, "marks", marksFilesMap);
             log.fine(String.format("Saved marksMap %s to %s", marksFilesMap, prefs.absolutePath()));
@@ -1873,137 +1977,361 @@ public class AEFileInputStream extends DataInputStream implements AEFileInputStr
     }
 
     /**
-     * Load the map of previous marks
-     *
+     * Load the map of previous marks from Java Preferences (fallback for
+     * recordings that have not been migrated to a markers CSV yet).
      */
-    static void marksLoadMapFromPreferences() {
+    public static void marksLoadMapFromPreferences() {
+        if (marksFilesMap != null) {
+            return;
+        }
         try {
             Object o = PrefObj.getObject(prefs, "marks");
             if (o == null) {
-                log.fine("no saved marks for this file");
+                log.fine("no saved marks map in preferences");
                 marksFilesMap = new HashMap<>();
                 return;
             }
             marksFilesMap = (HashMap<String, Marks>) o;
             log.fine(String.format("Loaded marksMap %s from %s", marksFilesMap, prefs.absolutePath()));
         } catch (IOException | BackingStoreException | ClassNotFoundException ex) {
-            log.warning(String.format("could not load existing marks: %s", ex.toString()));
+            log.info(String.format("no marks for this file (%s)", ex.toString()));
             marksFilesMap = new HashMap<>();
         }
     }
 
     /**
-     * Exports the data from a given Marks instance to a specified CSV file. The
-     * CSV file will have a header row and one data row. The format is:
-     * markIn,markOut,"comma_separated_otherMarks"
-     *
-     * @param file The File object representing the target CSV file.
-     * @throws IOException If an I/O error occurs during file writing.
+     * Returns cached marks for {@code file}, or null if none / cleared.
+     * Prefers {@link JaerTmpdir#markers()} CSV; falls back to Java Preferences
+     * and migrates that entry to a sidecar.
+     * Used by AEDAT-4 and other {@link AEFileInputStreamInterface} implementations.
      */
-    public void marksExportToCSV(File file) throws IOException {
-        // Use try-with-resources to ensure the BufferedWriter is closed automatically.
-        try (BufferedWriter writer = new BufferedWriter(new FileWriter(file))) {
-            // Write the header row for clarity in the CSV file.
-            writer.write("markIn,markOut,otherMarks\n");
+    public static Marks marksGetForFile(File file) {
+        return marksGetForFile(file, -1);
+    }
 
-            // Convert the TreeSet of Longs into a single comma-separated string.
-            // Each Long is mapped to its String representation, then joined.
-            String otherMarksString = marks.otherMarks.stream()
-                    .map(String::valueOf)
-                    .collect(Collectors.joining(","));
+    /**
+     * Cached marks for one AEDAT-4 stream. Does not fall back to the whole-file
+     * sidecar or to Preferences; those are shared by every camera in the file.
+     */
+    public static Marks marksGetForFile(File file, int streamId) {
+        if (file == null) {
+            return null;
+        }
+        if (streamId < 0) {
+            return marksGetForWholeFile(file);
+        }
+        return readMarksSidecar(JaerTmpdir.resolveMarkers(marksCacheFileName(file, streamId)));
+    }
 
-            // Write the data row.
-            // The 'otherMarksString' is enclosed in double quotes to handle potential
-            // commas within the data itself, which is standard CSV practice.
-            writer.write(String.format("%d,%d,\"%s\"\n",
-                    marks.markIn, // First column: markIn
-                    marks.markOut, // Second column: markOut
-                    otherMarksString)); // Third column: otherMarks as a quoted string
+    private static Marks marksGetForWholeFile(File file) {
+        Marks fromCsv = readMarksSidecar(JaerTmpdir.resolveMarkers(marksCacheFileName(file)));
+        if (fromCsv != null) {
+            return fromCsv;
+        }
+        marksLoadMapFromPreferences();
+        Marks fromPrefs = marksFilesMap.get(file.getAbsolutePath());
+        if (fromPrefs != null) {
+            try {
+                writeMarksToCsv(fromPrefs, marksCacheFile(file));
+                log.info("Migrated marks for " + file.getName() + " to " + marksCacheFile(file));
+            } catch (Exception e) {
+                log.fine("Could not migrate marks to sidecar: " + e);
+            }
+        }
+        return fromPrefs;
+    }
+
+    private static Marks readMarksSidecar(File csv) {
+        if (csv == null || !csv.isFile() || !csv.canRead() || csv.length() <= 0) {
+            return null;
+        }
+        try {
+            return readMarksFromCsv(csv);
+        } catch (Exception e) {
+            log.warning(String.format("Could not read marks from %s: %s", csv, e));
+            return null;
         }
     }
 
     /**
-     * Imports Marks data from a specified CSV file and populates the given
-     * Marks instance. It expects the CSV file to have a header row (which is
-     * skipped) and then one data row. The expected format is:
-     * markIn,markOut,"comma_separated_otherMarks"
-     *
-     * @param marks The Marks object to be populated with the imported data.
-     * This object must not be null.
-     * @param file The File object representing the source CSV file.
-     * @throws IOException If an I/O error occurs during file reading.
-     * @throws IllegalArgumentException If the provided Marks instance is null,
-     * or if the CSV file format is unexpected (e.g., wrong number of columns,
-     * invalid number format).
+     * Stores (or clears with null) marks for {@code file} as CSV under
+     * {@link JaerTmpdir#markers()}. Removes a leftover preferences entry so
+     * stale IN/OUT do not come back after a clear.
      */
-    public void marksImportFromCSV(File file) throws IOException, IllegalArgumentException {
-        // Validate that the Marks instance to be populated is not null.
-        if (marks == null) {
-            throw new IllegalArgumentException("Marks instance to populate cannot be null.");
+    /**
+     * Point marks saved for {@code from} at {@code to} after a recording is renamed.
+     */
+    public static void marksMoveForFile(File from, File to) {
+        if (from == null || to == null) {
+            return;
         }
+        File src = marksCacheFile(from);
+        File dst = marksCacheFile(to);
+        if (!src.isFile() || src.getAbsolutePath().equals(dst.getAbsolutePath())) {
+            return;
+        }
+        if (dst.isFile() && !dst.delete()) {
+            log.warning("Could not replace marks file " + dst);
+            return;
+        }
+        if (!src.renameTo(dst)) {
+            log.warning("Could not move marks from " + src + " to " + dst);
+        }
+    }
 
-        // Use try-with-resources to ensure the BufferedReader is closed automatically.
+    public static void marksPutForFile(File file, Marks marks) {
+        marksPutForFile(file, -1, marks);
+    }
+
+    /**
+     * Stores (or clears with null) marks for one stream. {@code streamId < 0}
+     * is the whole-file sidecar used by AEDAT-2 and by recordings with one
+     * event stream.
+     */
+    public static void marksPutForFile(File file, int streamId, Marks marks) {
+        if (file == null) {
+            return;
+        }
+        File csv = streamId < 0 ? marksCacheFile(file) : marksCacheFile(file, streamId);
+        try {
+            if (marks == null) {
+                if (csv.isFile() && !csv.delete()) {
+                    log.warning("Could not delete marks file " + csv);
+                }
+            } else {
+                writeMarksToCsv(marks, csv);
+            }
+        } catch (Exception e) {
+            log.warning(String.format("Could not store marks to %s: %s", csv, e));
+        }
+        if (streamId < 0) {
+            marksRemoveFromPreferences(file);
+        }
+    }
+
+    /** Drop this recording from the legacy preferences map if it is present. */
+    private static void marksRemoveFromPreferences(File file) {
+        marksLoadMapFromPreferences();
+        if (marksFilesMap != null && marksFilesMap.containsKey(file.getAbsolutePath())) {
+            marksFilesMap.remove(file.getAbsolutePath());
+            marksSaveToPreferences();
+        }
+    }
+
+    /**
+     * Writes {@code marks} as CSV ({@code markIn,markOut,"otherMarks"}).
+     */
+    public static void writeMarksToCsv(Marks marks, File file) throws IOException {
+        if (marks == null) {
+            throw new IllegalArgumentException("Marks instance to export cannot be null.");
+        }
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("Could not create directory " + parent);
+        }
+        String otherMarksString = marks.otherMarks == null ? ""
+                : marks.otherMarks.stream().map(String::valueOf).collect(Collectors.joining(","));
+        boolean tagged = marks.flightMarks != null && !marks.flightMarks.isEmpty();
+        String flightMarksString = tagged
+                ? marks.flightMarks.stream().map(String::valueOf).collect(Collectors.joining(","))
+                : "";
+        try (BufferedWriter writer = new BufferedWriter(new FileWriter(file))) {
+            if (tagged) {
+                writer.write("markIn,markOut,otherMarks,flightMarks\n");
+                writer.write(String.format("%d,%d,\"%s\",\"%s\"\n",
+                        marks.markIn, marks.markOut, otherMarksString, flightMarksString));
+            } else {
+                writer.write("markIn,markOut,otherMarks\n");
+                writer.write(String.format("%d,%d,\"%s\"\n",
+                        marks.markIn, marks.markOut, otherMarksString));
+            }
+        }
+    }
+
+    /**
+     * Reads a Marks CSV written by {@link #writeMarksToCsv(Marks, File)}.
+     * Does not fire property changes (use {@link #marksImportFromCSV(File)} for that).
+     */
+    public static Marks readMarksFromCsv(File file) throws IOException, IllegalArgumentException {
+        Marks marks = new Marks();
         try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
             String line;
             int lineNumber = 0;
-
-            // Read and skip the header line.
             if ((line = reader.readLine()) != null) {
-                lineNumber++; // Increment line number for the header.
-                // In a more robust solution, you might parse the header to validate columns.
+                lineNumber++;
             } else {
-                // If the file is empty (no header), throw an exception.
                 throw new IOException("CSV file is empty or contains no header.");
             }
-
-            // Read the actual data line.
             if ((line = reader.readLine()) != null) {
-                lineNumber++; // Increment line number for the data.
-
-                // Split the line by comma, but only if the comma is NOT inside double quotes.
-                // This regex handles the quoted 'otherMarks' field correctly.
+                lineNumber++;
                 String[] parts = line.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)");
-
-                // Check if the number of parsed parts matches the expected number of columns.
-                if (parts.length != 3) {
-                    throw new IllegalArgumentException("Unexpected number of columns in CSV line " + lineNumber + ": " + line + ". Expected 3, found " + parts.length);
+                if (parts.length != 3 && parts.length != 4) {
+                    throw new IllegalArgumentException("Unexpected number of columns in CSV line "
+                            + lineNumber + ": " + line + ". Expected 3 or 4, found " + parts.length);
                 }
-
                 try {
-                    // Parse markIn and markOut from the first two parts.
                     marks.markIn = Long.parseLong(parts[0].trim());
                     marks.markOut = Long.parseLong(parts[1].trim());
-
-                    // Process the 'otherMarks' string.
-                    String otherMarksCsv = parts[2].trim();
-                    // Remove enclosing double quotes if they exist (from the export process).
-                    if (otherMarksCsv.startsWith("\"") && otherMarksCsv.endsWith("\"")) {
-                        otherMarksCsv = otherMarksCsv.substring(1, otherMarksCsv.length() - 1);
-                    }
-
-                    // Clear any existing marks in the TreeSet before adding new ones.
                     marks.otherMarks.clear();
-                    // If the otherMarksCsv string is not empty, parse its contents.
-                    if (!otherMarksCsv.isEmpty()) {
-                        // Split the string by comma, trim each part, filter out empty strings,
-                        // parse each part to a Long, and add it to the TreeSet.
-                        Arrays.stream(otherMarksCsv.split(","))
-                                .map(String::trim)
-                                .filter(s -> !s.isEmpty()) // Filter out empty strings that might result from splitting (e.g., "1,,2")
-                                .map(Long::parseLong)
-                                .forEach(marks.otherMarks::add);
+                    parseMarkList(parts[2], marks.otherMarks);
+                    if (marks.flightMarks == null) {
+                        marks.flightMarks = new TreeSet<>();
                     }
-                    getSupport().firePropertyChange(AEInputStream.EVENT_MARKS_LOADED, null, marks); // so that AEPlayerAdvanceControlPanel computes the slider markers
-
+                    marks.flightMarks.clear();
+                    if (parts.length == 4) {
+                        parseMarkList(parts[3], marks.flightMarks);
+                    }
                 } catch (NumberFormatException e) {
-                    // Catch and re-throw NumberFormatException with more context.
-                    throw new IllegalArgumentException("Invalid number format in CSV line " + lineNumber + ": " + line, e);
+                    throw new IllegalArgumentException("Invalid number format in CSV line "
+                            + lineNumber + ": " + line, e);
                 }
             } else {
-                // If there's only a header and no data, throw an exception.
                 throw new IOException("CSV file contains only header, no data found.");
             }
         }
+        return marks;
+    }
+
+    /**
+     * Exports the current IN/OUT/other marks to a CSV file.
+     * Format: {@code markIn,markOut,"comma_separated_otherMarks"}
+     */
+    public void marksExportToCSV(File file) throws IOException {
+        writeMarksToCsv(marks, file);
+    }
+
+    /**
+     * Imports Marks from a CSV written by {@link #marksExportToCSV(File)} and
+     * fires {@link AEInputStream#EVENT_MARKS_LOADED}.
+     */
+    public void marksImportFromCSV(File file) throws IOException, IllegalArgumentException {
+        Marks imported = readMarksFromCsv(file);
+        marks.markIn = imported.markIn;
+        marks.markOut = imported.markOut;
+        marks.otherMarks.clear();
+        marks.otherMarks.addAll(imported.otherMarks);
+        if (marks.flightMarks == null) {
+            marks.flightMarks = new TreeSet<>();
+        }
+        marks.flightMarks.clear();
+        if (imported.flightMarks != null) {
+            marks.flightMarks.addAll(imported.flightMarks);
+        }
+        getSupport().firePropertyChange(AEInputStream.EVENT_MARKS_LOADED, null, marks);
+    }
+
+    private static void parseMarkList(String csv, TreeSet<Long> into) {
+        if (csv == null || into == null) {
+            return;
+        }
+        String text = csv.trim();
+        if (text.startsWith("\"") && text.endsWith("\"") && text.length() >= 2) {
+            text = text.substring(1, text.length() - 1);
+        }
+        if (text.isEmpty()) {
+            return;
+        }
+        Arrays.stream(text.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .map(Long::parseLong)
+                .forEach(into::add);
+    }
+
+    @Override
+    public long addFlightMarkerAtTimestampUs(long timestampUs) {
+        return addFlightMarkerAtTimestampUs(timestampUs, 0L);
+    }
+
+    @Override
+    public long addFlightMarkerAtTimestampUs(long timestampUs, long nearbyWindowUs) {
+        final long here;
+        synchronized (this) {
+            long saved = position();
+            try {
+                setPositionFromTimestampUs(timestampUs);
+                here = (position() / eventSizeBytes) * eventSizeBytes;
+                long reach = 1_000_000L;
+                int durationUs = getDurationUs();
+                if (nearbyWindowUs > 0 && durationUs > 0 && fileSize > 0) {
+                    long fromTime = (nearbyWindowUs * fileSize) / durationUs;
+                    if (fromTime > reach) {
+                        reach = fromTime;
+                    }
+                }
+                Long ceil = marks.otherMarks.ceiling(here);
+                Long floor = marks.otherMarks.floor(here);
+                if (marks.otherMarks.contains(here)
+                        || (ceil != null && ceil - here < reach)
+                        || (floor != null && here - floor < reach)) {
+                    return -1L;
+                }
+                marks.otherMarks.add(here);
+                if (marks.flightMarks == null) {
+                    marks.flightMarks = new TreeSet<>();
+                }
+                marks.flightMarks.add(here);
+            } finally {
+                position(saved);
+            }
+        }
+        fireMarkToggledOnEdt(null, here);
+        return here;
+    }
+
+    @Override
+    public boolean removeMarkerAt(long eventPos) {
+        final boolean removed;
+        synchronized (this) {
+            removed = marks.otherMarks.remove(eventPos);
+            if (marks.flightMarks != null) {
+                marks.flightMarks.remove(eventPos);
+            }
+        }
+        if (removed) {
+            fireMarkToggledOnEdt(eventPos, null);
+        }
+        return removed;
+    }
+
+    /** Slider update on the EDT, after this stream's lock is released. */
+    private void fireMarkToggledOnEdt(Long oldValue, Long newValue) {
+        Runnable r = () -> getSupport().firePropertyChange(AEInputStream.EVENT_MARK_TOGGLED, oldValue, newValue);
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
+    @Override
+    public synchronized int clearFlightMarkers() {
+        if (marks.flightMarks == null || marks.flightMarks.isEmpty()) {
+            return 0;
+        }
+        int n = 0;
+        for (Long pos : new ArrayList<>(marks.flightMarks)) {
+            if (removeMarkerAt(pos)) {
+                n++;
+            }
+        }
+        marks.flightMarks.clear();
+        return n;
+    }
+
+    @Override
+    public int clearJumpMarkers() {
+        ArrayList<Long> jump;
+        synchronized (this) {
+            jump = new ArrayList<>(marks.otherMarks);
+        }
+        int n = 0;
+        for (Long pos : jump) {
+            if (removeMarkerAt(pos)) {
+                n++;
+            }
+        }
+        return n;
     }
 
 }

@@ -1,13 +1,10 @@
 /*
+ * Archival: UDP multicast AE output, kept for possible later IoT-camera work.
+ * Not wired in AEViewer (File → Remote). Last used for a prototype IoT camera.
+ *
  * AESocketOutputStream.java
- *
  * Created on June 30, 2006, 2:23 PM
- *
- * To change this template, choose Tools | Template Manager
- * and open the template in the editor.
- *
- *
- *Copyright June 30, 2006 Tobi Delbruck, Inst. of Neuroinformatics, UNI-ETH Zurich
+ * Copyright June 30, 2006 Tobi Delbruck, Inst. of Neuroinformatics, UNI-ETH Zurich
  */
 
 package net.sf.jaer.eventio;
@@ -24,16 +21,28 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.logging.Logger;
 
+import net.sf.jaer.Description;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 
 /**
- * Streams AE packets to network socket using DatagramPacket's that are multicast. 
- AEViewers can receive these packets to render them.
- <p>
- The implementation using a BlockingQueue to buffer the AEPacketRaw's that are offered.
+ * Streams AE packets to network socket using DatagramPacket's that are multicast.
+ * AEViewers can receive these packets to render them.
+ * <p>
+ * The implementation using a BlockingQueue to buffer the AEPacketRaw's that are offered.
+ * <p>
+ * Archival: not wired in AEViewer (File → Remote). Kept for possible later IoT-camera developments.
  *
  * @author tobi
  */
+@Description("""
+        <html>
+        <b>UDP multicast AE output</b><br>
+        Broadcast this viewer's events as UDP datagrams to multicast group 230.3.1.4 (LAN only).<br>
+        Any AEViewer with multicast input enabled will receive them.<br>
+        <p><b>Warning:</b> if no one is listening, datagrams still go onto the network and can flood the LAN.
+        Use unicast UDP to send to one host, or TCP for a reliable stream.
+        </html>
+        """)
 public class AEMulticastOutput {
     
 //    enum State {WAITING,CONNECTED};

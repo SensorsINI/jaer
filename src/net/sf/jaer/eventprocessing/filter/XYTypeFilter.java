@@ -31,6 +31,7 @@ import com.jogamp.opengl.util.gl2.GLUT;
 
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.ApsDvsEventPacket;
@@ -52,6 +53,37 @@ import net.sf.jaer.util.DrawGL;
  * @author tobi
  */
 @Description("Filters a region of interest (ROI) defined by x, y, and event type ranges")
+@Help("""
+<html>
+<body>
+<h2>XYTypeFilter</h2>
+<p><b>lockSelections is on by default</b> so a stray click does not set a one-pixel ROI
+that then filters almost everything out. Uncheck <code>lockSelections</code> before
+drawing a rectangle on the display.</p>
+<p>Passes (or blocks) events in a <b>region of interest</b> defined by column <code>x</code>,
+row <code>y</code>, and event <code>type</code> (usually 0=OFF, 1=ON for DVS/DAVIS).
+Use it to crop borders, isolate a target, or keep only one polarity.</p>
+<hr>
+<h3>Select a rectangle on the display</h3>
+<ol>
+<li>Expand this filter so its controls are visible. A collapsed panel ignores mouse ROI edits.</li>
+<li>Drag on the AEViewer image to draw a box. That enables <code>x</code> and <code>y</code>
+filtering and sets <code>startX</code>/<code>endX</code> and <code>startY</code>/<code>endY</code>.</li>
+<li>Check <b>Enabled</b> so the ROI is applied. Events outside the box are filtered out.</li>
+</ol>
+<p>Check <code>invertSelection</code> to pass events <i>outside</i> the box instead.
+<code>lockSelections</code> prevents accidental mouse edits.</p>
+<h3>Type (polarity)</h3>
+<p>Enable <code>typeEnabled</code> and set <code>startType</code>&ndash;<code>endType</code>
+(e.g. both 1 to pass only ON events). Overlay text can be toggled with
+<code>showTypeFilteringText</code>.</p>
+<h3>Circle and multiple boxes</h3>
+<p>Enable <code>circularShapeFilter</code>, set <code>circularRadiusPixels</code>, then
+<code>doSelectCircularShapeCenterPoint</code> and click the display to place the disk.
+<code>multiSelectionEnabled</code> lets you drag several rectangles (saved in preferences).</p>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class XYTypeFilter extends EventFilter2DMouseAdaptor implements FrameAnnotater, MouseListener, MouseMotionListener {
 
@@ -82,7 +114,7 @@ public class XYTypeFilter extends EventFilter2DMouseAdaptor implements FrameAnno
     private boolean multiSelectionEnabled = prefs().getBoolean("multiSelectionEnabled", false);
     private ArrayList<SelectionRectangle> selectionList = new ArrayList(1);
     protected boolean showTypeFilteringText = getBoolean("showTypeFilteringText", true);
-    private boolean lockSelections = getBoolean("lockSelections", false);
+    private boolean lockSelections = getBoolean("lockSelections", true);
 
     private boolean circularShapeFilter = getBoolean("circularShapeFilter", false);
     private int circularRadiusPixels = getInt("circularRadiusPixels", 50);
@@ -473,12 +505,25 @@ public class XYTypeFilter extends EventFilter2DMouseAdaptor implements FrameAnno
 
     }
 
+    /**
+     * Collapse does not clear {@link #isSelected()}, so ROI mouse edits apply
+     * only while this filter's controls are expanded.
+     */
+    private boolean ignoreRoiMouse() {
+        return !isControlsVisible();
+    }
+
+    @Override
+    public boolean claimsCanvasLeftDrag() {
+        return !ignoreRoiMouse() && super.claimsCanvasLeftDrag();
+    }
+
     @Override
     public void mousePressed(MouseEvent e) {
         if (lockSelections) {
             return;
         }
-        if (isDontProcessMouse()) {
+        if (isDontProcessMouse() || ignoreRoiMouse()) {
             return;
         }
         Point p = canvas.getPixelFromMouseEvent(e);
@@ -490,6 +535,10 @@ public class XYTypeFilter extends EventFilter2DMouseAdaptor implements FrameAnno
     @Override
     public void mouseReleased(MouseEvent e) {
         if (lockSelections) {
+            return;
+        }
+        if (ignoreRoiMouse()) {
+            selecting = false;
             return;
         }
         if (isDontProcessMouse()) {
@@ -534,7 +583,7 @@ public class XYTypeFilter extends EventFilter2DMouseAdaptor implements FrameAnno
         if (startPoint == null) {
             return;
         }
-        if (isDontProcessMouse()) {
+        if (isDontProcessMouse() || ignoreRoiMouse()) {
             return;
         }
         getSelection(e);
@@ -564,8 +613,11 @@ public class XYTypeFilter extends EventFilter2DMouseAdaptor implements FrameAnno
 
     @Override
     public void mouseClicked(MouseEvent e) {
+        if (ignoreRoiMouse()) {
+            return;
+        }
         Point p = canvas.getPixelFromMouseEvent(e);
-        log.info(e.getSource().toString());
+        log.fine(e.getSource().toString());
         clickedPoint = p;
         if (circularShapeCenterSelecting) {
             circularShapeCenterSelecting = false;
@@ -663,6 +715,16 @@ public class XYTypeFilter extends EventFilter2DMouseAdaptor implements FrameAnno
         setXEnabled(false);
         setYEnabled(false);
         setTypeEnabled(false);
+        setCircularShapeFilter(false);
+        // Drop persisted multi-ROI so a later initFilter() doLoadMultiSelection cannot restore it
+        try {
+            final String key = prefsKeyHeader() + "multiSelection";
+            if (getPrefs().nodeExists(key)) {
+                getPrefs().node(key).removeNode();
+            }
+        } catch (Exception e) {
+            log.fine("could not clear multiSelection preference: " + e.toString());
+        }
     }
 
     public final synchronized void doLoadMultiSelection() {

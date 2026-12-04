@@ -10,6 +10,7 @@ import java.awt.Desktop;
 import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
@@ -25,6 +26,7 @@ import java.util.prefs.Preferences;
 
 import javax.swing.AbstractAction;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.JOptionPane;
 import javax.swing.KeyStroke;
@@ -131,6 +133,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
             default:
 
         }
+        showAcquisitionOverlayMenuItem.setSelected(filterChain.isShowAcquisitionCycleOverlay());
         if (filterChain != null) {
             filterChain.setMeasurePerformanceEnabled(measurePerformanceCheckBoxMenuItem.isSelected());
         }
@@ -179,6 +182,8 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         //        log.info("defaultFolder="+defaultFolder);
         updateIntervalField.setText(engFmt.format(filterChain.getUpdateIntervalMs()));
 
+        // Restore last selected filter's controls, but keep the full chain visible.
+        // Hide disabled is applied only when the user later shows controls (or Overview).
         String lastFilter = chip.getPrefs().get(LAST_FILTER_SELECTED_KEY, null);
         if (lastFilter != null) {
             for (FilterPanel f : filterPanels) {
@@ -197,7 +202,35 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         ToolTipManager toolTipManager = ToolTipManager.sharedInstance();
         toolTipManager.setInitialDelay(100); // Set initial delay to 500 milliseconds
         toolTipManager.setDismissDelay(2000); // Set dismiss delay to 2000 milliseconds
+        if (filterChain != null && !filterChain.isFilteringEnabled()) {
+            disableFilteringToggleButton.setSelected(true);
+        }
+        installFiltersWindowToggleKey();
         pack();
+    }
+
+    /** Ctrl-F toggles this window the same way as the AEViewer Filters button. */
+    private void installFiltersWindowToggleKey() {
+        getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.CTRL_DOWN_MASK), "toggleFiltersWindow");
+        getRootPane().getActionMap().put("toggleFiltersWindow", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (chip != null && chip.getAeViewer() != null) {
+                    chip.getAeViewer().toggleFiltersWindow();
+                }
+            }
+        });
+    }
+
+    /**
+     * Keeps the toolbar Disable all button in step with
+     * {@link FilterChain#setFilteringEnabled}. Does not run the button action.
+     */
+    public void setDisableAllSelected(boolean selected) {
+        if (disableFilteringToggleButton != null && disableFilteringToggleButton.isSelected() != selected) {
+            disableFilteringToggleButton.setSelected(selected);
+        }
     }
 
     /**
@@ -216,7 +249,10 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
 
         public void undoableEditHappened(UndoableEditEvent e) {
             //Remember the edit and update the menus
-            log.fine("adding undoable edit event" + e);
+            // Do not stringify the event. Its source is the UndoableEditSupport,
+            // and that toString runs while postEdit still holds the support.
+            UndoableEdit edit = e.getEdit();
+            log.fine("adding undoable edit " + (edit == null ? "" : edit.getPresentationName()));
             undoManager.addEdit(e.getEdit());
             fixUndoRedo();
         }
@@ -252,6 +288,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
             for (FilterPanel f : filterPanels) {
                 f.setControlsVisible(false); // hide controls for all filters, exposing chain
             }
+            updateHideDisabledVisibility(); // overview shows the full chain
         }
     }
 
@@ -263,13 +300,38 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         hideDiabledAction.setHideDisabled(hideDisabled);
     }
 
+    public boolean isSimpleMode() {
+        return simpleCB != null && simpleCB.isSelected();
+    }
+
+    /**
+     * Sets Simple mode (show only Preferred filter properties) and persists it.
+     */
+    public void setSimpleMode(boolean simpleMode) {
+        if (simpleCB != null) {
+            simpleCB.setSelected(simpleMode);
+        }
+        prefs.putBoolean("simpleMode", simpleMode);
+        updateHighlightedAndSimpleVisibilites();
+    }
+
+    /**
+     * Sets the global filter update interval and refreshes the toolbar field.
+     */
+    public void setUpdateIntervalMs(float updateIntervalMs) {
+        filterChain.setUpdateIntervalMs(updateIntervalMs);
+        if (updateIntervalField != null) {
+            updateIntervalField.setText(engFmt.format(updateIntervalMs));
+        }
+    }
+
     private class HideDisabledAction extends AbstractAction {
 
-        private boolean hideDisabled = prefs.getBoolean("hideDisabled", false);
+        private boolean hideDisabled = prefs.getBoolean("hideDisabled", true);
 
         public HideDisabledAction() {
             putValue(NAME, "Hide disabled");
-            putValue(SHORT_DESCRIPTION, "Hides filters that are not enabled (by checkbox)");
+            putValue(SHORT_DESCRIPTION, "When showing a filter's controls, hide other filters that are not enabled");
 //            putValue(ACCELERATOR_KEY, KeyStroke.getKeyStroke(KeyEvent.VK_Y, java.awt.event.InputEvent.CTRL_DOWN_MASK));
             putValue(SELECTED_KEY, hideDisabled);
         }
@@ -278,11 +340,6 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         public void actionPerformed(ActionEvent e) {
             setHideDisabled(!isHideDisabled());
             putValue(SELECTED_KEY, isHideDisabled());
-        }
-
-        private void setVisibleIfEnabledOrNotHideDisabled(FilterPanel f) {
-            f.setVisible(!isHideDisabled() || f.getFilter().isFilterEnabled());
-            
         }
 
         /**
@@ -299,10 +356,9 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
             boolean oldHideDisabled = this.hideDisabled;
             this.hideDisabled = hideDisabled;
             if (oldHideDisabled != this.hideDisabled) {
-                for (FilterPanel f : filterPanels) {
-                    setVisibleIfEnabledOrNotHideDisabled(f);
-                }
+                updateHideDisabledVisibility();
             }
+            putValue(SELECTED_KEY, this.hideDisabled);
             propertyChangeSupport.firePropertyChange(PROP_HIDEDISABLED, oldHideDisabled, hideDisabled);
             prefs.putBoolean("hideDisabled", isHideDisabled());
         }
@@ -438,7 +494,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         updateIntervalPanel.add(updateIntervalLabel);
 
         updateIntervalField.setColumns(8);
-        updateIntervalField.setToolTipText("Sets the maximum update interval for filters that notify observers, e.g. RectangularClusterTracker");
+        updateIntervalField.setToolTipText("How often filters are notified during a packet (ms). RectangularClusterTracker measures velocity from cluster path points at this interval.");
         updateIntervalField.setMaximumSize(new java.awt.Dimension(50, 30));
         updateIntervalField.addActionListener(new java.awt.event.ActionListener() {
             public void actionPerformed(java.awt.event.ActionEvent evt) {
@@ -648,8 +704,8 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         modeButtonGroup.add(renderingModeMenuItem);
         renderingModeMenuItem.setMnemonic('r');
         renderingModeMenuItem.setSelected(true);
-        renderingModeMenuItem.setText("Process on rendering cycle");
-        renderingModeMenuItem.setToolTipText("Process events on rendering cycle");
+        renderingModeMenuItem.setText("Process on rendering cycle (at rendering FPS, normal mode)");
+        renderingModeMenuItem.setToolTipText("Process events on rendering cycle,  at the FPS rate");
         renderingModeMenuItem.addActionListener(new java.awt.event.ActionListener() {
             public void actionPerformed(java.awt.event.ActionEvent evt) {
                 renderingModeMenuItemActionPerformed(evt);
@@ -659,14 +715,25 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
 
         modeButtonGroup.add(acquisitionModeMenuItem);
         acquisitionModeMenuItem.setMnemonic('a');
-        acquisitionModeMenuItem.setText("Process on acqusition cycle");
-        acquisitionModeMenuItem.setToolTipText("Process events on hardware data acquisition cycle");
+        acquisitionModeMenuItem.setText("Process on acquisition cycle (low-latency)");
+        acquisitionModeMenuItem.setToolTipText("Use for low-latency processing. Filters run on the high priority USB thread. Display may skip. The log is buffered and can drop if the queue fills.");
         acquisitionModeMenuItem.addActionListener(new java.awt.event.ActionListener() {
             public void actionPerformed(java.awt.event.ActionEvent evt) {
                 acquisitionModeMenuItemActionPerformed(evt);
             }
         });
         modeMenu.add(acquisitionModeMenuItem);
+
+        showAcquisitionOverlayMenuItem = new javax.swing.JCheckBoxMenuItem();
+        showAcquisitionOverlayMenuItem.setMnemonic('o');
+        showAcquisitionOverlayMenuItem.setText("Show acquisition cycle overlay");
+        showAcquisitionOverlayMenuItem.setToolTipText("White label under the chip with mean and std processing rate. Off skips measuring that rate.");
+        showAcquisitionOverlayMenuItem.addActionListener(new java.awt.event.ActionListener() {
+            public void actionPerformed(java.awt.event.ActionEvent evt) {
+                showAcquisitionOverlayMenuItemActionPerformed(evt);
+            }
+        });
+        modeMenu.add(showAcquisitionOverlayMenuItem);
         modeMenu.add(jSeparator1);
 
         measurePerformanceCheckBoxMenuItem.setAccelerator(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_P, java.awt.event.InputEvent.CTRL_DOWN_MASK));
@@ -775,6 +842,12 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
 	private void acquisitionModeMenuItemActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_acquisitionModeMenuItemActionPerformed
             filterChain.setProcessingMode(FilterChain.ProcessingMode.ACQUISITION);
 	}//GEN-LAST:event_acquisitionModeMenuItemActionPerformed
+
+        private void showAcquisitionOverlayMenuItemActionPerformed(java.awt.event.ActionEvent evt) {
+            if (filterChain != null) {
+                filterChain.setShowAcquisitionCycleOverlay(showAcquisitionOverlayMenuItem.isSelected());
+            }
+        }
 
 	private void renderingModeMenuItemActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_renderingModeMenuItemActionPerformed
             filterChain.setProcessingMode(FilterChain.ProcessingMode.RENDERING);
@@ -981,6 +1054,32 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         return null;
     }
 
+    /**
+     * Applies the Hide disabled flag to top-level filter panels.
+     * <p>
+     * Startup and Overview keep every filter visible so the full chain is shown.
+     * Disabled filters are hidden only when Hide disabled is on and at least one
+     * filter has its controls expanded (the expanded filter stays visible).
+     */
+    public void updateHideDisabledVisibility() {
+        if (hideDiabledAction == null || filterPanels == null) {
+            return;
+        }
+        FilterPanel focused = getSelectedFilterPanel();
+        boolean hideOthers = isHideDisabled() && focused != null;
+        for (FilterPanel f : filterPanels) {
+            if (!hideOthers) {
+                f.setVisible(true);
+            } else {
+                f.setVisible(f == focused || f.isControlsVisible() || f.getFilter().isFilterEnabled());
+            }
+        }
+        if (filtersPanel != null) {
+            filtersPanel.revalidate();
+            filtersPanel.repaint();
+        }
+    }
+
     private void resetAllButtonActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_resetAllButtonActionPerformed
         filterChain.reset();
     }//GEN-LAST:event_resetAllButtonActionPerformed
@@ -1124,6 +1223,10 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
             } else if (evt.getNewValue() == FilterChain.ProcessingMode.RENDERING) {
                 renderingModeMenuItem.setSelected(true);
             }
+        } else if ("showAcquisitionCycleOverlay".equals(evt.getPropertyName()) && evt.getNewValue() instanceof Boolean show) {
+            if (showAcquisitionOverlayMenuItem.isSelected() != show) {
+                showAcquisitionOverlayMenuItem.setSelected(show);
+            }
         }
     }
 
@@ -1221,6 +1324,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
 
     // Variables declaration - do not modify//GEN-BEGIN:variables
     private javax.swing.JRadioButtonMenuItem acquisitionModeMenuItem;
+    private javax.swing.JCheckBoxMenuItem showAcquisitionOverlayMenuItem;
     private javax.swing.JButton clearFilterJB;
     private javax.swing.JMenuItem customizeMenuItem;
     private javax.swing.JToggleButton disableFilteringToggleButton;

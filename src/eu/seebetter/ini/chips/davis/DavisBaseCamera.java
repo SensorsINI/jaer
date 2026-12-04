@@ -13,8 +13,13 @@ import java.awt.event.KeyEvent;
 import java.awt.geom.Rectangle2D;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+import java.nio.ByteBuffer;
 import java.util.Iterator;
+import java.util.Scanner;
 import java.util.logging.Level;
 
 import javax.swing.AbstractAction;
@@ -27,7 +32,9 @@ import javax.swing.ProgressMonitor;
 
 import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
+import com.jogamp.opengl.GL2ES2;
 import com.jogamp.opengl.GLAutoDrawable;
+import com.jogamp.opengl.GLException;
 import com.jogamp.opengl.glu.GLU;
 import com.jogamp.opengl.glu.GLUquadric;
 import com.jogamp.opengl.util.awt.TextRenderer;
@@ -37,19 +44,28 @@ import eu.seebetter.ini.chips.davis.imu.IMUSample;
 import java.util.ArrayList;
 import javax.swing.JCheckBoxMenuItem;
 import net.sf.jaer.JaerConstants;
+import net.sf.jaer.UsbDevice;
+import net.sf.jaer.UsbDevices;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.aemonitor.EventRaw;
 import net.sf.jaer.biasgen.BiasgenHardwareInterface;
 import net.sf.jaer.chip.Chip;
+import net.sf.jaer.chip.EventExtractor2D;
 import net.sf.jaer.chip.RetinaExtractor;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.ApsDvsEvent.ColorFilter;
 import net.sf.jaer.event.ApsDvsEvent.ReadoutType;
 import net.sf.jaer.event.ApsDvsEventPacket;
 import net.sf.jaer.event.EventPacket;
+import net.sf.jaer.event.FramePacket;
+import net.sf.jaer.event.ImuPacket;
 import net.sf.jaer.event.OutputEventIterator;
+import net.sf.jaer.event.PacketBundle;
+import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.event.TypedEvent;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
+import net.sf.jaer.eventio.aedat4.Aedat4FileInputStream;
+import net.sf.jaer.graphics.Chip2DRenderer;
 import net.sf.jaer.graphics.ChipRendererDisplayMethod;
 import net.sf.jaer.graphics.DavisRenderer;
 import net.sf.jaer.graphics.ChipRendererDisplayMethodRGBA;
@@ -58,6 +74,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CypressFX3;
 import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CypressFX3.SPIConfigSequence;
+import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.DAViSFX3HardwareInterface;
 import net.sf.jaer.util.EngineeringFormat;
 import net.sf.jaer.util.RemoteControlCommand;
 import net.sf.jaer.util.RemoteControlled;
@@ -70,6 +87,10 @@ import net.sf.jaer.util.histogram.AbstractHistogram;
  *
  * @author tobi
  */
+@UsbDevices({
+    @UsbDevice(vid = CypressFX3.VID, pid = DAViSFX3HardwareInterface.PID_FX3),
+    @UsbDevice(vid = CypressFX3.VID, pid = DAViSFX3HardwareInterface.PID_FX2)
+})
 abstract public class DavisBaseCamera extends DavisChip implements RemoteControlled {
 
 //    public static final String HELP_URL_HW_USERGUIDES = "http://inilabs.com/support/hardware/";
@@ -79,7 +100,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
     private final String CMD_GET_IMU_TEMPERATURE_C = "getImuTemperature";
     private final String CMD_SET_APS_ENABLED = "setApsEnabled", CMD_SET_DVS_ENABLED = "setDvsEnabled", CMD_SET_IMU_ENABLED = "setImuEnabled";
 
-    protected final DavisDisplayMethod davisDisplayMethod;
+    protected DavisDisplayMethod davisDisplayMethod;
     protected DavisConfig davisConfig;
     protected DavisRenderer davisRenderer = null; // renderer is set by child subclasses of particular cameras
 
@@ -109,6 +130,9 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
      * The DAVIS menu in AEViewer
      */
     protected JMenu davisMenu = null;
+    private CaptureShowEventsAction captureShowEventsAction;
+    private CaptureShowFramesAction captureShowFramesAction;
+    private ToggleIMU toggleImuAction;
 
     /**
      * These points are the first and last pixel APS read out from the array.
@@ -176,6 +200,9 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
             getAeViewer().removeMenu(davisMenu);
             davisMenu = null;
         }
+        captureShowEventsAction = null;
+        captureShowFramesAction = null;
+        toggleImuAction = null;
     }
 
     @Override
@@ -190,8 +217,10 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
 //        helpMenuItem3 = getAeViewer().
 
         davisMenu = new JMenu("DAVIS");
-        davisMenu.add(new JCheckBoxMenuItem(new CaptureShowEventsAction()));
-        davisMenu.add(new JCheckBoxMenuItem(new CaptureShowFramesAction()));
+        captureShowEventsAction = new CaptureShowEventsAction();
+        captureShowFramesAction = new CaptureShowFramesAction();
+        davisMenu.add(new JCheckBoxMenuItem(captureShowEventsAction));
+        davisMenu.add(new JCheckBoxMenuItem(captureShowFramesAction));
         davisMenu.add(new JSeparator());
         davisMenu.add(new JCheckBoxMenuItem(new ShowAPSHistogramAction()));
         davisMenu.add(new JSeparator());
@@ -208,9 +237,51 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
         davisMenu.add(new JMenuItem(new IncreaseFrameRateAction()));
         davisMenu.add(new JMenuItem(new DecreaseFrameRateAction()));
         davisMenu.add(new JSeparator());
-        davisMenu.add(new JCheckBoxMenuItem(new ToggleIMU()));
+        toggleImuAction = new ToggleIMU();
+        davisMenu.add(new JCheckBoxMenuItem(toggleImuAction));
         davisMenu.getPopupMenu().setLightWeightPopupEnabled(false);
         getAeViewer().addMenu(davisMenu);
+    }
+
+    /**
+     * File playback: show every stream present in the recording (events, APS
+     * frames, IMU), even if the user had turned them off for live capture.
+     * Shift+F still toggles capture and display together afterward.
+     */
+    public void enableDisplayForOpenRecording(AEFileInputStreamInterface stream) {
+        DavisConfig cfg = getDavisConfig();
+        if (cfg == null) {
+            return;
+        }
+        boolean frames = !(stream instanceof Aedat4FileInputStream)
+                || ((Aedat4FileInputStream) stream).hasFramePackets();
+        boolean imu = stream instanceof Aedat4FileInputStream
+                && ((Aedat4FileInputStream) stream).hasImuPackets();
+        cfg.setDisplayEvents(true);
+        if (frames) {
+            cfg.setDisplayFrames(true);
+            if (getRenderer() instanceof DavisRenderer dr) {
+                dr.setDisplayFrames(true);
+            }
+        }
+        if (imu) {
+            cfg.setImuEnabled(true);
+            cfg.setDisplayImu(true);
+        }
+        if (getCanvas() != null && davisDisplayMethod != null) {
+            getCanvas().setDisplayMethod(davisDisplayMethod);
+        }
+        if (captureShowEventsAction != null) {
+            captureShowEventsAction.putValue(Action.SELECTED_KEY, cfg.isDisplayEvents());
+        }
+        if (captureShowFramesAction != null) {
+            captureShowFramesAction.putValue(Action.SELECTED_KEY, cfg.isDisplayFrames());
+        }
+        if (toggleImuAction != null) {
+            toggleImuAction.putValue(Action.SELECTED_KEY, cfg.isImuEnabled());
+        }
+        log.info("DAVIS file playback display: events=true frames=" + cfg.isDisplayFrames()
+                + " imu=" + cfg.isDisplayImu());
     }
 
     /**
@@ -330,6 +401,42 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
         return imuSample;
     }
 
+    /** Sets the latest IMU sample (e.g. from AEDAT-4 typed playback). */
+    public void setImuSample(IMUSample imuSample) {
+        this.imuSample = imuSample;
+    }
+
+    /**
+     * Called when USB typed demux completes an APS {@link FramePacket} so the
+     * DAVIS overlay (frame count / exposure / frame rate) stays in sync without
+     * extractBundle.
+     */
+    public void noteUsbAssembledFrame(FramePacket frame) {
+        frameCount++;
+        if (frame == null) {
+            return;
+        }
+        if (frame.getExposureUs() > 0) {
+            exposureDurationUs = frame.getExposureUs();
+            setMeasuredExposureMs(exposureDurationUs / 1000f);
+        }
+        // Same bookkeeping extractBundle uses for the overlay "Frame rate: X Hz"
+        final int sof = (int) frame.getTimestampStartUs();
+        if (sof != 0) {
+            if (frameExposureStartTimestampUs != 0) {
+                final int dt = sof - frameExposureStartTimestampUs;
+                if (dt > 0) {
+                    frameIntervalUs = dt;
+                    setFrameRateHz(1e6f / dt);
+                }
+            }
+            frameExposureStartTimestampUs = sof;
+        }
+        if (frame.getTimestampEndUs() != 0) {
+            frameExposureEndTimestampUs = (int) frame.getTimestampEndUs();
+        }
+    }
+
     @Override
     public int getMaxADC() {
         return DavisChip.MAX_ADC;
@@ -378,6 +485,18 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
         } catch (final ClassCastException e) {
             Chip.log.warning(e.getMessage() + ": probably this chip object has a biasgen but the hardware interface doesn't, ignoring");
         }
+        resetUsbApsAssembler();
+    }
+
+    /**
+     * Drop a half-assembled APS frame. The chip extractor outlives AEReader
+     * restart and USB reset; leftover {@code inFrame} ignores later samples.
+     */
+    public void resetUsbApsAssembler() {
+        EventExtractor2D ex = getEventExtractor();
+        if (ex instanceof DavisEventExtractor) {
+            ((DavisEventExtractor) ex).resetApsAssembler();
+        }
     }
 
     /**
@@ -392,6 +511,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
     @Override
     public AEFileInputStreamInterface constuctFileInputStream(final File file, ProgressMonitor progressMonitor) throws IOException, InterruptedException {
         frameCount = 0;
+        resetUsbApsAssembler();
 
         return (super.constuctFileInputStream(file, progressMonitor));
     }
@@ -421,12 +541,38 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
 
         protected int autoshotEventsSinceLastShot = 0; // autoshot counter
 
+        /** jAER 3.0 typed demux state (extractBundle); does not affect extractPacket. */
+        private DavisFrameAssembler frameAssembler;
+        private EventPacket<PolarityEvent> bundlePolarityOut;
+        private ImuPacket bundleImuOut;
+        private PacketBundle reusedBundle;
+
         public DavisEventExtractor(final DavisBaseCamera chip) {
             super(chip);
             this.setXshift((byte)DavisChip.XSHIFT);
             this.setYshift((byte)DavisChip.YSHIFT);
             this.setXmask((byte)DavisChip.XMASK);
             this.setYmask((byte)DavisChip.YMASK); // used to construct raw address from synthetic events, such as those used for NoiseTesterFilter denoising studies. Ensures unique hashcode for HotPixelFilter
+            if (chip instanceof DavisBaseCamera) {
+                frameAssembler = new DavisFrameAssembler((DavisBaseCamera) chip);
+            }
+        }
+
+        private volatile boolean abortExtract;
+
+        /**
+         * Drop in-progress APS assembly. Sets {@link #abortExtract} first so a
+         * ViewLoop still inside {@link #extractBundleTyped} can stop feeding
+         * leftover SignalReads after File → Close.
+         */
+        void resetApsAssembler() {
+            abortExtract = true;
+            synchronized (this) {
+                if (frameAssembler != null) {
+                    frameAssembler.reset();
+                }
+                abortExtract = false;
+            }
         }
 
         int lastImuTs = 0; // DEBUG
@@ -476,12 +622,14 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
                 // The ImuSample is newed for each new sample. This is not super efficient but only occurs at max 1kHz.
                 // It does mean that the IMUSamples will build up in the ApsDvsEvent objects (which are reused), so the IMUSample
                 // field is set to null when the event is not an ImuSample
-                if ((incompleteIMUSampleException != null) || ((DavisChip.ADDRESS_TYPE_IMU & data) == DavisChip.ADDRESS_TYPE_IMU)) {
-                    if (IMUSample.extractSampleTypeCode(data) == 0) { // / only start getting an IMUSample at code 0,
-                        // the first sample type
+                if (incompleteIMUSampleException != null && !IMUSample.isImuAddress(data)) {
+                    incompleteIMUSampleException = null;
+                }
+                if (IMUSample.shouldDecodeImu(data, incompleteIMUSampleException)) {
                         try {
-                            final IMUSample possibleSample = IMUSample.constructFromAEPacketRaw(in, i, incompleteIMUSampleException);
-                            i += IMUSample.SIZE_EVENTS - 1;
+                            final IMUSample.IncompleteIMUSampleException prevIncomplete = incompleteIMUSampleException;
+                            final IMUSample possibleSample = IMUSample.constructFromAEPacketRaw(in, i, prevIncomplete);
+                            i += IMUSample.advanceAfterCompleteSample(prevIncomplete);
                             incompleteIMUSampleException = null;
                             imuSample = possibleSample; // asking for sample from AEChip now gives this value
                             final ApsDvsEvent imuEvent = new ApsDvsEvent(); // this davis event holds the IMUSample
@@ -507,8 +655,6 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
                             incompleteIMUSampleException = null;
                             continue; // continue because there may be other data
                         }
-                    }
-
                 } // not part of IMU sample follows
                 else if ((data & DavisChip.ADDRESS_TYPE_MASK) == DavisChip.ADDRESS_TYPE_DVS) {
                     // DVS event
@@ -639,6 +785,221 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
             return out;
         } // extractPacket
 
+        /**
+         * jAER 3.0 hard break: demux raw AE into typed {@link PacketBundle}
+         * (DVS → {@link PolarityEvent}, APS → {@link FramePacket}, IMU →
+         * {@link ImuPacket}). Does not emit mixed {@link ApsDvsEventPacket}.
+         * Legacy {@link #extractPacket} remains for tools that still need it.
+         * Opt out with {@code -Djaer.legacyExtractBundle=true}.
+         */
+        @Override
+        synchronized public PacketBundle extractBundle(final AEPacketRaw in) {
+            if (Boolean.getBoolean("jaer.legacyExtractBundle")) {
+                if (reusedBundle == null) {
+                    reusedBundle = new PacketBundle();
+                } else {
+                    reusedBundle.clear();
+                }
+                EventPacket cooked = extractPacket(in);
+                if (cooked != null) {
+                    cooked.setRawPacket(in);
+                    reusedBundle.addAllowEmpty(cooked);
+                }
+                reusedBundle.setRawPacket(in);
+                return reusedBundle.copyPacketList();
+            }
+            return extractBundleTyped(in);
+        }
+
+        /**
+         * Typed demux implementation (default {@link #extractBundle} path).
+         */
+        synchronized public PacketBundle extractBundleTyped(final AEPacketRaw in) {
+            if (reusedBundle == null) {
+                reusedBundle = new PacketBundle();
+            } else {
+                reusedBundle.clear();
+            }
+            if (!(getChip() instanceof DavisChip) || in == null) {
+                reusedBundle.setRawPacket(in);
+                return reusedBundle.copyPacketList();
+            }
+            if (bundlePolarityOut == null) {
+                bundlePolarityOut = new EventPacket<>(PolarityEvent.class);
+            }
+            if (bundleImuOut == null) {
+                bundleImuOut = new ImuPacket();
+            }
+            if (frameAssembler == null) {
+                frameAssembler = new DavisFrameAssembler(DavisBaseCamera.this);
+            }
+            bundlePolarityOut.clear();
+            bundleImuOut.clear();
+
+            final int n = in.getNumEvents();
+            final int sx1 = getChip().getSizeX() - 1;
+            final boolean rollingShutter = !getDavisConfig().isGlobalShutter();
+            final int[] datas = in.getAddresses();
+            final int[] timestamps = in.getTimestamps();
+            OutputEventIterator<PolarityEvent> polItr = bundlePolarityOut.outputIterator();
+
+            enum ActiveKind { NONE, POLARITY, IMU }
+            ActiveKind active = ActiveKind.NONE;
+
+            for (int i = 0; i < n; i++) {
+                if (abortExtract) {
+                    break;
+                }
+                final int data = datas[i];
+
+                if (incompleteIMUSampleException != null && !IMUSample.isImuAddress(data)) {
+                    incompleteIMUSampleException = null;
+                }
+                if (IMUSample.shouldDecodeImu(data, incompleteIMUSampleException)) {
+                    try {
+                            final IMUSample.IncompleteIMUSampleException prevIncomplete = incompleteIMUSampleException;
+                            final IMUSample possibleSample = IMUSample.constructFromAEPacketRaw(in, i, prevIncomplete);
+                            i += IMUSample.advanceAfterCompleteSample(prevIncomplete);
+                            incompleteIMUSampleException = null;
+                            imuSample = possibleSample;
+                            // Do not flush or reset polarity here: outputIterator() resets size to 0,
+                            // and flushing per-IMU left only the first DVS chunk for render/stats.
+                            active = ActiveKind.IMU;
+                            bundleImuOut.appendCopy(possibleSample);
+                            continue;
+                        } catch (final IMUSample.IncompleteIMUSampleException ex) {
+                            incompleteIMUSampleException = ex;
+                            if ((missedImuSampleCounter++ % DavisEventExtractor.IMU_WARNING_INTERVAL) == 0) {
+                                Chip.log.warning(String.format("%s (obtained %d partial samples so far)", ex.toString(), missedImuSampleCounter));
+                            }
+                            break;
+                        } catch (final IMUSample.BadIMUDataException ex2) {
+                            if ((badImuDataCounter++ % DavisEventExtractor.IMU_WARNING_INTERVAL) == 0) {
+                                Chip.log.warning(String.format("%s (%d bad samples so far)", ex2.toString(), badImuDataCounter));
+                            }
+                            incompleteIMUSampleException = null;
+                            continue;
+                        }
+                } else if ((data & DavisChip.ADDRESS_TYPE_MASK) == DavisChip.ADDRESS_TYPE_DVS) {
+                    active = ActiveKind.POLARITY;
+                    final PolarityEvent e = polItr.nextOutput();
+                    e.reset();
+                    e.address = data;
+                    e.timestamp = timestamps[i];
+                    if ((data & DavisChip.EXTERNAL_INPUT_EVENT_ADDR) != 0) {
+                        e.setSpecial(true);
+                    }
+                    e.polarity = (data & DavisChip.POLMASK) == DavisChip.POLMASK ? PolarityEvent.Polarity.On : PolarityEvent.Polarity.Off;
+                    e.type = (byte) ((data & DavisChip.POLMASK) == DavisChip.POLMASK ? 1 : 0);
+                    e.x = (short) (sx1 - ((data & DavisChip.XMASK) >>> DavisChip.XSHIFT));
+                    e.y = (short) ((data & DavisChip.YMASK) >>> DavisChip.YSHIFT);
+                    autoshotEventsSinceLastShot++;
+                } else if ((data & DavisChip.ADDRESS_TYPE_MASK) == DavisChip.ADDRESS_TYPE_APS) {
+                    // Do NOT flush polarity on APS (interleaved with DVS). Keep one polarity buffer
+                    // for the whole extractBundle; frames are added as they complete.
+                    if (active == ActiveKind.POLARITY || active == ActiveKind.IMU) {
+                        active = ActiveKind.NONE;
+                    }
+
+                    final int timestamp = timestamps[i];
+                    final short x = (short) (((data & DavisChip.XMASK) >>> DavisChip.XSHIFT));
+                    final short y = (short) (((data & DavisChip.YMASK) >>> DavisChip.YSHIFT));
+                    final boolean pixFirst = firstFrameAddress(x, y);
+                    final boolean pixLast = lastFrameAddress(x, y);
+                    ApsDvsEvent.ReadoutType readoutType = ApsDvsEvent.ReadoutType.Null;
+                    final int readout_type = (data & DavisChip.ADC_READCYCLE_MASK) >> DavisChip.ADC_NUMBER_OF_TRAILING_ZEROS;
+                    switch (readout_type) {
+                        case 0:
+                            readoutType = ApsDvsEvent.ReadoutType.ResetRead;
+                            break;
+                        case 1:
+                            readoutType = ApsDvsEvent.ReadoutType.SignalRead;
+                            break;
+                        default:
+                            break;
+                    }
+                    if (readoutType == ApsDvsEvent.ReadoutType.Null) {
+                        continue;
+                    }
+
+                    // Keep chip exposure bookkeeping in sync with legacy extractPacket
+                    if (pixFirst && (readoutType == ApsDvsEvent.ReadoutType.ResetRead)) {
+                        if (rollingShutter) {
+                            frameExposureStartTimestampUs = timestamp;
+                        }
+                    }
+                    if (pixLast && (readoutType == ApsDvsEvent.ReadoutType.ResetRead) && !rollingShutter) {
+                        frameIntervalUs = timestamp - frameExposureStartTimestampUs;
+                        frameExposureEndTimestampUs = timestamp;
+                        exposureDurationUs = (int) (davisConfig.getExposureDelayMs() * 1000);
+                    }
+                    if (pixFirst && (readoutType == ApsDvsEvent.ReadoutType.SignalRead)) {
+                        frameExposureStartTimestampUs = timestamp;
+                    }
+                    if (pixLast && (readoutType == ApsDvsEvent.ReadoutType.SignalRead)) {
+                        frameExposureEndTimestampUs = timestamp;
+                        if (rollingShutter) {
+                            exposureDurationUs = timestamp - frameExposureStartTimestampUs;
+                        } else {
+                            exposureDurationUs = (int) (davisConfig.getExposureDelayMs() * 1000);
+                        }
+                    }
+
+                    final FramePacket frame = frameAssembler.process(data & DavisChip.ADC_DATA_MASK, timestamp, x, y,
+                            readoutType, pixFirst, pixLast, rollingShutter);
+                    if (frame != null) {
+                        reusedBundle.add(frame);
+                        increaseFrameCount(1);
+                        if (frame.getExposureUs() > 0) {
+                            exposureDurationUs = frame.getExposureUs();
+                        }
+                    }
+                }
+            }
+
+            // Flush remaining typed packets once at end (single polarity packet for the whole slice)
+            if (bundleImuOut != null && !bundleImuOut.isEmpty()) {
+                flushImu(reusedBundle, bundleImuOut);
+            }
+            if (bundlePolarityOut != null && !bundlePolarityOut.isEmpty()) {
+                flushPolarity(reusedBundle, bundlePolarityOut);
+            }
+
+            if ((getAutoshotThresholdEvents() > 0) && (autoshotEventsSinceLastShot > getAutoshotThresholdEvents())) {
+                takeSnapshot();
+                autoshotEventsSinceLastShot = 0;
+            }
+
+            reusedBundle.setRawPacket(in);
+            return reusedBundle.copyPacketList();
+        }
+
+        /**
+         * Moves polarity events into the bundle without allocating a full copy
+         * EventPacket when possible (ownership transfer of the working buffer).
+         */
+        private void flushPolarity(PacketBundle bundle, EventPacket<PolarityEvent> src) {
+            if (src == null || src.isEmpty()) {
+                return;
+            }
+            // Ownership transfer: add the working packet, then replace it so further
+            // extractBundle calls do not mutate the packet already in the bundle.
+            bundle.add(src);
+            bundlePolarityOut = new EventPacket<>(PolarityEvent.class);
+        }
+
+        private void flushImu(PacketBundle bundle, ImuPacket src) {
+            if (src == null || src.isEmpty()) {
+                return;
+            }
+            ImuPacket copy = new ImuPacket(Math.max(ImuPacket.DEFAULT_CAPACITY, src.getSize()));
+            for (int i = 0; i < src.getSize(); i++) {
+                copy.appendCopy(src.get(i));
+            }
+            bundle.add(copy);
+            src.clear();
+        }
+
         protected ApsDvsEvent nextApsDvsEvent(final OutputEventIterator outItr) {
             final ApsDvsEvent e = (ApsDvsEvent) outItr.nextOutput();
             e.reset();
@@ -668,7 +1029,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
                 raw = new AEPacketRaw();
             }
             if (!(packet instanceof ApsDvsEventPacket)) {
-                return null;
+                return super.reconstructRawPacket(packet);
             }
 
             final ApsDvsEventPacket apsDVSpacket = (ApsDvsEventPacket) packet;
@@ -805,6 +1166,22 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
         }
 
         /**
+         * Color APS demux into FramePacket is not yet implemented. Keep legacy
+         * mixed extractPacket wrapped in a PacketBundle until color assembler lands.
+         */
+        @Override
+        synchronized public PacketBundle extractBundle(final AEPacketRaw in) {
+            PacketBundle bundle = new PacketBundle();
+            EventPacket cooked = extractPacket(in);
+            if (cooked != null) {
+                cooked.setRawPacket(in);
+                bundle.addAllowEmpty(cooked);
+                bundle.setRawPacket(in);
+            }
+            return bundle;
+        }
+
+        /**
          * extracts the meaning of the raw events.
          *
          * @param in the raw events, can be null
@@ -843,12 +1220,14 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
                 // events and still delivering frames
                 final int data = datas[i];
 
-                if ((incompleteIMUSampleException != null) || ((DavisChip.ADDRESS_TYPE_IMU & data) == DavisChip.ADDRESS_TYPE_IMU)) {
-                    if (IMUSample.extractSampleTypeCode(data) == 0) { // / only start getting an IMUSample at code 0,
-                        // the first sample type
+                if (incompleteIMUSampleException != null && !IMUSample.isImuAddress(data)) {
+                    incompleteIMUSampleException = null;
+                }
+                if (IMUSample.shouldDecodeImu(data, incompleteIMUSampleException)) {
                         try {
-                            final IMUSample possibleSample = IMUSample.constructFromAEPacketRaw(in, i, incompleteIMUSampleException);
-                            i += IMUSample.SIZE_EVENTS - 1;
+                            final IMUSample.IncompleteIMUSampleException prevIncomplete = incompleteIMUSampleException;
+                            final IMUSample possibleSample = IMUSample.constructFromAEPacketRaw(in, i, prevIncomplete);
+                            i += IMUSample.advanceAfterCompleteSample(prevIncomplete);
                             incompleteIMUSampleException = null;
                             imuSample = possibleSample; // asking for sample from AEChip now gives this value
                             final ApsDvsEvent imuEvent = new ApsDvsEvent(); // this davis event holds the IMUSample
@@ -874,8 +1253,6 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
                             incompleteIMUSampleException = null;
                             continue; // continue because there may be other data
                         }
-                    }
-
                 } else if ((data & DavisChip.ADDRESS_TYPE_MASK) == DavisChip.ADDRESS_TYPE_DVS) {
                     // DVS event
                     final ApsDvsEvent e = nextApsDvsEvent(outItr);
@@ -1138,16 +1515,33 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
             super(chip.getCanvas());
         }
 
+        @Override
+        public void onGlContextUnreliable() {
+            super.onGlContextUnreliable();
+            exposureTextRenderer = null;
+            imuTextRenderer = null;
+        }
+
         private TextRenderer exposureTextRenderer = null;
 
         @Override
         public void display(final GLAutoDrawable drawable) {
-            // must call here since the chip dimensions for adding extra space are not known on construction
             getCanvas().setBorderSpacePixels(getPrefs().getInt("borderSpacePixels", 10));
-            super.display(drawable);
+            displayFrameLayers(drawable);
+            displayDavisOverlays(drawable);
+        }
 
-            if (exposureTextRenderer == null) { // recreate every frame, memory hog otherwise
+        /**
+         * APS frame, DVS events, and annotation layers. Override for GPU compositing.
+         */
+        protected void displayFrameLayers(final GLAutoDrawable drawable) {
+            super.display(drawable);
+        }
+
+        protected void displayDavisOverlays(final GLAutoDrawable drawable) {
+            if (exposureTextRenderer == null) {
                 exposureTextRenderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, DavisDisplayMethod.FONTSIZE), true, true);
+                exposureTextRenderer.setUseVertexArrays(false);
             }
 
             if (!checkedCameraPresent && (getHardwareInterface() != null) && (getHardwareInterface() instanceof CypressFX3)) {
@@ -1160,16 +1554,14 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
                     exposureTextRenderer.end3DRendering();
                 }
             }
-            checkedCameraPresent = true; // tobi: only check once
+            checkedCameraPresent = true;
 
             if ((getDavisConfig().getVideoControl() != null) && getDavisConfig().getVideoControl().isDisplayFrames()) {
                 final GL2 gl = drawable.getGL().getGL2();
                 exposureRender(gl, exposureTextRenderer);
             }
 
-            // draw sample histogram
             if (isShowImageHistogram() && getDavisConfig().isDisplayFrames() && (renderer instanceof DavisRenderer)) {
-                // System.out.println("drawing hist");
                 final int size = 100;
                 final AbstractHistogram hist = ((DavisRenderer) renderer).getAdcSampleValueHistogram();
                 final GL2 gl = drawable.getGL().getGL2();
@@ -1180,14 +1572,12 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
                 gl.glPopAttrib();
             }
 
-            // Draw last IMU output
             if ((getDavisConfig() != null) && getDavisConfig().isDisplayImu() && (chip instanceof DavisBaseCamera)) {
                 final IMUSample imuSampleRender = ((DavisBaseCamera) chip).getImuSample();
                 if (imuSampleRender != null) {
                     imuRender(drawable, imuSampleRender);
                 }
             }
-
         }
 
         GLUquadric accelCircle = null;
@@ -1198,6 +1588,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
             final GL2 gl = drawable.getGL().getGL2();
             if (imuTextRenderer == null) {
                 imuTextRenderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, 36)); // recreate, memory hog if instance variable
+                imuTextRenderer.setUseVertexArrays(false);
             }
             gl.glPushMatrix();
 
@@ -1501,7 +1892,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
         public CaptureShowFramesAction() {
             super("Capture&Show Frames", "Toggle DAVIS frame capture and display", "ToggleFrames");
             putValue(Action.ACCELERATOR_KEY, KeyStroke.getKeyStroke(KeyEvent.VK_F, java.awt.event.InputEvent.SHIFT_DOWN_MASK));
-            putValue(Action.SELECTED_KEY, getDavisConfig().isCaptureFramesEnabled());
+            putValue(Action.SELECTED_KEY, getDavisConfig().isDisplayFrames());
         }
 
         @Override
@@ -1510,9 +1901,11 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
             getDavisConfig().setCaptureFramesEnabled(!old);
             getDavisConfig().setDisplayFrames(!old);
             ((DavisRenderer) getRenderer()).setDisplayFrames(!old);
-            log.info("capturing and displaying frames = " + getDavisConfig().isCaptureFramesEnabled());
-            davisDisplayMethod.showActionText("frames=" + getDavisConfig().isCaptureFramesEnabled());
-            putValue(Action.SELECTED_KEY, getDavisConfig().isCaptureFramesEnabled());
+            log.info("capturing and displaying frames: capture="
+                    + getDavisConfig().isCaptureFramesEnabled()
+                    + " display=" + getDavisConfig().isDisplayFrames());
+            davisDisplayMethod.showActionText("frames=" + getDavisConfig().isDisplayFrames());
+            putValue(Action.SELECTED_KEY, getDavisConfig().isDisplayFrames());
         }
     }
 
@@ -1524,7 +1917,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
         public CaptureShowEventsAction() {
             super("Capture&Show Events", "Toggle DAVIS event capture and display", "ToggleEvents");
             putValue(Action.ACCELERATOR_KEY, KeyStroke.getKeyStroke(KeyEvent.VK_E, java.awt.event.InputEvent.SHIFT_DOWN_MASK));
-            putValue(Action.SELECTED_KEY, getDavisConfig().isCaptureEventsEnabled());
+            putValue(Action.SELECTED_KEY, getDavisConfig().isDisplayEvents());
         }
 
         @Override
@@ -1532,9 +1925,11 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
             boolean old = getDavisConfig().isDisplayEvents();
             getDavisConfig().setCaptureEvents(!old);
             getDavisConfig().setDisplayEvents(!old);
-            log.info("capturing and displaying events = " + getDavisConfig().isCaptureEventsEnabled());
-            davisDisplayMethod.showActionText("events=" + getDavisConfig().isCaptureEventsEnabled());
-            putValue(Action.SELECTED_KEY, getDavisConfig().isCaptureEventsEnabled());
+            log.info("capturing and displaying events: capture="
+                    + getDavisConfig().isCaptureEventsEnabled()
+                    + " display=" + getDavisConfig().isDisplayEvents());
+            davisDisplayMethod.showActionText("events=" + getDavisConfig().isDisplayEvents());
+            putValue(Action.SELECTED_KEY, getDavisConfig().isDisplayEvents());
         }
     }
 
@@ -1805,6 +2200,332 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
             getDavisConfig().setDisplayImu(!old);
             davisDisplayMethod.showActionText("IMU enabled = " + getDavisConfig().isImuEnabled());
             putValue(Action.SELECTED_KEY, getDavisConfig().isImuEnabled());
+        }
+    }
+
+    /**
+     * CDAVIS GPU display: CFA demosaic, AWB, color correction, and DVS event overlay in one shader.
+     */
+    public class CDavisGpuDisplayMethod extends DavisDisplayMethod {
+
+        private static final int TEX_MOSAIC = 1;
+        private static final int TEX_EVENTS = 2;
+        private static final int TEX_ANNOTATE = 3;
+
+        private boolean shadersInstalled = false;
+        private int shaderProgram;
+        private int vbo;
+        private int idMosaic;
+        private int idEvents;
+        private int idChipSize;
+        private int idTextureSize;
+        private int idCfa;
+        private int idDisplayFrames;
+        private int idDisplayEvents;
+        private int idAwbEnabled;
+        private int idCcEnabled;
+        private int idMonochrome;
+        private int idAwbGR;
+        private int idAwbGB;
+        private int idCcMatrix;
+        private int idCcOffset;
+        private boolean mosaicTextureAllocated;
+        private boolean eventsTextureAllocated;
+
+        public CDavisGpuDisplayMethod(final DavisBaseCamera chip) {
+            super(chip);
+        }
+
+        @Override
+        protected void displayFrameLayers(final GLAutoDrawable drawable) {
+            final Chip2DRenderer r = getRenderer();
+            if (!(r instanceof DavisColorRenderer)) {
+                super.displayFrameLayers(drawable);
+                return;
+            }
+            final DavisColorRenderer colorRenderer = (DavisColorRenderer) r;
+            if (!colorRenderer.isGpuDemosaicEnabled() || getDavisConfig().isSeparateAPSByColor()) {
+                super.displayFrameLayers(drawable);
+                return;
+            }
+            try {
+                displayGpuComposite(drawable, colorRenderer);
+            } catch (IOException | GLException ex) {
+                log.warning("GPU display failed, falling back to CPU path: " + ex);
+                super.displayFrameLayers(drawable);
+            }
+            displayStatusChangeText(drawable);
+        }
+
+        private void displayGpuComposite(final GLAutoDrawable drawable, final DavisColorRenderer colorRenderer)
+                throws IOException {
+            final int width = colorRenderer.getWidth();
+            final int height = colorRenderer.getHeight();
+            if ((width == 0) || (height == 0)) {
+                return;
+            }
+
+            final GL2 gl = drawable.getGL().getGL2();
+            final float gray = colorRenderer.getGrayValue();
+            gl.glClearColor(gray, gray, gray, 1f);
+            gl.glClear(GL.GL_COLOR_BUFFER_BIT);
+            getChipCanvas().checkGLError(gl, glu, "cdavis gpu before composite");
+
+            gl.glDisable(GL.GL_DEPTH_TEST);
+            installShaders(gl);
+
+            synchronized (colorRenderer) {
+                uploadTextures(gl, colorRenderer, width, height);
+            }
+            setUniforms(gl, colorRenderer);
+
+            gl.glPushMatrix();
+            final ChipRendererDisplayMethodRGBA.ImageTransform transform = getImageTransform();
+            if (transform != null) {
+                final int sx = chip.getSizeX() / 2;
+                final int sy = chip.getSizeY() / 2;
+                gl.glTranslatef(sx, sy, 0);
+                gl.glRotatef((float) ((transform.rotationRad * 180) / Math.PI), 0, 0, 1);
+                gl.glTranslatef(transform.translationPixels.x - sx, transform.translationPixels.y - sy, 0);
+            }
+            updateQuadBuffer(gl, colorRenderer.textureWidth, colorRenderer.textureHeight);
+
+            gl.glUseProgram(shaderProgram);
+            gl.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo);
+            gl.glEnableVertexAttribArray(0);
+            gl.glEnableVertexAttribArray(1);
+            gl.glVertexAttribPointer(0, 2, GL.GL_FLOAT, false, 4 * 4, 0);
+            gl.glVertexAttribPointer(1, 2, GL.GL_FLOAT, false, 4 * 4, 2 * 4);
+
+            gl.glActiveTexture(GL.GL_TEXTURE0);
+            gl.glBindTexture(GL.GL_TEXTURE_2D, TEX_MOSAIC);
+            gl.glUniform1i(idMosaic, 0);
+            gl.glActiveTexture(GL.GL_TEXTURE1);
+            gl.glBindTexture(GL.GL_TEXTURE_2D, TEX_EVENTS);
+            gl.glUniform1i(idEvents, 1);
+
+            gl.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4);
+
+            gl.glDisableVertexAttribArray(0);
+            gl.glDisableVertexAttribArray(1);
+            gl.glBindBuffer(GL.GL_ARRAY_BUFFER, 0);
+            gl.glUseProgram(0);
+            gl.glActiveTexture(GL.GL_TEXTURE0);
+            gl.glBindTexture(GL.GL_TEXTURE_2D, 0);
+            gl.glPopMatrix();
+
+            displayAnnotationLayer(drawable, colorRenderer, width, height);
+            displayChipOutline(gl);
+            getChipCanvas().checkGLError(gl, glu, "cdavis gpu after composite");
+        }
+
+        private void uploadTextures(final GL2 gl, final DavisColorRenderer colorRenderer, final int width, final int height) {
+            final int chipSx = chip.getSizeX();
+            final int chipSy = chip.getSizeY();
+            // Use endFrame snapshot, not live pixBuffer (rolling shutter updates pixBuffer mid-frame).
+            final FloatBuffer frameSnapshot = colorRenderer.getGpuDisplayPixmap();
+            final FloatBuffer dvsEventsMap = colorRenderer.getGpuDisplayDvsEventsMap();
+
+            gl.glActiveTexture(GL.GL_TEXTURE0);
+            gl.glBindTexture(GL.GL_TEXTURE_2D, TEX_MOSAIC);
+            gl.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1);
+            gl.glPixelStorei(GL2.GL_UNPACK_ROW_LENGTH, width);
+            setTextureParams(gl);
+            if (!mosaicTextureAllocated) {
+                gl.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, width, height, 0, GL.GL_RGBA, GL.GL_FLOAT, frameSnapshot);
+                mosaicTextureAllocated = true;
+            } else {
+                gl.glTexSubImage2D(GL.GL_TEXTURE_2D, 0, 0, 0, chipSx, chipSy, GL.GL_RGBA, GL.GL_FLOAT, frameSnapshot);
+            }
+
+            gl.glActiveTexture(GL.GL_TEXTURE1);
+            gl.glBindTexture(GL.GL_TEXTURE_2D, TEX_EVENTS);
+            gl.glPixelStorei(GL2.GL_UNPACK_ROW_LENGTH, width);
+            setTextureParams(gl);
+            if (dvsEventsMap != null) {
+                if (!eventsTextureAllocated) {
+                    gl.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, width, height, 0, GL.GL_RGBA, GL.GL_FLOAT, dvsEventsMap);
+                    eventsTextureAllocated = true;
+                } else {
+                    gl.glTexSubImage2D(GL.GL_TEXTURE_2D, 0, 0, 0, width, height, GL.GL_RGBA, GL.GL_FLOAT, dvsEventsMap);
+                }
+            }
+            gl.glPixelStorei(GL2.GL_UNPACK_ROW_LENGTH, 0);
+        }
+
+        private static void setTextureParams(final GL2 gl) {
+            gl.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL2.GL_CLAMP_TO_EDGE);
+            gl.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL2.GL_CLAMP_TO_EDGE);
+            gl.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_NEAREST);
+            gl.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_NEAREST);
+        }
+
+        private void setUniforms(final GL2 gl, final DavisColorRenderer colorRenderer) {
+            gl.glUseProgram(shaderProgram);
+            final ColorFilter[] cfa = colorRenderer.getColorFilterSequence();
+            gl.glUniform2f(idChipSize, chip.getSizeX(), chip.getSizeY());
+            gl.glUniform2f(idTextureSize, colorRenderer.textureWidth, colorRenderer.textureHeight);
+            gl.glUniform4f(idCfa, cfa[0].ordinal(), cfa[1].ordinal(), cfa[2].ordinal(), cfa[3].ordinal());
+            gl.glUniform1i(idDisplayFrames, colorRenderer.isDisplayFrames() ? 1 : 0);
+            gl.glUniform1i(idDisplayEvents, colorRenderer.isDisplayEvents() ? 1 : 0);
+            gl.glUniform1i(idAwbEnabled, colorRenderer.isAutoWhiteBalance() && !colorRenderer.isMonochrome() ? 1 : 0);
+            gl.glUniform1i(idCcEnabled, colorRenderer.isColorCorrection() ? 1 : 0);
+            gl.glUniform1i(idMonochrome, colorRenderer.isMonochrome() ? 1 : 0);
+            gl.glUniform1f(idAwbGR, colorRenderer.getAwbGreenOverRed());
+            gl.glUniform1f(idAwbGB, colorRenderer.getAwbGreenOverBlue());
+
+            final float[][] cc = colorRenderer.getColorCorrectionMatrix();
+            final float[] mat = new float[]{
+                cc[0][0], cc[1][0], cc[2][0],
+                cc[0][1], cc[1][1], cc[2][1],
+                cc[0][2], cc[1][2], cc[2][2]
+            };
+            final float[] off = new float[]{cc[0][3], cc[1][3], cc[2][3]};
+            gl.glUniformMatrix3fv(idCcMatrix, 1, false, mat, 0);
+            gl.glUniform3fv(idCcOffset, 1, off, 0);
+        }
+
+        private void updateQuadBuffer(final GL2 gl, final int textureWidth, final int textureHeight) {
+            final float xRatio = (float) chip.getSizeX() / (float) textureWidth;
+            final float yRatio = (float) chip.getSizeY() / (float) textureHeight;
+            final float cx = chip.getSizeX();
+            final float cy = chip.getSizeY();
+            final float[] quad = {
+                0f, 0f, 0f, 0f,
+                cx, 0f, xRatio, 0f,
+                0f, cy, 0f, yRatio,
+                cx, cy, xRatio, yRatio
+            };
+            gl.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo);
+            gl.glBufferData(GL.GL_ARRAY_BUFFER, (long) quad.length * 4, FloatBuffer.wrap(quad), GL.GL_DYNAMIC_DRAW);
+            gl.glBindBuffer(GL.GL_ARRAY_BUFFER, 0);
+        }
+
+        private void displayAnnotationLayer(final GLAutoDrawable drawable, final DavisColorRenderer colorRenderer,
+                final int width, final int height) {
+            final FloatBuffer annotateMap = colorRenderer.getGpuDisplayAnnotateMap();
+            if (annotateMap == null || !colorRenderer.isDisplayAnnotation()) {
+                return;
+            }
+            final GL2 gl = drawable.getGL().getGL2();
+            final int nearestFilter = GL.GL_NEAREST;
+            gl.glEnable(GL.GL_BLEND);
+            gl.glBlendFuncSeparate(GL.GL_SRC_COLOR, GL.GL_ONE_MINUS_SRC_COLOR, GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA);
+            gl.glEnable(GL2.GL_ALPHA_TEST);
+            gl.glAlphaFunc(GL2.GL_GREATER, 0);
+            gl.glBindTexture(GL.GL_TEXTURE_2D, TEX_ANNOTATE);
+            gl.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1);
+            gl.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL2.GL_CLAMP);
+            gl.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL2.GL_CLAMP);
+            gl.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, nearestFilter);
+            gl.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, nearestFilter);
+            gl.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, width, height, 0, GL.GL_RGBA, GL.GL_FLOAT, annotateMap);
+            gl.glEnable(GL.GL_TEXTURE_2D);
+            drawPolygon(gl, width, height);
+            gl.glDisable(GL.GL_TEXTURE_2D);
+            gl.glDisable(GL2.GL_ALPHA_TEST);
+            gl.glDisable(GL.GL_BLEND);
+        }
+
+        private void displayChipOutline(final GL2 gl) {
+            gl.glColor3f(0, 0, 1f);
+            gl.glLineWidth(1f);
+            gl.glBegin(GL.GL_LINE_LOOP);
+            final float o = 0f;
+            final float w = chip.getSizeX();
+            final float h = chip.getSizeY();
+            gl.glVertex2f(-o, -o);
+            gl.glVertex2f(w + o, -o);
+            gl.glVertex2f(w + o, h + o);
+            gl.glVertex2f(-o, h + o);
+            gl.glEnd();
+        }
+
+        private void installShaders(final GL2 gl) throws IOException {
+            if (shadersInstalled) {
+                return;
+            }
+            final IntBuffer b = IntBuffer.allocate(4);
+            shaderProgram = gl.glCreateProgram();
+            final int vertexShader = gl.glCreateShader(GL2ES2.GL_VERTEX_SHADER);
+            final int fragmentShader = gl.glCreateShader(GL2ES2.GL_FRAGMENT_SHADER);
+
+            final String vsrc = readShaderResource("cdavis_composite.vert");
+            gl.glShaderSource(vertexShader, 1, new String[]{vsrc}, (int[]) null, 0);
+            gl.glCompileShader(vertexShader);
+            b.clear();
+            gl.glGetShaderiv(vertexShader, GL2ES2.GL_COMPILE_STATUS, b);
+            if (b.get(0) != GL.GL_TRUE) {
+                log.warning("CDAVIS vertex shader: " + shaderInfoLog(gl, vertexShader, 1024));
+                throw new GLException("CDAVIS vertex shader compile failed");
+            }
+
+            final String fsrc = readShaderResource("cdavis_composite.frag");
+            gl.glShaderSource(fragmentShader, 1, new String[]{fsrc}, (int[]) null, 0);
+            gl.glCompileShader(fragmentShader);
+            b.clear();
+            gl.glGetShaderiv(fragmentShader, GL2ES2.GL_COMPILE_STATUS, b);
+            if (b.get(0) != GL.GL_TRUE) {
+                log.warning("CDAVIS fragment shader: " + shaderInfoLog(gl, fragmentShader, 1024));
+                throw new GLException("CDAVIS fragment shader compile failed");
+            }
+
+            gl.glAttachShader(shaderProgram, vertexShader);
+            gl.glAttachShader(shaderProgram, fragmentShader);
+            gl.glBindAttribLocation(shaderProgram, 0, "aPos");
+            gl.glBindAttribLocation(shaderProgram, 1, "aTexCoord");
+            gl.glLinkProgram(shaderProgram);
+            b.clear();
+            gl.glGetProgramiv(shaderProgram, GL2ES2.GL_LINK_STATUS, b);
+            if (b.get(0) != GL.GL_TRUE) {
+                log.warning("CDAVIS shader program: " + programInfoLog(gl, shaderProgram, 1024));
+                throw new GLException("CDAVIS shader link failed");
+            }
+
+            idMosaic = gl.glGetUniformLocation(shaderProgram, "uMosaic");
+            idEvents = gl.glGetUniformLocation(shaderProgram, "uEvents");
+            idChipSize = gl.glGetUniformLocation(shaderProgram, "uChipSize");
+            idTextureSize = gl.glGetUniformLocation(shaderProgram, "uTextureSize");
+            idCfa = gl.glGetUniformLocation(shaderProgram, "uCfa");
+            idDisplayFrames = gl.glGetUniformLocation(shaderProgram, "uDisplayFrames");
+            idDisplayEvents = gl.glGetUniformLocation(shaderProgram, "uDisplayEvents");
+            idAwbEnabled = gl.glGetUniformLocation(shaderProgram, "uAwbEnabled");
+            idCcEnabled = gl.glGetUniformLocation(shaderProgram, "uCcEnabled");
+            idMonochrome = gl.glGetUniformLocation(shaderProgram, "uMonochrome");
+            idAwbGR = gl.glGetUniformLocation(shaderProgram, "uAwbGR");
+            idAwbGB = gl.glGetUniformLocation(shaderProgram, "uAwbGB");
+            idCcMatrix = gl.glGetUniformLocation(shaderProgram, "uCcMatrix");
+            idCcOffset = gl.glGetUniformLocation(shaderProgram, "uCcOffset");
+
+            b.clear();
+            gl.glGenBuffers(1, b);
+            vbo = b.get(0);
+
+            shadersInstalled = true;
+        }
+
+        private static String readShaderResource(final String name) throws IOException {
+            final InputStream ins = DavisBaseCamera.class.getResourceAsStream(name);
+            if (ins == null) {
+                throw new IOException("shader resource not found: " + name);
+            }
+            try (InputStream in = ins; Scanner s = new Scanner(in).useDelimiter("\\A")) {
+                return s.hasNext() ? s.next() : "";
+            }
+        }
+
+        private static String shaderInfoLog(final GL2 gl, final int shader, final int logLen) {
+            final IntBuffer len = IntBuffer.allocate(1);
+            final ByteBuffer buf = ByteBuffer.allocate(logLen);
+            gl.glGetShaderInfoLog(shader, logLen, len, buf);
+            return new String(buf.array(), 0, len.get(0), java.nio.charset.StandardCharsets.UTF_8);
+        }
+
+        private static String programInfoLog(final GL2 gl, final int program, final int logLen) {
+            final IntBuffer len = IntBuffer.allocate(1);
+            final ByteBuffer buf = ByteBuffer.allocate(logLen);
+            gl.glGetProgramInfoLog(program, logLen, len, buf);
+            return new String(buf.array(), 0, len.get(0), java.nio.charset.StandardCharsets.UTF_8);
         }
     }
 

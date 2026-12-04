@@ -14,7 +14,9 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -32,14 +34,18 @@ import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
 import com.jogamp.opengl.GLAutoDrawable;
 import com.jogamp.opengl.awt.GLCanvas;
-import com.jogamp.opengl.util.gl2.GLUT;
 import java.awt.Desktop;
 
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.Preferred;
 import net.sf.jaer.aemonitor.AEConstants;
 import net.sf.jaer.chip.AEChip;
+import net.sf.jaer.eventio.AEFileInputStreamInterface;
+import net.sf.jaer.eventio.RecordingFilename;
+import net.sf.jaer.eventio.aedat4.Aedat4FileInputStream;
+import net.sf.jaer.eventio.aedat4.Aedat4FileOutputStream;
 import net.sf.jaer.event.ApsDvsEventPacket;
 import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.EventPacket;
@@ -64,6 +70,46 @@ import net.sf.jaer.util.filter.LowpassFilter;
  * @author tobi
  */
 @Description("Tracks multiple moving compact (not linear) objects")
+@Help("""
+<html>
+<body>
+<h2>RectangularClusterTracker</h2>
+<p>Multi-object tracker: each cluster is a rectangle (or ellipse) that absorbs nearby events,
+updates position (and optionally velocity, size, angle), and dies when mass / event-rate
+per pixel falls below threshold. Best for compact blobs, not long lines
+(see <code>HoughLineTracker</code>).</p>
+<hr>
+<h3>How to use</h3>
+<ol>
+<li>Denoise first (<code>SpatioTemporalCorrelationFilter</code>). Enable this filter.</li>
+<li><code>maxNumClusters</code> caps how many hypotheses exist.</li>
+<li>Visibility: prefer <code>useEventRatePerPixelForVisibilty</code> with
+<code>thresholdEventRatePerPixelForVisibleClusterHz</code> and
+<code>eventRatePerPixelLowpassTauS</code>; or mass with
+<code>thresholdMassForVisibleCluster</code> / <code>clusterMassDecayTauUs</code>.</li>
+<li><code>clusterSize</code> / <code>aspectRatio</code> set the initial box.
+<code>locationMixingFactor</code> is how far each event pulls the cluster
+(smaller = smoother / slower).</li>
+<li>Turn on <code>useVelocity</code> and <code>showClusterVelocityVector</code> once tracking
+is stable. Velocity is the motion of the cluster location between path points,
+sampled at the global filter update interval (default 1&nbsp;ms), so row/column
+readout order is not treated as speed. <code>limitSpeedByNearbyClusters</code> rejects speed outliers.</li>
+</ol>
+<h3>Useful options</h3>
+<ul>
+<li><code>dynamicSizeEnabled</code> / <code>dynamicAspectRatioEnabled</code> /
+<code>dynamicAngleEnabled</code> let the box follow the object.</li>
+<li><code>highwayPerspectiveEnabled</code> shrinks clusters toward a vanishing point
+(traffic).</li>
+<li><code>filterEventsEnabled</code> outputs only events assigned to clusters.</li>
+<li><code>showAllClusters</code> draws hypotheses that are not yet &ldquo;visible&rdquo;.</li>
+<li><code>logging</code> with <code>LogClusters</code> writes one YAML cluster path per flight
+(<code>RCT-&lt;camera&gt;_&lt;time&gt;.yml</code>) into the folder of the recording being played.
+Lines starting with <code>#</code> describe the fields. <code>zoomOnTrackedCluster</code> follows one cluster.</li>
+</ul>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class RectangularClusterTracker extends EventFilter2D
         implements Observer, ClusterTrackerInterface, FrameAnnotater, MouseListener/* , PreferenceChangeListener */ {
@@ -124,7 +170,7 @@ public class RectangularClusterTracker extends EventFilter2D
     @Preferred
     protected boolean useVelocity = getBoolean("useVelocity", true); // enabling this enables both computation and rendering of cluster velocities event, not the first containing it will cause cluster to substantially lead the events, then slow down, speedup, etc.
     @Preferred
-    protected boolean showAllClusters = getBoolean("showAllClusters", false);
+    protected boolean showAllClusters = getBoolean("showAllClusters", true);
     @Preferred
     protected boolean useNearestCluster = getBoolean("useNearestCluster", true); // use the nearest cluster to an
     protected float predictiveVelocityFactor = getFloat("predictiveVelocityFactor", 1);
@@ -142,6 +188,15 @@ public class RectangularClusterTracker extends EventFilter2D
     private float eventRatePerPixelLowpassTauS = getFloat("eventRatePerPixelLowpassTauS", 0.1f);
     @Preferred
     private float thresholdEventRatePerPixelForVisibleClusterHz = getFloat("thresholdEventRatePerPixelForVisibleClusterHz", 10f);
+    
+    @Preferred
+    @Description("Limit the cluster speed to nearby cluster speeds to avoid outliers")
+    private boolean limitSpeedByNearbyClusters = getBoolean("limitSpeedByNearbyClusters", true);
+    /**
+     * Clusters within this multiple of (radius + other.radius) are nearby for
+     * {@link #limitSpeedByNearbyClusters}.
+     */
+    private float nearbySpeedLimitRadiusScale = getFloat("nearbySpeedLimitRadiusScale", 3f);
 
     @Preferred
     protected float thresholdVelocityForVisibleCluster = getFloat("thresholdVelocityForVisibleCluster", 0);
@@ -152,7 +207,7 @@ public class RectangularClusterTracker extends EventFilter2D
     protected float velAngDiffDegToNotMerge = getFloat("velAngDiffDegToNotMerge", 60);
 
     @Preferred
-    private int fontSize = getInt("fontSize", 8);
+    private int fontSize = getInt("fontSize", 18);
 
     @Preferred
     protected boolean showClusterNumber = getBoolean("showClusterNumber", false);
@@ -307,10 +362,11 @@ public class RectangularClusterTracker extends EventFilter2D
         setPropertyTooltip(mov, "velocityPoints",
                 "the number of recent path points (one per packet of events) to use for velocity vector regression");
         setPropertyTooltipBold(mov, "velocityTauMs",
-                "lowpass filter time constant in ms for velocity updates; effectively limits acceleration");
+                "lowpass time constant in ms for velocity measured from cluster path points at the global update interval; limits acceleration");
         setPropertyTooltip(mov, "frictionTauMs",
                 "velocities decay towards zero with this time constant to mimic friction; set to NaN to disable friction");
-        setPropertyTooltipBold(mov, "useVelocity", "uses measured cluster velocity to predict future position; vectors are scaled "
+        setPropertyTooltipBold(mov, "useVelocity", "predicts cluster position from velocity measured between path points "
+                + "(global update interval, not per event); vectors are scaled "
                 + String.format("%.1f pix/pix/s", (VELOCITY_VECTOR_SCALING / AEConstants.TICK_DEFAULT_US) * 1e-6));
         setPropertyTooltip(mov, "useNearestCluster", "event goes to nearest cluster, not to first (usually oldest) cluster containing it");
         setPropertyTooltip(mov, "predictiveVelocityFactor", "how much cluster position leads position based on estimated velocity");
@@ -319,6 +375,10 @@ public class RectangularClusterTracker extends EventFilter2D
         setPropertyTooltip(mov, "useOnePolarityOnlyEnabled", "use only one event polarity");
         setPropertyTooltip(mov, "useOffPolarityOnlyEnabled", "use only OFF events, not ON - if useOnePolarityOnlyEnabled");
         setPropertyTooltip(mov, "velocityInitialization", "Method to initialize cluster velocity vector");
+        setPropertyTooltipBold(mov, "limitSpeedByNearbyClusters",
+                "if a cluster is faster than every nearby visible cluster, cap its speed to that nearby maximum to reject velocity outliers");
+        setPropertyTooltip(mov, "nearbySpeedLimitRadiusScale",
+                "clusters within this multiple of (radius1+radius2) count as nearby for limitSpeedByNearbyClusters");
 
         setPropertyTooltip(mov, "angleFollowsVelLead", "How much to lead the velocity to catch fast movements; 1 leads completely, 0 lags.");
         setPropertyTooltip(mov, "angleFollowsVelocity", "cluster angle is set by velocity vector angle; requires that useVelocity is on");
@@ -339,7 +399,7 @@ public class RectangularClusterTracker extends EventFilter2D
         setPropertyTooltip(sizing, "updateClustersOnlyFromEventsNearEdge", "true only update circular clusters from events near cluster radius");
         setPropertyTooltip(sizing, "ellipticalClusterEdgeThickness", "thickness of elliptical cluster edge for updating it");
 
-        setPropertyTooltip(disp, "fontSize", "sets font size for cluster information");
+        setPropertyTooltipBold(disp, "fontSize", "annotation text size in chip pixels; scales with the view");
         setPropertyTooltip(disp, "pathsEnabled", "draw paths of clusters over some window");
         setPropertyTooltip(disp, "pathLength", "paths are at most this many packets long");
         setPropertyTooltipBold(disp, "showAllClusters", "shows all clusters, not just those with sufficient support");
@@ -365,11 +425,11 @@ public class RectangularClusterTracker extends EventFilter2D
 
         setPropertyTooltip(logg, "logging", "toggles cluster logging according to method (see logDataEnabled)");
         setPropertyTooltip(logg, "logDataEnabled",
-                "writes a cluster log matlab file called RectangularClusterTrackerLog.m in the startup folder host/java");
+                "LogClusters writes RCT-<camera>_<time>.yml (one YAML document per cluster, # comment header) into the folder of the recording being played");
         setPropertyTooltip("showFolderInDesktop", "Opens the folder containging the last-written log file");
         setPropertyTooltip(logg, "loggingIntervalUs", "interval in us between logging cluster info to logging file");
         setPropertyTooltip(logg, "clusterLoggingMethod",
-                "method for logging cluster data: LogFrames logs at specified time intervals; LogClusters logs each valid cluster on its death");
+                "LogClusters writes each visible cluster's full path when the cluster dies; LogFrames is the older periodic MATLAB log");
 
         setPropertyTooltip(options, "filterEventsEnabled",
                 "<html>If disabled, input packet is unaltered. <p>If enabled, output packet contains RectangularClusterTrackerEvent, <br>events refer to containing cluster, and non-owned events are discarded.");
@@ -453,6 +513,10 @@ public class RectangularClusterTracker extends EventFilter2D
         }
     }
 
+    private boolean logClustersToFile() {
+        return logDataEnabled && clusterLoggingMethod == ClusterLoggingMethod.LogClusters;
+    }
+
     /**
      * Updates mass field of all clusters using time t as update time.
      *
@@ -502,6 +566,12 @@ public class RectangularClusterTracker extends EventFilter2D
         private PrintStream logStream = null;
         private int clusterCounter = 0;
         final DateFormat DATE_FORMAT = new SimpleDateFormat("yyyyMMdd'T'HHmmss");
+        /** Unix µs added to the unsigned camera timestamp. Null until known. */
+        private Long timeOriginUs = null;
+        /** aedat4, filename, recording, or host. */
+        private String timeOriginKind = "host";
+        private String sourceDescription = "live";
+        private boolean headerDocumentWritten = false;
 
         /**
          * Writes the footer, closes the file and nulls the stream.
@@ -540,22 +610,58 @@ public class RectangularClusterTracker extends EventFilter2D
         }
 
         /**
-         * Opens the file and prints the header to it. The file is written to
-         * the startup folder.
+         * Opens the file and prints the header. LogClusters writes
+         * {@code RCT-<camera>_<time>.yml} into the folder of the recording
+         * being played (or the live recording folder). LogFrames still writes
+         * a MATLAB file in the startup folder.
          */
         protected void open() {
             try {
                 clusterCounter = 0;
+                timeOriginUs = null;
+                timeOriginKind = "host";
+                sourceDescription = "live";
+                headerDocumentWritten = false;
                 dateString = DATE_FORMAT.format(new Date());
-                functionName = "RectangularClusterTrackerLog_" + dateString;
-                filename = functionName + ".m";
-                file = new File(filename);
-                logStream = new PrintStream(new BufferedOutputStream(new FileOutputStream(file)));
-                log.info("created cluster logging file at " + file.getAbsolutePath());
-                writeHeader();
-            } catch (FileNotFoundException e) {
-                e.printStackTrace();
+                if (clusterLoggingMethod == ClusterLoggingMethod.LogClusters) {
+                    String camera = cameraAbbrev();
+                    functionName = "RCT-" + camera + "_" + dateString;
+                    filename = functionName + ".yml";
+                    File dir = logDirectory();
+                    if (!dir.isDirectory() && !dir.mkdirs()) {
+                        log.warning("could not create log directory " + dir.getAbsolutePath());
+                    }
+                    file = uniqueFile(dir, filename);
+                    logStream = new PrintStream(new BufferedOutputStream(new FileOutputStream(file)), false, StandardCharsets.UTF_8);
+                    log.info("created cluster logging file at " + file.getAbsolutePath());
+                    ClusterFlightLog.writeGuide(logStream);
+                    if (resolveTimeOrigin(null)) {
+                        writeClusterFileHeader();
+                    }
+                } else {
+                    functionName = "RectangularClusterTrackerLog_" + dateString;
+                    filename = functionName + ".m";
+                    file = new File(filename);
+                    logStream = new PrintStream(new BufferedOutputStream(new FileOutputStream(file)), false, StandardCharsets.UTF_8);
+                    log.info("created cluster logging file at " + file.getAbsolutePath());
+                    writeHeader();
+                }
+            } catch (IOException e) {
+                log.warning("could not open cluster log: " + e);
             }
+        }
+
+        private void writeClusterFileHeader() {
+            if (logStream == null || headerDocumentWritten || timeOriginUs == null) {
+                return;
+            }
+            ClusterFlightLog.writeHeader(logStream, new ClusterFlightLog.Header(
+                    cameraAbbrev(),
+                    chip == null ? "" : chip.getClass().getSimpleName(),
+                    sourceDescription,
+                    timeOriginUs,
+                    timeOriginKind));
+            headerDocumentWritten = true;
         }
 
         /**
@@ -634,14 +740,7 @@ public class RectangularClusterTracker extends EventFilter2D
                     logStream.println("switch (frameN)");
                     break;
                 case LogClusters:
-                    logStream.println("function [path]=" + functionName + "(clusterNumber)");
-                    logStream.println("% written " + new Date());
-                    logStream.println("% each case is one 'cluster' history and the case switch number is the cluster number. ");
-                    logStream.println(
-                            "% loggingIntervalUs = " + loggingIntervalUs + "; % not relevant here since each cluster is logged on its death");
-                    logStream.println("% fields for each particle are ");
-                    logStream.println("% " + getFieldDescription());
-                    logStream.println("switch (clusterNumber)");
+                    ClusterFlightLog.writeGuide(logStream);
                     break;
             }
         }
@@ -657,7 +756,7 @@ public class RectangularClusterTracker extends EventFilter2D
                 case LogFrames:
                     return "particles: lasttimestampus x y xvel yvel";
                 case LogClusters:
-                    return "path: timestampus, x, y, nevents, averageRadius";
+                    return "samples: absoluteTimeUs timestampUs x y vx vy";
                 default:
                     return "unknown logging method";
             }
@@ -670,16 +769,12 @@ public class RectangularClusterTracker extends EventFilter2D
             if (logStream == null) {
                 return;
             }
-            logStream.println("otherwise");
-            switch (clusterLoggingMethod) {
-                case LogFrames:
-                    logStream.println("particles=[];");
-                    break;
-                case LogClusters:
-                    logStream.println("clusters=[];");
+            if (clusterLoggingMethod == ClusterLoggingMethod.LogClusters) {
+                logStream.println("# end");
+                return;
             }
-            // logStream.println("cla;");
-            // logStream.println("set(gca,'xlim',xlim,'ylim',ylim)");
+            logStream.println("otherwise");
+            logStream.println("particles=[];");
             logStream.println("end; %switch");
         }
 
@@ -700,25 +795,148 @@ public class RectangularClusterTracker extends EventFilter2D
         }
 
         /**
-         * logs the cluster history to the logging using the clusterLogger
+         * Writes one YAML document for this cluster's path.
          */
         private void logClusterHistory(Cluster c) {
-            PrintStream s = clusterLogger.getLogStream();
-            if (s == null) {
+            if (logStream == null) {
                 return;
             }
-            // s.println("case " + c.getClusterNumber());
-            s.println("case " + clusterCounter++);
-            s.print("path=[");
             java.util.List<ClusterPathPoint> path = c.getPath();
-            for (ClusterPathPoint p : path) {
-                s.print(p + ";");
+            if (path.isEmpty()) {
+                return;
             }
-            s.println("];");
+            if (!headerDocumentWritten) {
+                resolveTimeOrigin(path.get(0).getT());
+                writeClusterFileHeader();
+            }
+            java.util.List<ClusterFlightLog.Sample> samples = new ArrayList<>(path.size());
+            for (ClusterPathPoint p : path) {
+                Float vx = null;
+                Float vy = null;
+                if (p.velocity != null && !Float.isNaN(p.velocity.x) && !Float.isNaN(p.velocity.y)) {
+                    vx = p.velocity.x;
+                    vy = p.velocity.y;
+                }
+                long timestampUs = p.getT() & 0xffffffffL;
+                samples.add(new ClusterFlightLog.Sample(
+                        absoluteTimeUs(p.getT()), timestampUs, p.x, p.y, vx, vy));
+            }
+            ClusterFlightLog.writeCluster(logStream, new ClusterFlightLog.ClusterRecord(
+                    clusterCounter++, c.getClusterNumber(), samples));
+            if (logStream.checkError()) {
+                log.warning("error logging cluster path");
+            }
         }
 
         private boolean isLoggable(Cluster c) {
             return c.isWasEverVisible();
+        }
+
+        private String cameraAbbrev() {
+            String name = chip == null ? "jAER" : chip.getClass().getSimpleName();
+            return RecordingFilename.deviceAbbrev(name);
+        }
+
+        /** Folder of the file being played, else the live recording folder, else the startup directory. */
+        private File logDirectory() {
+            File playing = playingFile();
+            if (playing != null && playing.getParentFile() != null) {
+                return playing.getParentFile();
+            }
+            AEViewer viewer = chip == null ? null : chip.getAeViewer();
+            if (viewer != null && viewer.getRecordingFile() != null && viewer.getRecordingFile().getParentFile() != null) {
+                return viewer.getRecordingFile().getParentFile();
+            }
+            return new File(System.getProperty("user.dir", "."));
+        }
+
+        private File playingFile() {
+            AEFileInputStreamInterface in = playbackStream();
+            return in == null ? null : in.getFile();
+        }
+
+        /**
+         * File stream for this viewer. {@code getAePlayer()} is the SyncPlayer
+         * while two viewers are synced, and that player has no input stream.
+         */
+        private AEFileInputStreamInterface playbackStream() {
+            AEViewer viewer = chip == null ? null : chip.getAeViewer();
+            if (viewer == null || viewer.getPlayMode() != AEViewer.PlayMode.PLAYBACK) {
+                return null;
+            }
+            return viewer.getAeFileInputStream();
+        }
+
+        /**
+         * Sets {@link #timeOriginUs} so {@code absoluteTimeUs = timeOriginUs + timestampUs}.
+         *
+         * @param timestampUs camera timestamp used to anchor a live host clock, or null if none yet
+         * @return true when an origin is known
+         */
+        private boolean resolveTimeOrigin(Integer timestampUs) {
+            if (timeOriginUs != null) {
+                return true;
+            }
+            AEViewer viewer = chip == null ? null : chip.getAeViewer();
+            AEFileInputStreamInterface in = playbackStream();
+            if (in != null) {
+                File f = in.getFile();
+                if (f != null) {
+                    sourceDescription = f.getAbsolutePath();
+                    if (in instanceof Aedat4FileInputStream) {
+                        timeOriginUs = ((Aedat4FileInputStream) in).getBaseUnixUs();
+                        timeOriginKind = "aedat4";
+                        return true;
+                    }
+                    long startMs = in.getAbsoluteStartingTimeMs();
+                    if (startMs > 0) {
+                        timeOriginUs = startMs * 1000L;
+                        timeOriginKind = "filename";
+                        return true;
+                    }
+                }
+            }
+            if (viewer != null && viewer.getAedat4RecordingOutputStream() != null) {
+                Aedat4FileOutputStream writer = viewer.getAedat4RecordingOutputStream();
+                timeOriginUs = writer.getBaseUnixUs();
+                timeOriginKind = "recording";
+                if (viewer.getRecordingFile() != null) {
+                    sourceDescription = viewer.getRecordingFile().getAbsolutePath();
+                }
+                return true;
+            }
+            if (timestampUs != null) {
+                timeOriginUs = System.currentTimeMillis() * 1000L - (timestampUs & 0xffffffffL);
+                timeOriginKind = "host";
+                sourceDescription = "live";
+                return true;
+            }
+            return false;
+        }
+
+        private long absoluteTimeUs(int timestampUs) {
+            if (timeOriginUs == null) {
+                resolveTimeOrigin(timestampUs);
+            }
+            long origin = timeOriginUs == null ? 0L : timeOriginUs;
+            return origin + (timestampUs & 0xffffffffL);
+        }
+
+        private static File uniqueFile(File dir, String name) {
+            File candidate = new File(dir, name);
+            if (!candidate.exists()) {
+                return candidate;
+            }
+            int dot = name.lastIndexOf('.');
+            String stem = dot > 0 ? name.substring(0, dot) : name;
+            String ext = dot > 0 ? name.substring(dot) : "";
+            for (int n = 2; n < 1000; n++) {
+                candidate = new File(dir, stem + "-" + n + ext);
+                if (!candidate.exists()) {
+                    return candidate;
+                }
+            }
+            return new File(dir, stem + "-" + System.currentTimeMillis() + ext);
         }
     }
 
@@ -770,8 +988,9 @@ public class RectangularClusterTracker extends EventFilter2D
                 // clusters.append(new Cluster(c1, c2)); // No good for cluster-class overriding!
                 Cluster cNew = createCluster(c1, c2);
                 addCluster(cNew);
-                if (isFineLoggingLevel()) {
-                    log.fine(String.format("Merged clusters \nc1=%s and\nc2=%s\nto c3=%s", c1.toString(), c2.toString(), cNew.toString()));
+                // One-event clusters are not logged. toString runs only when FINER is enabled.
+                if ((c1.getNumEvents() > 1 || c2.getNumEvents() > 1) && log.isLoggable(Level.FINER)) {
+                    log.log(Level.FINER, "Merged clusters \nc1={0} and\nc2={1}\nto c3={2}", new Object[]{c1, c2, cNew});
                 }
 
                 // System.out.println("merged "+c1+" and "+c2);
@@ -797,11 +1016,6 @@ public class RectangularClusterTracker extends EventFilter2D
         fastClusterFinder.update(cNew);
     }
 
-    private static boolean isFineLoggingLevel() {
-        if (log.getLevel()==null) return false;
-        return log.getLevel().intValue() < Level.INFO.intValue();
-    }
-
     /**
      * Prunes out old clusters that don't have support or that should be purged
      * for some other reason.
@@ -809,13 +1023,19 @@ public class RectangularClusterTracker extends EventFilter2D
      * @param t the timestamp of the purge operation
      */
     protected void pruneClusters(int t) {
-        if (isFineLoggingLevel()) {
-            if (!pruneList.isEmpty()) {
-                StringBuilder sb = new StringBuilder("Pruning clusters from merging:\n");
-                for (Cluster c : pruneList) {
-                    sb.append(c.toString() + "\n");
+        if (log.isLoggable(Level.FINER) && !pruneList.isEmpty()) {
+            StringBuilder sb = null;
+            for (Cluster c : pruneList) {
+                if ((c == null) || (c.getNumEvents() <= 1)) {
+                    continue;
                 }
-                log.fine(sb.toString());
+                if (sb == null) {
+                    sb = new StringBuilder("Pruning clusters from merging:\n");
+                }
+                sb.append(c).append('\n');
+            }
+            if (sb != null) {
+                log.finer(sb.toString());
             }
         }
         for (Cluster c : clusters) {
@@ -856,8 +1076,9 @@ public class RectangularClusterTracker extends EventFilter2D
                 // it if there
                 // is something funny about the timestamps
                 pruneList.add(c);
-                if (isFineLoggingLevel()) {
-                    String reason = null;
+                // One-event clusters are not logged. Reason text and toString run only at FINER.
+                if ((c.getNumEvents() > 1) && log.isLoggable(Level.FINER)) {
+                    String reason;
                     if (t0 > t) {
                         reason = "time went backwards";
                     } else if (massTooSmall) {
@@ -868,8 +1089,10 @@ public class RectangularClusterTracker extends EventFilter2D
                         reason = "timeSinceSupport is negative";
                     } else if (hitEdge) {
                         reason = "cluster hit edge";
+                    } else {
+                        reason = "unspecified";
                     }
-                    log.fine("pruning " + c + " because " + reason);
+                    log.log(Level.FINER, "pruning {0} because {1}", new Object[]{c, reason});
                 }
             }
             // if(t0>t1){
@@ -901,13 +1124,16 @@ public class RectangularClusterTracker extends EventFilter2D
             c = null;
         }
         pruneList.clear(); // clear list after pruning in case mergeClusters added some clusters to the list
-        if (isFineLoggingLevel()) {
-            StringBuilder sb = new StringBuilder("after pruning, have clusters\n");
-            for (Cluster c : clusters) {
-                sb.append(c.toString() + "\n");
-            }
-            log.fine(sb.toString());
-        }
+        // FINE after every prune. With net.sf.jaer at FINE this built toString() for every
+        // cluster and flushed a line on each update. Two cameras dropped 2 s-slice playback
+        // from about 40 FPS to about 6 FPS. Restore only for a short debug session.
+        // if (log.isLoggable(Level.FINER)) {
+        //     StringBuilder sb = new StringBuilder("after pruning, have clusters\n");
+        //     for (Cluster c : clusters) {
+        //         sb.append(c.toString() + "\n");
+        //     }
+        //     log.fine(sb.toString());
+        // }
     }
 
     // private int lastUpdateClusterListTime=Integer.MIN_VALUE;
@@ -925,8 +1151,12 @@ public class RectangularClusterTracker extends EventFilter2D
         if (lastUpdateTimestamp == -1) {
             lastUpdateTimestamp = t;
         }
-        log.fine(String.format("Updating clusters at t=%,d", t));
+        // FINE on every update. String.format ran before the level check, then the file
+        // handler flushed the line. Same 40 FPS to 6 FPS cost as the prune dump above.
+        // Restore only for a short debug session.
+        // log.fine(String.format("Updating clusters at t=%,d", t));
 
+        limitClusterSpeedsByNearbyClusters(); // before location prediction so outliers do not jump ahead
         updateClusterLocations(t);
         updateClusterPaths(t);
         updateClusterMasses(t);
@@ -935,6 +1165,52 @@ public class RectangularClusterTracker extends EventFilter2D
         mergeClusters(); // adds pruned clusters to list
         pruneClusters(t); // clears pruneList after pruning
         lastUpdateTimestamp = t;
+    }
+
+    /**
+     * Caps each cluster's speed to the maximum speed of nearby visible
+     * clusters. A cluster with no nearby visible reference clusters is left
+     * unchanged. Nearby means distance &lt;=
+     * {@code nearbySpeedLimitRadiusScale} * (r1 + r2). Velocity lowpass
+     * filters are synced so the limit sticks across subsequent events.
+     */
+    protected void limitClusterSpeedsByNearbyClusters() {
+        if (!limitSpeedByNearbyClusters || (clusters.size() < 2)) {
+            return;
+        }
+        for (Cluster c : clusters) {
+            if (!c.isVelocityValid()) {
+                continue;
+            }
+            float mySpeed = c.getSpeedPPS();
+            if (mySpeed <= 0) {
+                continue;
+            }
+            float maxNearbySpeed = 0;
+            int nearbyCount = 0;
+            for (Cluster other : clusters) {
+                if ((other == c) || !other.isVelocityValid() || !other.isVisible()) {
+                    continue;
+                }
+                float nearThresh = nearbySpeedLimitRadiusScale * (c.getRadius() + other.getRadius());
+                if (c.distanceTo(other) <= nearThresh) {
+                    float s = other.getSpeedPPS();
+                    if (s > maxNearbySpeed) {
+                        maxNearbySpeed = s;
+                    }
+                    nearbyCount++;
+                }
+            }
+            if ((nearbyCount == 0) || (mySpeed <= maxNearbySpeed)) {
+                continue;
+            }
+            // maxNearbySpeed can be 0 if all nearby visible clusters are stopped
+            float scale = (maxNearbySpeed > 0) ? (maxNearbySpeed / mySpeed) : 0;
+            c.velocity.x *= scale;
+            c.velocity.y *= scale;
+            c.velFilterX.setInternalValue(c.velocity.x);
+            c.velFilterY.setInternalValue(c.velocity.y);
+        }
     }
 
     private void updateVisibilities(int t) {
@@ -1025,7 +1301,10 @@ public class RectangularClusterTracker extends EventFilter2D
                 } else {
                     newCluster = createCluster(ev);
                 }
-                log.fine(String.format("Created %s", newCluster));
+                // Birth is one event, so this does not log a new cluster. toString runs only at FINER.
+                if (newCluster.getNumEvents() > 1) {
+                    log.log(Level.FINER, "Created {0}", newCluster);
+                }
                 addCluster(newCluster);
             }
 
@@ -1876,7 +2155,6 @@ public class RectangularClusterTracker extends EventFilter2D
          */
         public void draw(GLAutoDrawable drawable) {
             GL2 gl = drawable.getGL().getGL2();
-            GLUT cGLUT = chip.getCanvas().getGlut();
 
             final float BOX_LINE_WIDTH = 2f; // in chip
             final float PATH_POINT_SIZE = 4f;
@@ -1936,32 +2214,25 @@ public class RectangularClusterTracker extends EventFilter2D
                 gl.glEnd();
             }
 
-            // text annoations on clusters, setup
-            final int font = GLUT.BITMAP_HELVETICA_18;
             if (showClusterMass || showClusterEps || showClusterNumber || showClusterVelocity || showClusterEpsPerPx) {
-//                gl.glColor3f(1, 1, 1);
-                gl.glRasterPos3f(location.x, location.y, 0);
-            }
-
-            // cGLUT.glutBitmapString(font, String.format("%.0fdeg", instantaneousAngle*180/Math.PI)); // annotate with
-            // instantaneousAngle (debug)
-            if (showClusterVelocity) {
-                cGLUT.glutBitmapString(font, String.format("v(vx,vy)=%.0f(%.0f,%.0f) pps ", getSpeedPPS(), getVelocity().x, getVelocity().y));
-            }
-            // if (showClusterRadius) cGLUT.glutBitmapString(font, String.format("rad=%.1f ", getRadius()));
-            if (showClusterEps) {
-                cGLUT.glutBitmapString(font, String.format("eps=%sHz ", fmt.format(getAvgEventRateHz()))); // annotate
-                // the cluster with the event rate
-            }
-            if (showClusterEpsPerPx) {
-                cGLUT.glutBitmapString(font, String.format("eps/px=%sHz ", fmt.format(avgEventRateHzPerPx))); // annotate
-                // the cluster with the event rate per pixel
-            }
-            if (showClusterNumber) {
-                cGLUT.glutBitmapString(font, String.format("#=%d ", hashCode())); // annotate the cluster with hash ID
-            }
-            if (showClusterMass) {
-                cGLUT.glutBitmapString(font, String.format("m=%.1f ", getMassNow(lastUpdateTimestamp)));
+                StringBuilder label = new StringBuilder();
+                if (showClusterVelocity) {
+                    label.append(String.format("v(vx,vy)=%.0f(%.0f,%.0f) pps ", getSpeedPPS(), getVelocity().x, getVelocity().y));
+                }
+                if (showClusterEps) {
+                    label.append(String.format("eps=%sHz ", fmt.format(getAvgEventRateHz())));
+                }
+                if (showClusterEpsPerPx) {
+                    label.append(String.format("eps/px=%sHz ", fmt.format(avgEventRateHzPerPx)));
+                }
+                if (showClusterNumber) {
+                    label.append(String.format("#=%d ", hashCode()));
+                }
+                if (showClusterMass) {
+                    label.append(String.format("m=%.1f ", getMassNow(lastUpdateTimestamp)));
+                }
+                Color textColor = isVisible() ? getColor() : Color.GRAY;
+                DrawGL.drawString(fontSize, location.x, location.y, 0, textColor, label.toString());
             }
         }
 
@@ -2053,7 +2324,7 @@ public class RectangularClusterTracker extends EventFilter2D
 
             updateMass(event.timestamp);
 
-            updatePosition(event); // updates velocity too
+            updatePosition(event);
 
             updateEventRate(event.timestamp, true);
             updateAverageEventDistance();
@@ -2063,36 +2334,19 @@ public class RectangularClusterTracker extends EventFilter2D
             lastEventTimestamp = event.timestamp;
         }
 
+        /**
+         * Moves the cluster toward the event. Velocity is not measured here: the
+         * step points at whichever pixel the readout just emitted, and a
+         * row/column scan then looks like object speed. Speed is the
+         * displacement between path points in {@link #updateVelocity()}, sampled
+         * at the filter-chain update interval.
+         *
+         * @param event the event that pulls the cluster
+         */
         protected void updatePosition(final BasicEvent event) {
             float m1 = 1 - effectiveMixingFactor;
-
-            float prevX = location.x, prevY = location.y;
-            float newX = event.x;
-            float newY = event.y;
-            location.x = ((m1 * location.x) + (effectiveMixingFactor * newX));
-            location.y = ((m1 * location.y) + (effectiveMixingFactor * newY));
-
-            // update velocity of cluster using last two locations
-            float dt = 1e-6f * (event.timestamp - lastEventTimestamp);
-            if (dt > 0) {
-                float vx = (location.x - prevX) / dt;
-                float vy = (location.y - prevY) / dt;
-                velocity.x = velFilterX.filter(vx, event.timestamp);
-                velocity.y = velFilterY.filter(vy, event.timestamp);
-                if (!Float.isNaN(frictionTauMs)) {
-                    float factor = (float) Math.exp(-dt / (frictionTauMs * 1000));
-                    velocity.x = velocity.x * factor;
-                    velocity.y = velocity.y * factor;
-                }
-                if (velocityInitialization == VelocityInitialization.Average) {
-                    // update average velocity metric for construction of new Clusters
-                    averageVelocity.x = ((1 - AVERAGE_VELOCITY_MIXING_FACTOR) * averageVelocity.x)
-                            + (AVERAGE_VELOCITY_MIXING_FACTOR * velocity.x);
-                    averageVelocity.y = ((1 - AVERAGE_VELOCITY_MIXING_FACTOR) * averageVelocity.y)
-                            + (AVERAGE_VELOCITY_MIXING_FACTOR * velocity.y);
-                }
-                setVelocityValid(true);
-            }
+            location.x = ((m1 * location.x) + (effectiveMixingFactor * event.x));
+            location.y = ((m1 * location.y) + (effectiveMixingFactor * event.y));
         }
 
         /**
@@ -2419,7 +2673,7 @@ public class RectangularClusterTracker extends EventFilter2D
          * @param t current timestamp.
          */
         public void updatePath(int t) {
-            if (!showPaths && !useVelocity) {
+            if (!showPaths && !useVelocity && !showClusterVelocityVector && !showClusterVelocity && !logClustersToFile()) {
                 return;
             }
             if (numEvents == previousNumEvents) {
@@ -2430,7 +2684,7 @@ public class RectangularClusterTracker extends EventFilter2D
             p.setnEvents(numEvents - previousNumEvents);
             path.add(p);
             previousNumEvents = numEvents;
-//            updateVelocity(); // moved to updatePosition
+            updateVelocity();
 
             if (path.size() > pathLength) {
                 if (!logDataEnabled || (clusterLoggingMethod != ClusterLoggingMethod.LogClusters)) {
@@ -2443,20 +2697,29 @@ public class RectangularClusterTracker extends EventFilter2D
         }
 
         /**
-         * Updates velocity of cluster and last path point lowpass filtered
-         * velocity.
+         * Updates velocity from the last two path points. Those points are the
+         * rendered cluster locations at successive global updates
+         * ({@link net.sf.jaer.eventprocessing.FilterChain#getUpdateIntervalMs()}).
+         * A fixed readout bias shifts where the cluster sits, not how fast it
+         * moves between samples.
+         * <p>
+         * Not gated on {@link #isVisible()}: {@code thresholdVelocityForVisibleCluster}
+         * needs a speed before the cluster can become visible.
          */
-        protected void updateVelocity() { // TODO not used now, see updatePosition
-            if (path.size() < 2 || !isVisible()) {
+        protected void updateVelocity() {
+            if (path.size() < 2) {
                 return;
             }
 
-            // update velocity of cluster using last two path points
             Iterator<ClusterPathPoint> itr = path.descendingIterator();
             ClusterPathPoint plast = itr.next();
             ClusterPathPoint pfirst = itr.next();
 
-            float dt = 1e-6f * (plast.t - pfirst.t);
+            long dtUs = (long) plast.t - (long) pfirst.t;
+            if (dtUs <= 0) {
+                return;
+            }
+            float dt = 1e-6f * dtUs;
             float vx = (plast.x - pfirst.x) / dt;
             float vy = (plast.y - pfirst.y) / dt;
             velocity.x = velFilterX.filter(vx, plast.t);
@@ -3449,8 +3712,9 @@ public class RectangularClusterTracker extends EventFilter2D
     }
 
     private void unzoom() {
-        if (getChip().getAeViewer().isZoomed()) {
-            getChip().getAeViewer().unzoom();
+        AEViewer v = getChip() != null ? getChip().getAeViewer() : null;
+        if (v != null && v.isZoomed()) {
+            v.unzoom();
         }
         zoomHUDObject = null;
     }
@@ -3630,13 +3894,20 @@ public class RectangularClusterTracker extends EventFilter2D
     }
 
     public synchronized void setLogDataEnabled(boolean logDataEnabled) {
-        getSupport().firePropertyChange("logDataEnabled", this.logDataEnabled, logDataEnabled);
+        if (this.logDataEnabled == logDataEnabled) {
+            return;
+        }
+        // Assign before the property change. The filter panel applies the change
+        // by calling this setter again; firing first recurses until the undo
+        // event's toString fails with BootstrapMethodError.
+        boolean old = this.logDataEnabled;
         this.logDataEnabled = logDataEnabled;
         if (!logDataEnabled) {
             clusterLogger.close();
         } else {
             clusterLogger.open();
         }
+        getSupport().firePropertyChange("logDataEnabled", old, logDataEnabled);
     }
     // </editor-fold>
 
@@ -4241,25 +4512,35 @@ public class RectangularClusterTracker extends EventFilter2D
         putFloat("angleFollowsVelLead", angleFollowsVelLead);
     }
 
-//    /**
-//     * @return the fontSize
-//     */
-//    public int getFontSize() {
-//        return fontSize;
-//    }
-//
-//    /**
-//     * @param fontSize the fontSize to set
-//     */
-//    public void setFontSize(int fontSize) {
-//        if (fontSize < 2) {
-//            fontSize = 2;
-//        } else if (fontSize > 36) {
-//            fontSize = 36;
-//        }
-//        this.fontSize = fontSize;
-//        putInt("fontSize", fontSize);
-//    }
+    /**
+     * Annotation text size in chip pixels.
+     *
+     * @return the fontSize
+     */
+    public int getFontSize() {
+        return fontSize;
+    }
+
+    /**
+     * @param fontSize annotation text size in chip pixels
+     */
+    public void setFontSize(int fontSize) {
+        if (fontSize < getMinFontSize()) {
+            fontSize = getMinFontSize();
+        } else if (fontSize > getMaxFontSize()) {
+            fontSize = getMaxFontSize();
+        }
+        this.fontSize = fontSize;
+        putInt("fontSize", fontSize);
+    }
+
+    public int getMinFontSize() {
+        return 4;
+    }
+
+    public int getMaxFontSize() {
+        return 72;
+    }
     /**
      * @return the zoomOnTrackedCluster
      */
@@ -4306,6 +4587,43 @@ public class RectangularClusterTracker extends EventFilter2D
     public void setZoomHUD(boolean zoomHUD) {
         this.zoomHUD = zoomHUD;
         putBoolean("zoomHUD", zoomHUD);
+    }
+
+    /**
+     * @return the limitSpeedByNearbyClusters
+     */
+    public boolean isLimitSpeedByNearbyClusters() {
+        return limitSpeedByNearbyClusters;
+    }
+
+    /**
+     * @param limitSpeedByNearbyClusters the limitSpeedByNearbyClusters to set
+     */
+    public void setLimitSpeedByNearbyClusters(boolean limitSpeedByNearbyClusters) {
+        boolean old = this.limitSpeedByNearbyClusters;
+        this.limitSpeedByNearbyClusters = limitSpeedByNearbyClusters;
+        putBoolean("limitSpeedByNearbyClusters", limitSpeedByNearbyClusters);
+        getSupport().firePropertyChange("limitSpeedByNearbyClusters", old, limitSpeedByNearbyClusters);
+    }
+
+    /**
+     * @return the nearbySpeedLimitRadiusScale
+     */
+    public float getNearbySpeedLimitRadiusScale() {
+        return nearbySpeedLimitRadiusScale;
+    }
+
+    /**
+     * @param nearbySpeedLimitRadiusScale the nearbySpeedLimitRadiusScale to set
+     */
+    public void setNearbySpeedLimitRadiusScale(float nearbySpeedLimitRadiusScale) {
+        float old = this.nearbySpeedLimitRadiusScale;
+        if (nearbySpeedLimitRadiusScale < 0) {
+            nearbySpeedLimitRadiusScale = 0;
+        }
+        this.nearbySpeedLimitRadiusScale = nearbySpeedLimitRadiusScale;
+        putFloat("nearbySpeedLimitRadiusScale", nearbySpeedLimitRadiusScale);
+        getSupport().firePropertyChange("nearbySpeedLimitRadiusScale", old, nearbySpeedLimitRadiusScale);
     }
 
     private ZoomHUDObject zoomHUDObject = null;

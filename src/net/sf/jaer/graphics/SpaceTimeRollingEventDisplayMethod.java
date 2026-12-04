@@ -83,10 +83,20 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
     private GLUT glut = null;
     private GLU glu = null;
     private boolean shadersInstalled = false;
+    /** Compile or link failed; do not retry or draw points every repaint. */
+    private boolean shaderInstallFailed = false;
+    /** True after the vertex buffer has been filled and flipped for drawing. */
+    private boolean eventVertexBufferReady = false;
+    private long lastGlErrorLogMs = 0L;
+    private String lastGlErrorMsg = "";
+    private int suppressedGlErrors = 0;
+    private static final long GL_ERROR_LOG_INTERVAL_MS = 2000L;
     private int shaderprogram;
     private int vertexShader;
     private int fragmentShader;
     private int vao;
+    /** False when this GL 2.1 context rejected vertex array objects. */
+    private boolean vaoInUse = false;
     private int vbo;
     final int v_vert = 0;
     private final int BUF_INITIAL_SIZE_EVENTS = 100000;
@@ -99,13 +109,16 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
 //    private int timeSlice = 0;
     private final FloatBuffer mv = FloatBuffer.allocate(16);
     private final FloatBuffer proj = FloatBuffer.allocate(16);
+    /** Separate from shader proj/mv; fit reads must not advance those buffer positions. */
+    private final FloatBuffer fitMv = FloatBuffer.allocate(16);
     private int idMv, idProj, idt0, idt1, idPointSize;
     private ArrayList<BasicEvent> eventList = null, eventListTmp = null;
     private ByteBuffer eventVertexBuffer;
     /**
-     * total time in 3d window in us
+     * total time in 3d window in us; t0..t1 is the rolling window used for event
+     * and frame z placement (t1 = newest / front, t0 = oldest / back).
      */
-    private int timeWindowUs = 100000, t0;
+    private int timeWindowUs = 100000, t0, t1;
     private static final int EVENT_SIZE_BYTES = (Float.SIZE / 8) * 3;// size of event in shader ByteBuffer
     private int axesDisplayListId = -1;
     private volatile boolean regenerateAxesDisplayList = true;
@@ -113,12 +126,18 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
     private float pointSize = 4f;
 
     private JMenu displayMenu = null;
+    private boolean viewerDependentUiInstalled = false;
 
     private boolean additiveColorEnabled;
-    private boolean largePointSizeEnabled;
+    /** Written on the EDT, read on the OpenGL thread. */
+    private volatile boolean largePointSizeEnabled;
+    /** Driver clamp for smooth points. Normal size stays at most half of this. */
+    private float maxSmoothPointSize = 64f;
+    private boolean readPointSizeLimit = false;
 
     private boolean displayDvsEvents = true;
     private boolean displayApsFrames = true;
+    private boolean orthoProjectionEnabled = false;
 //    private boolean displayAnnotation = false;
 
     final private FramesInTimeWindow apsFramesInTimeWindow = new FramesInTimeWindow(); // linked list of frames in time window
@@ -131,6 +150,16 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
 
     private ChipCanvas.Zoom zoom = null;
     private ChipCanvas.Zoom oldZoom = null;
+
+    /** Custom frustum so the full cube is visible and centered after fit. */
+    private boolean volumeFitActive = false;
+    private volatile boolean requestVolumeFit = false;
+    private boolean showFitMessage = false;
+    private float volumeFitLeft, volumeFitRight, volumeFitBottom, volumeFitTop;
+    private float volumeFitAnglex, volumeFitAngley;
+    private float volumeFitOriginX, volumeFitOriginY;
+    private static final float VOLUME_FIT_MARGIN = 1.12f;
+    private static final float MODEL_SCALE = 0.5f;
 
     private TextRenderer textRenderer = null;
 
@@ -146,20 +175,26 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
         frameEventSpacing = prefs.getFloat("frameEventSpacing", 1.2f);
         additiveColorEnabled = prefs.getBoolean("additiveColorEnabled", false);
         largePointSizeEnabled = prefs.getBoolean("largePointSizeEnabled", false);
+        orthoProjectionEnabled = prefs.getBoolean("orthoProjectionEnabled", false);
         timeAspectRatio = prefs.getFloat("timeAspectRatio", 4); // depth of 3d cube compared to max of x and y chip dimension
         displayDvsFrames = prefs.getBoolean("displayDvsFrames", false);
         framesAlpha = prefs.getFloat("framesAlpha", .5f);
         zoom = chipCanvas.createZoom();
     }
 
-    private void installShaders(GL2 gl) throws IOException {
+    /**
+     * @return true when the point shader is linked and safe to draw with
+     */
+    private boolean installShaders(GL2 gl) throws IOException {
         if (shadersInstalled) {
-            return;
+            return true;
+        }
+        if (shaderInstallFailed) {
+            return false;
         }
         gl.glEnable(GL3.GL_PROGRAM_POINT_SIZE);
         checkEventVertexBufferAllocation(BUF_INITIAL_SIZE_EVENTS);
 
-        shadersInstalled = true;
         IntBuffer b = IntBuffer.allocate(8); // buffer to hold return values
         shaderprogram = gl.glCreateProgram();
         vertexShader = gl.glCreateShader(GL2ES2.GL_VERTEX_SHADER);
@@ -170,11 +205,9 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
                 .getResourceAsStream("SpaceTimeRollingEventDisplayMethod_Vertex.glsl"));
         gl.glShaderSource(vertexShader, 1, new String[]{vsrc}, (int[]) null, 0);
         gl.glCompileShader(vertexShader);
-        b.clear();
-        gl.glGetShaderiv(vertexShader, GL2ES2.GL_COMPILE_STATUS, b);
-        if (b.get(0) != GL.GL_TRUE) {
-            log.warning("error compiling vertex shader");
-            printShaderLog(gl);
+        if (!shaderCompiled(gl, vertexShader, "vertex")) {
+            shaderInstallFailed = true;
+            return false;
         }
         checkGLError(gl, "compiling vertex shader");
 
@@ -182,43 +215,59 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
                 .getResourceAsStream("SpaceTimeRollingEventDisplayMethod_Fragment.glsl"));
         gl.glShaderSource(fragmentShader, 1, new String[]{fsrc}, (int[]) null, 0);
         gl.glCompileShader(fragmentShader);
-        b.clear();
-        gl.glGetShaderiv(fragmentShader, GL2ES2.GL_COMPILE_STATUS, b);
-        if (b.get(0) != GL.GL_TRUE) {
-            log.warning("error compiling fragment shader");
-            printShaderLog(gl);
+        if (!shaderCompiled(gl, fragmentShader, "fragment")) {
+            shaderInstallFailed = true;
+            return false;
         }
         checkGLError(gl, "compiling fragment shader");
 
         gl.glAttachShader(shaderprogram, vertexShader);
         gl.glAttachShader(shaderprogram, fragmentShader);
-
+        // Must be set before link; a bind after link does not affect this program.
+        gl.glBindAttribLocation(shaderprogram, v_vert, "v");
         gl.glLinkProgram(shaderprogram);
         b.clear();
-//        gl.glGetShaderiv(shaderprogram, GL2ES2.GL_COMPILE_STATUS, b);
-//        if (b.get(0) != GL.GL_TRUE) {
-//            log.warning("error linking shader program");
-//            printShaderLog(gl);
-//        }
+        gl.glGetProgramiv(shaderprogram, GL2ES2.GL_LINK_STATUS, b);
+        if (b.get(0) != GL.GL_TRUE) {
+            log.warning("error linking space-time shader program: " + programInfoLog(gl));
+            shaderInstallFailed = true;
+            return false;
+        }
 
         checkGLError(gl, "linking shader program");
-        b.clear();
-        gl.glGenVertexArrays(1, b);
-        vao = b.get(0);
-        gl.glBindVertexArray(vao);
+        // GL 2.1 (this Mac: "2.1 Metal") has no core vertex-array object.
+        // glGenVertexArrays / glBindVertexArray return GL_INVALID_OPERATION there.
+        // Attribute state on the default array is valid in that compatibility profile.
+        vaoInUse = false;
+        vao = 0;
+        if (glMajorVersion(gl) >= 3) {
+            b.clear();
+            gl.glGenVertexArrays(1, b);
+            vao = b.get(0);
+            final int genVaoError = gl.glGetError();
+            if (vao != 0 && genVaoError == GL.GL_NO_ERROR) {
+                gl.glBindVertexArray(vao);
+                if (gl.glGetError() == GL.GL_NO_ERROR) {
+                    vaoInUse = true;
+                } else {
+                    vao = 0;
+                }
+            } else {
+                vao = 0;
+            }
+            if (!vaoInUse) {
+                log.log(Level.FINE, "vertex array object unavailable (GL error {0}); using the default array", genVaoError);
+            }
+        }
         b.clear();
         gl.glGenBuffers(1, b);
         vbo = b.get(0);
-        checkGLError(gl, "setting up vertex array and vertex buffer");
+        checkGLError(gl, "creating event vertex buffer");
 
         gl.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo);
-//        gl.glBindAttribLocation(shaderprogram, polarity_vert, "polarity"); // symbolic names in vertex and fragment shaders
-        gl.glBindAttribLocation(shaderprogram, v_vert, "v");
-//        gl.glBindAttribLocation(shaderprogram, polarity_frag, "frag_polarity");
         checkGLError(gl, "binding shader attributes");
 
         gl.glVertexAttribPointer(v_vert, 3, GL.GL_FLOAT, false, EVENT_SIZE_BYTES, 0);
-//        gl.glVertexAttribPointer(polarity_vert, 1, GL.GL_FLOAT, false, EVENT_SIZE_BYTES, 3);
         checkGLError(gl, "setting vertex attribute pointers");
         idMv = gl.glGetUniformLocation(shaderprogram, "mv");
         idProj = gl.glGetUniformLocation(shaderprogram, "proj");
@@ -226,9 +275,39 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
         idt1 = gl.glGetUniformLocation(shaderprogram, "t1");
         idPointSize = gl.glGetUniformLocation(shaderprogram, "pointSize");
         if ((idMv < 0) || (idProj < 0) || (idt0 < 0) || (idt1 < 0) || (idPointSize < 0)) {
-            throw new RuntimeException("cannot locate uniform variable idMv, idProj, idt0, idt1, or idPointSize in shader program");
+            log.warning("cannot locate uniform variable idMv, idProj, idt0, idt1, or idPointSize in shader program");
+            shaderInstallFailed = true;
+            return false;
         }
         checkGLError(gl, "getting IDs for uniform modelview and projection matrices in shaders");
+        shadersInstalled = true;
+        return true;
+    }
+
+    /**
+     * {@code GL_VERSION} is {@code major.minor} or {@code major.minor.release}.
+     * This Mac reports {@code 2.1 Metal}.
+     */
+    private static int glMajorVersion(final GL2 gl) {
+        final String version = gl.glGetString(GL.GL_VERSION);
+        if (version == null || version.isEmpty() || !Character.isDigit(version.charAt(0))) {
+            return 2;
+        }
+        int major = 0;
+        for (int i = 0; i < version.length() && Character.isDigit(version.charAt(i)); i++) {
+            major = major * 10 + Character.digit(version.charAt(i), 10);
+        }
+        return major;
+    }
+
+    private boolean shaderCompiled(final GL2 gl, final int shader, final String which) {
+        final IntBuffer status = IntBuffer.allocate(1);
+        gl.glGetShaderiv(shader, GL2ES2.GL_COMPILE_STATUS, status);
+        if (status.get(0) == GL.GL_TRUE) {
+            return true;
+        }
+        log.warning("error compiling space-time " + which + " shader: " + shaderInfoLog(gl, shader));
+        return false;
     }
 
     private void checkEventVertexBufferAllocation(int sizeEvents) {
@@ -246,6 +325,258 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
 
     private EventPacket lastPacketDisplayed = null;
     private int previousLasttimestamp = 0;
+    private int previousTimeScale = -1;
+
+    /**
+     * Duration of rolling time window from playback frame duration and up/down
+     * arrow or mouse wheel scale (fadingOrSlidingFrames).
+     */
+    public static int computeTimeWindowUs(final AEChip chip, int timeScale) {
+        int frameDurationUs = 100000;
+        if (chip.getAeViewer() != null) {
+            if (chip.getAeViewer().getPlayMode() == AEViewer.PlayMode.LIVE) {
+                frameDurationUs = (int) (1e6f / chip.getAeViewer().getFrameRater().getDesiredFPS());
+            } else if (chip.getAeViewer().getPlayMode() == AEViewer.PlayMode.PLAYBACK
+                    && chip.getAeViewer().getAePlayer() != null) {
+                frameDurationUs = chip.getAeViewer().getAePlayer().getTimesliceUs();
+            }
+        }
+        int newTimeWindowUs = (int) (frameDurationUs * Math.pow(2, (timeScale - 1) / 4f));
+        if (newTimeWindowUs < 10000) {
+            newTimeWindowUs = 10000; // minimum 10ms
+        }
+        return newTimeWindowUs;
+    }
+
+    /**
+     * Transient overlay text for the current rolling time window.
+     */
+    public static String formatStatusOverlay(final AEChip chip, int timeScale) {
+        return formatTimeWindowDuration(chip, timeScale, true);
+    }
+
+    /**
+     * One-line log message for the current rolling time window.
+     */
+    public static String formatStatusLog(final AEChip chip, int timeScale) {
+        return formatTimeWindowDuration(chip, timeScale, false);
+    }
+
+    private static String formatTimeWindowDuration(final AEChip chip, int timeScale, boolean withHelp) {
+        EngineeringFormat engFmt = new EngineeringFormat();
+        int us = computeTimeWindowUs(chip, timeScale);
+        String t = engFmt.format(us * 1e-6f);
+        if (!t.isEmpty() && (t.charAt(0) == '+' || t.charAt(0) == '-')) {
+            t = t.substring(1);
+        }
+        if (withHelp) {
+            return String.format("Showing %ss\nArrow/Scroll to change", t);
+        }
+        return String.format("time window %ss (scale %d)", t, timeScale);
+    }
+
+    private int computeTimeWindowUs(int timeScale) {
+        return computeTimeWindowUs((AEChip) chip, timeScale);
+    }
+
+    /** e.g. "Time (10ms)" for the axis label beside the rolling cube. */
+    private String formatTimeAxisLabel(float dtS) {
+        String t = engFmt.format(dtS);
+        if (!t.isEmpty() && (t.charAt(0) == '+' || t.charAt(0) == '-')) {
+            t = t.substring(1);
+        }
+        return "Time (" + t + "s)";
+    }
+
+    private void showTimeWindowStatusOverlay() {
+        if (!(chip instanceof AEChip)) {
+            return;
+        }
+        AEChip aeChip = (AEChip) chip;
+        Chip2DRenderer chipRenderer = aeChip.getRenderer();
+        if (!(chipRenderer instanceof AEChipRenderer)) {
+            return;
+        }
+        int timeScale = ((AEChipRenderer) chipRenderer).getFadingOrSlidingFrames();
+        showActionText(formatStatusOverlay(aeChip, timeScale));
+    }
+
+    @Override
+    public void showActionText(String text) {
+        super.showActionText(text);
+        if (getChipCanvas() != null) {
+            getChipCanvas().repaint();
+        }
+    }
+
+    /**
+     * 3D rendering leaves non-2D GL state; restore chip-pixel projection before HUD text.
+     */
+    @Override
+    protected void displayStatusChangeText(GLAutoDrawable drawable) {
+        GL2 gl = drawable.getGL().getGL2();
+        gl.glPushAttrib(GL2.GL_ENABLE_BIT | GL2.GL_TRANSFORM_BIT | GL2.GL_CURRENT_BIT);
+        gl.glDisable(GL.GL_DEPTH_TEST);
+        gl.glDisable(GLLightingFunc.GL_LIGHTING);
+        getChipCanvas().getZoom().applyProjection(gl);
+        super.displayStatusChangeText(drawable);
+        gl.glPopAttrib();
+    }
+
+    @Override
+    public void unzoomToFitVolume() {
+        requestVolumeFit = true;
+        showFitMessage = true;
+        if (getChipCanvas() != null) {
+            getChipCanvas().repaint();
+        }
+    }
+
+    /**
+     * Fit frustum from the cube's AABB on the near plane (eye space), matching
+     * the same view transforms as rendering. Centers and scales in one shot.
+     */
+    private boolean computeVolumeFitInRender(GL2 gl, float zmax, ChipCanvas.Zoom.ClipArea clip,
+            GLAutoDrawable drawable) {
+        if (smax <= 0) {
+            smax = chip.getMaxSize();
+        }
+        if (sx <= 0 || sy <= 0) {
+            sx = chip.getSizeX();
+            sy = chip.getSizeY();
+        }
+        if (sx <= 0 || sy <= 0 || zmax <= 0) {
+            return false;
+        }
+        final float anglexDeg = getChipCanvas().getAnglex();
+        final float angleyDeg = getChipCanvas().getAngley();
+        final float originX = getChipCanvas().getOrigin3dx();
+        final float originY = getChipCanvas().getOrigin3dy();
+        final float aspect = (float) drawable.getSurfaceWidth()
+                / Math.max(1, drawable.getSurfaceHeight());
+        final float near = zmax * 1.7f;
+
+        // Same transforms that follow glFrustum in render, then modelview scale/translate.
+        final float[] eyeMat = new float[16];
+        gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
+        gl.glPushMatrix();
+        gl.glLoadIdentity();
+        gl.glTranslatef(0, 0, -zmax);
+        gl.glRotatef(-anglexDeg, 1, 0, 0);
+        gl.glRotatef(-angleyDeg, 0, 1, 0);
+        gl.glTranslatef(originX, originY, 0);
+        gl.glTranslatef(0, 0, zmax);
+        gl.glTranslatef(0, 0, -zmax);
+        gl.glScalef(MODEL_SCALE, MODEL_SCALE, MODEL_SCALE);
+        fitMv.clear();
+        gl.glGetFloatv(GLMatrixFunc.GL_MODELVIEW_MATRIX, fitMv);
+        gl.glPopMatrix();
+        fitMv.rewind();
+        fitMv.get(eyeMat);
+        fitMv.rewind();
+
+        final NearPlaneBounds nearBounds = new NearPlaneBounds();
+        final float[] eye = new float[4];
+        final boolean ortho = isOrthoProjectionEnabled();
+        sampleCubePoints(sx, sy, zmax, (x, y, z) -> {
+            transformColumnMajor4x4(eyeMat, x, y, z, eye);
+            if (ortho) {
+                nearBounds.add(eye[0], eye[1]);
+                return;
+            }
+            // Standard GL frustum: clip.w = -eye.z; near hit = near * (eye.xy / -eye.z)
+            final float w = -eye[2];
+            if (Math.abs(w) < 1e-4f) {
+                return;
+            }
+            nearBounds.add(near * eye[0] / w, near * eye[1] / w);
+        });
+        if (nearBounds.count == 0) {
+            return false;
+        }
+        nearBounds.finish();
+
+        float halfW = Math.max(nearBounds.width * 0.5f, 1f) * VOLUME_FIT_MARGIN;
+        float halfH = Math.max(nearBounds.height * 0.5f, 1f) * VOLUME_FIT_MARGIN;
+        if (halfW / halfH > aspect) {
+            halfH = halfW / aspect;
+        } else {
+            halfW = halfH * aspect;
+        }
+        volumeFitLeft = nearBounds.centerX - halfW;
+        volumeFitRight = nearBounds.centerX + halfW;
+        volumeFitBottom = nearBounds.centerY - halfH;
+        volumeFitTop = nearBounds.centerY + halfH;
+        volumeFitAnglex = anglexDeg;
+        volumeFitAngley = angleyDeg;
+        volumeFitOriginX = originX;
+        volumeFitOriginY = originY;
+        return true;
+    }
+
+    private static void transformColumnMajor4x4(float[] m, float x, float y, float z, float[] out) {
+        out[0] = m[0] * x + m[4] * y + m[8] * z + m[12];
+        out[1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+        out[2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+        out[3] = m[3] * x + m[7] * y + m[11] * z + m[15];
+    }
+
+    private interface CubePointConsumer {
+        void accept(float x, float y, float z);
+    }
+
+    /** Cube corners and edge midpoints so slanted edges stay inside the frustum. */
+    private static void sampleCubePoints(float sx, float sy, float zmax, CubePointConsumer consumer) {
+        final float[][] points = {
+            {0f, 0f, 0f}, {sx, 0f, 0f}, {0f, sy, 0f}, {sx, sy, 0f},
+            {0f, 0f, -zmax}, {sx, 0f, -zmax}, {0f, sy, -zmax}, {sx, sy, -zmax},
+            {sx * 0.5f, 0f, 0f}, {sx * 0.5f, sy, 0f}, {sx * 0.5f, 0f, -zmax}, {sx * 0.5f, sy, -zmax},
+            {0f, sy * 0.5f, 0f}, {sx, sy * 0.5f, 0f}, {0f, sy * 0.5f, -zmax}, {sx, sy * 0.5f, -zmax},
+            {0f, 0f, -zmax * 0.5f}, {sx, 0f, -zmax * 0.5f}, {0f, sy, -zmax * 0.5f}, {sx, sy, -zmax * 0.5f},
+        };
+        for (float[] p : points) {
+            consumer.accept(p[0], p[1], p[2]);
+        }
+    }
+
+    private static final class NearPlaneBounds {
+        float minX = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE;
+        float maxY = -Float.MAX_VALUE;
+        int count;
+        float centerX;
+        float centerY;
+        float width;
+        float height;
+
+        void add(float xn, float yn) {
+            minX = Math.min(minX, xn);
+            maxX = Math.max(maxX, xn);
+            minY = Math.min(minY, yn);
+            maxY = Math.max(maxY, yn);
+            count++;
+        }
+
+        void finish() {
+            centerX = (minX + maxX) * 0.5f;
+            centerY = (minY + maxY) * 0.5f;
+            width = maxX - minX;
+            height = maxY - minY;
+        }
+    }
+
+    private boolean useVolumeFitFrustum() {
+        // Keep the Ctrl-0 frustum across rotate/pan so left-drag does not jump zoom.
+        // Mouse-wheel zoom uses ChipCanvas clip instead.
+        return volumeFitActive && !getChipCanvas().getZoom().isZoomed();
+    }
+
+    private void clearVolumeFit() {
+        volumeFitActive = false;
+        requestVolumeFit = false;
+        showFitMessage = false;
+    }
 
     @Override
     public void display(final GLAutoDrawable drawable) {
@@ -265,7 +596,7 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
             installShaders(gl);
         } catch (IOException ex) {
             log.warning("could not load shaders: " + ex.toString());
-            return;
+            shaderInstallFailed = true;
         }
 
         // render events
@@ -275,81 +606,107 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
             return;
         }
 
-        if (packet.isEmpty()) {
+        // An open camera with no events still draws the cube. The point shader
+        // is skipped later when the vertex buffer has nothing to upload.
+        if (!packet.isEmpty()) {
+        final Chip2DRenderer chipRenderer = getRenderer();
+        if (!(chipRenderer instanceof AEChipRenderer)) {
+            log.warning("SpaceTimeRollingEventDisplayMethod requires AEChipRenderer, got " + chipRenderer);
             return;
         }
-        boolean dirty = false;
-        if (packet.getLastTimestamp() != previousLasttimestamp) {
-            dirty = true;
-        }
-        previousLasttimestamp = packet.getLastTimestamp();
-        if (dirty) {
-            final int n = packet.getSize();
-            if (n == 0) {
-                return;
-            }
-//            final int t0ThisPacket = packet.getFirstTimestamp();
-            final int t1 = packet.getLastTimestamp();
-//        final int dtThisPacket = t1 - t0ThisPacket + 1;
-            // the time that is displayed in rolling window is some multiple of either current frame duration (for live playback) or timeslice (for recorded playback)
-            int timeScale = ((AEChipRenderer) getRenderer()).getFadingOrSlidingFrames(); // use color scale to determine multiple, up and down arrows set it then
-            int newTimeWindowUs, frameDurationUs = 100000;
-            if (chip.getAeViewer().getPlayMode() == AEViewer.PlayMode.LIVE) {
-                frameDurationUs = (int) (1e6f / chip.getAeViewer().getFrameRater().getDesiredFPS());
-            } else if (chip.getAeViewer().getPlayMode() == AEViewer.PlayMode.PLAYBACK) {
-                frameDurationUs = chip.getAeViewer().getAePlayer().getTimesliceUs();
-            }
-            newTimeWindowUs = (int) (frameDurationUs * Math.pow(2, (timeScale - 1) / 4f));
-            if (newTimeWindowUs < 10000) {
-                newTimeWindowUs = 10000; // tobi - don't let time get too short for window, minimum 10ms
-            }
-            if (newTimeWindowUs != timeWindowUs) {
-                regenerateAxesDisplayList = true;
-                eventVertexBuffer.clear();
+        try {
+            final int timeScale = ((AEChipRenderer) chipRenderer).getFadingOrSlidingFrames();
+            final int newTimeWindowUs = computeTimeWindowUs(chip, timeScale);
+            final boolean newPacket = packet.getLastTimestamp() != previousLasttimestamp;
+            final boolean timeScaleChanged = timeScale != previousTimeScale;
+            final boolean timeWindowChanged = newTimeWindowUs != timeWindowUs;
+            previousLasttimestamp = packet.getLastTimestamp();
+            previousTimeScale = timeScale;
+            final boolean interactionPreview = getChipCanvas().isInteractionPreview3d();
+            if (!interactionPreview && (newPacket || timeScaleChanged || timeWindowChanged)) {
+                final int n = packet.getSize();
+                if (n > 0) {
+                final int t1 = packet.getLastTimestamp();
+                if (timeWindowChanged) {
+                    regenerateAxesDisplayList = true;
+                    if (newPacket) {
+                        eventVertexBuffer.clear();
+                        if (eventList != null) {
+                            eventList.clear();
+                        }
+                        apsFramesInTimeWindow.clear();
+                        dvsFramesInTimeWindow.clear();
+                    }
+                }
+                timeWindowUs = newTimeWindowUs;
+                this.t1 = t1;
+                this.t0 = t1 - timeWindowUs;
+
+                sx = chip.getSizeX();
+                sy = chip.getSizeY();
+                smax = chip.getMaxSize();
+                tfac = (float) (smax * getTimeAspectRatio()) / timeWindowUs;
+
+                pruneOldEventsAndFrames(this.t0, this.t1);
+                if (newPacket) {
+                    checkEventListAllocation((eventList != null ? eventList.size() : 0) + packet.getSize());
+                    addEventsToEventList(packet);
+                    if (displayDvsFrames) {
+                        DavisRenderer renderer = getDavisRenderer();
+                        if (renderer != null && renderer.getPacket() != null) {
+                            // One DVS texture per new packet — not on every display()/repaint
+                            dvsFramesInTimeWindow.add(renderer.getDvsEventsMap(), this.t1);
+                            log.log(Level.FINE, "New DVS frame with timestamp {0}", this.t1);
+                        }
+                    }
+                }
+                checkEventVertexBufferAllocation(eventList != null ? eventList.size() : packet.getSize());
+                eventVertexBuffer.clear(); // sets pos=0 and limit=capacity // TODO should not really clear, rather should erase old events
                 if (eventList != null) {
-                    eventList.clear();
+                    for (BasicEvent ev : eventList) {
+                        if ((ev.timestamp < this.t0) || (ev.timestamp > this.t1)) {
+                            continue; // don't render events outside of box, no matter how they get there
+                        }
+                        eventVertexBuffer.putFloat(ev.x);
+                        eventVertexBuffer.putFloat(ev.y);
+                        final float z = tfac * (ev.timestamp - this.t1);
+                        eventVertexBuffer.putFloat(z); // negative z
+                    }
                 }
-                apsFramesInTimeWindow.clear();
-                dvsFramesInTimeWindow.clear();
-            }
-            timeWindowUs = newTimeWindowUs;
-            t0 = t1 - timeWindowUs;
-
-            sx = chip.getSizeX();
-            sy = chip.getSizeY();
-            smax = chip.getMaxSize();
-            tfac = (float) (smax * getTimeAspectRatio()) / timeWindowUs;
-
-            pruneOldEventsAndFrames(t0, t1);
-            checkEventListAllocation((eventList != null ? eventList.size() : 0) + packet.getSize());
-            addEventsToEventList(packet);
-            checkEventVertexBufferAllocation(eventList.size());
-            eventVertexBuffer.clear(); // sets pos=0 and limit=capacity // TODO should not really clear, rather should erase old events
-            for (BasicEvent ev : eventList) {
-                if ((ev.timestamp < t0) || (ev.timestamp > t1)) {
-                    continue; // don't render events outside of box, no matter how they get there
+                eventVertexBuffer.flip(); // get ready for reading by setting limit=pos and then pos=0
+                eventVertexBufferReady = true;
+                checkGLError(gl, "set uniform t0 and t1");
                 }
-                eventVertexBuffer.putFloat(ev.x);
-                eventVertexBuffer.putFloat(ev.y);
-                final float z = tfac * (ev.timestamp - t1);
-                eventVertexBuffer.putFloat(z); // negative z
             }
-            eventVertexBuffer.flip(); // get ready for reading by setting limit=pos and then pos=0
-            checkGLError(gl, "set uniform t0 and t1");
+        } catch (RuntimeException e) {
+            // ViewLoop may still be filling/iterating chip.getLastData(); do not kill the GL thread
+            // (GitHub issue 60: ArrayIndexOutOfBoundsException in EventPacket.InItr).
+            log.log(Level.WARNING, "Space-time rolling skipped a frame: {0}", e.toString());
         }
-        if (displayDvsFrames) {
-            DavisRenderer renderer = (DavisRenderer) (chip.getRenderer());
-            dvsFramesInTimeWindow.add(renderer.getDvsEventsMap(), renderer.getPacket().getLastTimestamp());
-            log.log(Level.FINE, "New DVS frame with timestamp {0}", renderer.getPacket().getLastTimestamp());
-        }
-        renderEventsAndFrames(gl, drawable, eventVertexBuffer, eventVertexBuffer.limit(), 1e-6f * timeWindowUs, smax * getTimeAspectRatio());
+        } // !packet.isEmpty()
+        // limit() is bytes; glDrawArrays counts vertices (3 floats each).
+        // An allocated-but-never-flipped buffer still has limit==capacity; do not draw that.
+        final int nEvents = eventVertexBufferReady && eventVertexBuffer != null
+                ? eventVertexBuffer.limit() / EVENT_SIZE_BYTES : 0;
+        renderEventsAndFrames(gl, drawable, eventVertexBuffer, nEvents, 1e-6f * timeWindowUs, smax * getTimeAspectRatio());
         displayStatusChangeText(drawable);
     }
 
+    /**
+     * Copies events from the live packet into {@link #eventList}. Uses a local
+     * array reference and a clamped count so ViewLoop mutation of the packet
+     * (or a shared {@link EventPacket} iterator) cannot walk off
+     * {@code elementData}.
+     */
     private void addEventsToEventList(final EventPacket<BasicEvent> packet) {
-        for (BasicEvent e : packet) {
-//            BasicEvent e = (BasicEvent) o;
-            if (e.isSpecial() || e.isFilteredOut()) {
+        final BasicEvent[] data = packet.getElementData();
+        if (data == null || eventList == null) {
+            return;
+        }
+        final int n = Math.min(packet.getSize(), data.length);
+        for (int i = 0; i < n; i++) {
+            final BasicEvent e = data[i];
+            if (e == null || e.isSpecial() || e.isFilteredOut()) {
                 continue;
             }
             BasicEvent ne = new BasicEvent();
@@ -368,28 +725,83 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
      */
     private void pruneOldEventsAndFrames(final int t0, final int t1) {
 //        log.finer(String.format("Pruning events and frames outside window t0=%,d, t1=%,d (t1-t0=%,d)", t0, t1, (t1 - t0)));
-        if (eventList == null) {
-            return;
-        }
-        if (eventListTmp == null) {
-            eventListTmp = new ArrayList(eventList.size());
-        } else {
-            eventListTmp.clear();
-        }
-
-        for (BasicEvent ev : eventList) {
-            if ((ev.timestamp >= t0) || (ev.timestamp < t1)) {
-                eventListTmp.add(ev);
+        if (eventList != null) {
+            if (eventListTmp == null) {
+                eventListTmp = new ArrayList(eventList.size());
+            } else {
+                eventListTmp.clear();
             }
-        }
-        eventList.clear();
-        ArrayList<BasicEvent> tmp = eventList;
-        eventList = eventListTmp;
-        eventListTmp = tmp;
 
+            for (BasicEvent ev : eventList) {
+                // Keep events inside [t0, t1]. (Was || which retained almost every event.)
+                if ((ev.timestamp >= t0) && (ev.timestamp <= t1)) {
+                    eventListTmp.add(ev);
+                }
+            }
+            eventList.clear();
+            ArrayList<BasicEvent> tmp = eventList;
+            eventList = eventListTmp;
+            eventListTmp = tmp;
+        }
+
+        // Drop frames that have scrolled off the back; frames slightly ahead of t1
+        // (typical for APS end-of-exposure vs polarity lastTimestamp) are kept and
+        // clamped to z=0 when drawn.
         apsFramesInTimeWindow.removeFramesOlderThan(t0);
         dvsFramesInTimeWindow.removeFramesOlderThan(t0);
+    }
 
+    /**
+     * Shader point size is ignored unless this is enabled on the draw, and the
+     * driver clamps it to {@code GL_SMOOTH_POINT_SIZE_RANGE}.
+     */
+    private void ensureProgramPointSize(GL2 gl) {
+        gl.glEnable(GL3.GL_PROGRAM_POINT_SIZE);
+        gl.glEnable(GL2ES1.GL_POINT_SMOOTH);
+        if (readPointSizeLimit) {
+            return;
+        }
+        readPointSizeLimit = true;
+        final float[] range = new float[2];
+        gl.glGetFloatv(GL2.GL_SMOOTH_POINT_SIZE_RANGE, range, 0);
+        if (range[1] >= 4f) {
+            maxSmoothPointSize = range[1];
+        }
+    }
+
+    /**
+     * Event diameter in screen pixels. The fitted cube fills the window, so a
+     * fixed 4px point is a speck. Size tracks chip pixels on screen, with a
+     * floor so a small window still shows the cloud.
+     */
+    private float eventPointSizePixels(GLAutoDrawable drawable) {
+        final int viewMin = Math.max(1, Math.min(drawable.getSurfaceWidth(), drawable.getSurfaceHeight()));
+        final int chipSpan = Math.max(1, Math.max(sx, sy));
+        final float pxPerChip = (viewMin / VOLUME_FIT_MARGIN) / chipSpan;
+        final float base = Math.max(pxPerChip, 2f) * 8f;
+        final float large = Math.min(base * 2f, maxSmoothPointSize);
+        final float normal = Math.min(base, large * 0.5f);
+        return isLargePointSizeEnabled() ? large : Math.max(2f, normal);
+    }
+
+    /**
+     * Maps a frame timestamp into the rolling cube z axis. APS frame-end times
+     * often sit slightly ahead of the polarity packet's lastTimestamp; those
+     * are clamped to the front (z=0). Frames older than the window are clamped
+     * to the back (-zmax) — they should already have been pruned.
+     */
+    private float frameZFromTimestamp(int timestampUs, float zmax) {
+        if (tfac == 0 || timeWindowUs <= 0) {
+            return 0;
+        }
+        float z = tfac * (timestampUs - t1);
+        if (z > 0) {
+            return 0;
+        }
+        if (z < -zmax) {
+            return -zmax;
+        }
+        return z;
     }
 
     /**
@@ -404,10 +816,25 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
      * @param dtS the complete time window in seconds
      * @param zmax the scale of max time in past in units of pixels of array
      */
-    synchronized void renderEventsAndFrames(GL2 gl, GLAutoDrawable drawable, ByteBuffer buffer, int nEvents, float dtS, float zmax) {
+    private DavisRenderer getDavisRenderer() {
+        final Chip2DRenderer renderer = chip.getRenderer();
+        return renderer instanceof DavisRenderer ? (DavisRenderer) renderer : null;
+    }
 
-        if (chip.getRenderer() instanceof DavisRenderer) {
-            final DavisRenderer frameRenderer = (DavisRenderer) chip.getRenderer();
+    synchronized void renderEventsAndFrames(GL2 gl, GLAutoDrawable drawable, ByteBuffer buffer, int nEvents, float dtS, float zmax) {
+        if (sx <= 0 || sy <= 0 || smax <= 0) {
+            sx = Math.max(1, chip.getSizeX());
+            sy = Math.max(1, chip.getSizeY());
+            smax = Math.max(sx, Math.max(sy, chip.getMaxSize()));
+        }
+        // glFrustum rejects a non-positive near plane. An open sensor with no
+        // events still has a chip size, so the cube can be drawn empty.
+        if (zmax < 1f) {
+            zmax = Math.max(1f, smax * getTimeAspectRatio());
+        }
+
+        final DavisRenderer frameRenderer = getDavisRenderer();
+        if (frameRenderer != null) {
             displayApsFrames = frameRenderer.isDisplayFrames();
             displayDvsEvents = frameRenderer.isDisplayEvents();
 //            displayAnnotation = frameRenderer.isDisplayAnnotation();
@@ -415,6 +842,9 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
                 log.warning("Both frame types and event display off, enabling events display so something shows");
                 frameRenderer.setDisplayEvents(true);
             }
+        } else {
+            displayApsFrames = false;
+            displayDvsFrames = false;
         }
         gl.glDepthMask(true);
         gl.glDepthFunc(GL.GL_GEQUAL);
@@ -426,8 +856,11 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
         }
 
         final float modelScale = 1f / 2; // everything is drawn at this scale
-        maybeRegenerateAxesDisplayList(gl, zmax, modelScale, dtS);
-        textRenderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, 24), true, true);
+        maybeRegenerateAxesDisplayList(gl, zmax, modelScale);
+        final boolean interactionPreview = getChipCanvas().isInteractionPreview3d();
+        if (!interactionPreview) {
+            textRenderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, 24), true, true);
+        }
 
 //        gl.glMatrixMode(GLMatrixFunc.GL_TEXTURE_MATRIX);
 //        gl.glPushMatrix();
@@ -435,12 +868,42 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
         gl.glLoadIdentity();
         gl.glPushMatrix();
         ChipCanvas.Zoom.ClipArea clip = getChipCanvas().getClipArea(); // get the clip computed by fancy algorithm in chipcanvas that properly makes ortho clips to maintain pixel aspect ratio and put blank space or left/right or top/bottom depending on chip aspect ratio and window aspect ratio
+        if (requestVolumeFit) {
+            if (computeVolumeFitInRender(gl, zmax, clip, drawable)) {
+                volumeFitActive = true;
+                if (showFitMessage) {
+                    showFitMessage = false;
+                    showActionText("Fit cube to view\nCtrl-0");
+                }
+            } else {
+                clearVolumeFit();
+            }
+            requestVolumeFit = false;
+        }
+        final float clipLeft;
+        final float clipRight;
+        final float clipBottom;
+        final float clipTop;
+        if (useVolumeFitFrustum()) {
+            clipLeft = volumeFitLeft;
+            clipRight = volumeFitRight;
+            clipBottom = volumeFitBottom;
+            clipTop = volumeFitTop;
+        } else {
+            clipLeft = clip.getLeft();
+            clipRight = clip.getRight();
+            clipBottom = clip.getBottom();
+            clipTop = clip.getTop();
+        }
 
 //        gl.glRotatef(15, 1, 1, 0); // rotate viewpoint by angle deg around the y axis
         // determine the viewable area (that is not clipped to black).
         // this is not the view project!  This is the model projection. See later for viewport setting for where we look from.
-//        gl.glOrtho(clip.left, clip.right, clip.bottom, clip.top, -zmax * 4, zmax * 4);
-        gl.glFrustumf(clip.getLeft(), clip.getRight(), clip.getBottom(), clip.getTop(), zmax * 1.7f, zmax * .1f); // the z params are the far and near clips
+        if (isOrthoProjectionEnabled()) {
+            gl.glOrtho(clipLeft, clipRight, clipBottom, clipTop, -zmax * .1, zmax * 1.7);
+        } else {
+            gl.glFrustumf(clipLeft, clipRight, clipBottom, clipTop, zmax * 1.7f, zmax * .1f); // the z params are the far and near clips
+        }
 
         // go to the end, -zmax
         gl.glTranslatef(0, 0, -1 * zmax);
@@ -485,62 +948,64 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
         gl.glScalef(modelScale, modelScale, modelScale);
         gl.glCallList(axesDisplayListId);
 
+        if (interactionPreview) {
+            gl.glMatrixMode(GLMatrixFunc.GL_PROJECTION);
+            gl.glPopMatrix();
+            gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
+            return;
+        }
+
         if (displayDvsEvents) {
-//        getChipCanvas().applyProjection(gl, drawable);
-            // draw points using shaders
-            gl.glUseProgram(shaderprogram);
-            gl.glValidateProgram(shaderprogram);
-//        pmvMatrix.glMatrixMode(GLMatrixFunc.GL_PROJECTION);
-//        pmvMatrix.glLoadIdentity();
-//        pmvMatrix.glOrthof(-10, sx / zoom + 10, -10, sy / zoom + 10, 10, -10); // clip area has same aspect ratio as screen!
-//        pmvMatrix.glRotatef(getChipCanvas().getAngley(), 0, 1, 0); // rotate viewpoint by angle deg around the y axis
-//        pmvMatrix.glRotatef(getChipCanvas().getAnglex(), 1, 0, 0); // rotate viewpoint by angle deg around the x axis
-//        pmvMatrix.glTranslatef(getChipCanvas().getOrigin3dx(), getChipCanvas().getOrigin3dy(), 0);
-//        pmvMatrix.glGetFloatv(GL2.GL_PROJECTION_MATRIX, proj);
-//        pmvMatrix.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
-//        pmvMatrix.glLoadIdentity();
-//        pmvMatrix.glGetFloatv(GL2.GL_MODELVIEW_MATRIX, mv);
-//        checkGLError(gl, "using shader program");
-            gl.glGetFloatv(GLMatrixFunc.GL_PROJECTION_MATRIX, proj);
-//        gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
-//        gl.glLoadIdentity();
-            gl.glGetFloatv(GLMatrixFunc.GL_MODELVIEW_MATRIX, mv);
-            gl.glUniformMatrix4fv(idMv, 1, false, mv);
-            gl.glUniformMatrix4fv(idProj, 1, false, proj);
+            // glBufferData(size 0) and glUseProgram on a failed link are
+            // GL_INVALID_OPERATION on the macOS GL 2.1 renderer. Draw the cube
+            // and labels either way; upload points only when there is one.
+            if (nEvents > 0 && shadersInstalled && buffer != null) {
+                ensureProgramPointSize(gl);
+                proj.clear();
+                mv.clear();
+                gl.glGetFloatv(GLMatrixFunc.GL_PROJECTION_MATRIX, proj);
+                gl.glGetFloatv(GLMatrixFunc.GL_MODELVIEW_MATRIX, mv);
+                proj.rewind();
+                mv.rewind();
+                gl.glUseProgram(shaderprogram);
+                gl.glUniformMatrix4fv(idMv, 1, false, mv);
+                gl.glUniformMatrix4fv(idProj, 1, false, proj);
 
-            checkGLError(gl, "setting model/view matrix");
+                checkGLError(gl, "setting model/view matrix");
 
-            gl.glUniform1f(idt0, -zmax);
-            gl.glUniform1f(idt1, 0);
-            if (isLargePointSizeEnabled()) {
-                pointSize = 12;
-            } else {
-                pointSize = 4;
+                gl.glUniform1f(idt0, -zmax);
+                gl.glUniform1f(idt1, 0);
+                pointSize = eventPointSizePixels(drawable);
+                gl.glUniform1f(idPointSize, pointSize);
+                checkGLError(gl, "setting dimensionless time limits t0 or t1 for event buffer rendering");
+
+                if (vaoInUse) {
+                    gl.glBindVertexArray(vao);
+                }
+                gl.glEnableVertexAttribArray(v_vert);
+                gl.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo);
+                gl.glBufferData(GL.GL_ARRAY_BUFFER, buffer.limit(), buffer, GL2ES2.GL_STREAM_DRAW);
+                checkGLError(gl, "binding vertex buffers");
+
+                gl.glDrawArrays(GL.GL_POINTS, 0, nEvents);
+                checkGLError(gl, "drawArrays");
+                gl.glDisableVertexAttribArray(v_vert);
+                gl.glBindBuffer(GL.GL_ARRAY_BUFFER, 0);
+                // Apple GL 2.1 Metal returns GL_INVALID_OPERATION for glBindVertexArray(0).
+                // The attribute is already disabled, which is what TextRenderer needs.
+                gl.glUseProgram(0);
+                checkGLError(gl, "disable program");
             }
-            gl.glUniform1f(idPointSize, pointSize);
-            checkGLError(gl, "setting dimensionless time limits t0 or t1 for event buffer rendering");
-
-            gl.glBindVertexArray(vao);
-//        gl.glEnableVertexAttribArray(polarity_vert);
-            gl.glEnableVertexAttribArray(v_vert);
-            gl.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo);
-            gl.glBufferData(GL.GL_ARRAY_BUFFER, buffer.limit(), buffer, GL2ES2.GL_STREAM_DRAW);
-            checkGLError(gl, "binding vertex buffers");
-
-            // draw
-            gl.glDrawArrays(GL.GL_POINTS, 0, nEvents);
-            checkGLError(gl, "drawArrays");
-            gl.glBindVertexArray(0); // to use TextRenderers elsewhere; see http://forum.jogamp.org/TextRenderer-my-text-won-t-show-td4029291.html
-            gl.glUseProgram(0);
-            checkGLError(gl, "disable program");
 
             drawPlotLabel("Space", gl, .0f, .0f, -0.00f, zmax, 0);
-            drawPlotLabel("Time", gl, 1f, 0f, -0.00f, zmax, 90);
+            drawPlotLabel(formatTimeAxisLabel(dtS), gl, 1f, 0f, -0.00f, zmax, 90);
             String s = "DVS events";
             drawPlotLabel(s, gl, 1.05f, 0, .25f, zmax, 90);
         }
 
         if (displayApsFrames) { // render APS frames
+            DavisRenderer renderer = getDavisRenderer();
+            if (renderer != null) {
             gl.glPushMatrix();
             if (isDrawFramesOnOwnAxes()) {
                 gl.glTranslatef(0, chip.getSizeY() * getFrameEventSpacing(), 0);
@@ -548,34 +1013,8 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
             }
             int nFrames = 0;
 //            gl.glShadeModel(GL2.GL_FLAT);
-            DavisRenderer renderer = (DavisRenderer) chip.getRenderer();
-            final EventPacket packet = (EventPacket) renderer.getPacket();
-            int lastTimestamp = packet.getLastTimestamp();
             for (FrameWithTime frame : apsFramesInTimeWindow) {
-                final int frameDt = frame.timestampUs - lastTimestamp;
-                final float z = tfac * (frameDt);
-//                log.finer(String.format("Frame %d has frameDt=%,dus (frame.timestampUs=%,d, lastTimestamp=%,d)", nFrames, frameDt, frame.timestampUs, lastTimestamp));
-                if (z < -zmax || z > 0) {
-                    log.warning(String.format("Frame has z=%f outside of range [0,%f]", z, -zmax));
-                }
-//                final int nx = chip.getSizeX(), ny = chip.getSizeY();
-//                float[] pb = frame.pixBuffer.array();
-//                for (int x = 0; x < nx; x++) {
-//                    for (int y = 0; y < ny; y++) {
-//                        final int idx = renderer.getPixMapIndex(x, y);
-//                        float gr = pb[idx];
-//                        gl.glColor4f(gr, gr, gr, framesAlpha);
-//                        gl.glBegin(GL.GL_TRIANGLES);
-//                        gl.glVertex3f(x, y, z);
-//                        gl.glVertex3f(x, y + 1, z);
-//                        gl.glVertex3f(x + 1, y + 1, z);
-//                        gl.glVertex3f(x + 1, y + 1, z);
-//                        gl.glVertex3f(x + 1, y, z);
-//                        gl.glVertex3f(x, y, z);
-//                        gl.glEnd();
-//                    }
-//                }
-//                checkGLError(gl, "after rendering frame");
+                final float z = frameZFromTimestamp(frame.timestampUs, zmax);
                 gl.glBindTexture(GL.GL_TEXTURE_2D, 0); // use texture number 0 for all textures, otherwise causes problems in JOGL on MacOS
                 gl.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1);
                 gl.glEnable(GL.GL_TEXTURE_2D);
@@ -615,9 +1054,12 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
 //            glut.glutBitmapString(font, s);
             gl.glPopMatrix();
 //            log.fine(String.format("rendered %d texture APS frames", nFrames));
+            }
         }
 
-        if (displayDvsFrames) { // render APS frames
+        if (displayDvsFrames) { // render DVS constant-count frames
+            DavisRenderer renderer = getDavisRenderer();
+            if (renderer != null) {
             gl.glPushMatrix();
             if (isDrawFramesOnOwnAxes()) {
                 gl.glTranslatef(0, chip.getSizeY() * getFrameEventSpacing(), 0);
@@ -625,16 +1067,8 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
             }
             int nFrames = 0;
 //            gl.glShadeModel(GL2.GL_FLAT);
-            DavisRenderer renderer = (DavisRenderer) chip.getRenderer();
-            final EventPacket packet = (EventPacket) renderer.getPacket();
-            int lastTimestamp = packet.getLastTimestamp();
             for (FrameWithTime frame : dvsFramesInTimeWindow) {
-                final int frameDt = frame.timestampUs - lastTimestamp;
-                final float z = tfac * (frameDt);
-//                log.finer(String.format("Frame %d has frameDt=%,dus (frame.timestampUs=%,d, lastTimestamp=%,d)", nFrames, frameDt, frame.timestampUs, lastTimestamp));
-                if (z < -zmax || z > 0) {
-                    log.warning(String.format("Frame has z=%f outside of range [0,%f]", z, -zmax));
-                }
+                final float z = frameZFromTimestamp(frame.timestampUs, zmax);
 
                 gl.glBindTexture(GL.GL_TEXTURE_2D, 0); // use texture number 0 for all textures, otherwise causes problems in JOGL on MacOS
                 gl.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1);
@@ -671,6 +1105,15 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
                 case FixedTimeSlice:
                     int us = player.getTimesliceUs();
                     s = String.format("DVS frames of %ss", engFmt.format(us * 1e-6f));
+                    break;
+                case AreaEventCount:
+                    var exposer = player.getAreaEventCountExposer();
+                    int ec = exposer != null ? exposer.getEventCount() : 1000;
+                    int na = exposer != null ? exposer.getAllocatedAreaCount() : 32;
+                    s = String.format("DVS frames: any of %d areas ≥ %sev", na, engFmt.format(ec));
+                    break;
+                default:
+                    break;
             }
             drawPlotLabel(s, gl, 1, 1.05f, .25f, zmax, 90);
 
@@ -680,7 +1123,7 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
 //            glut.glutBitmapString(font, s);
             gl.glPopMatrix();
 //            log.fine(String.format("rendered %d texture APS frames", nFrames));
-
+            }
         }
 
 //
@@ -724,7 +1167,7 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
 //            glut.glutBitmapString(font, s);
     }
 
-    protected void maybeRegenerateAxesDisplayList(GL2 gl, float zmax, final float modelScale, float dtS) {
+    protected void maybeRegenerateAxesDisplayList(GL2 gl, float zmax, final float modelScale) {
         if (regenerateAxesDisplayList) {
             regenerateAxesDisplayList = false;
             if (axesDisplayListId > 0) {
@@ -801,11 +1244,6 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
             w = glut.glutBitmapLength(font, "t=0");
             gl.glRasterPos3f(-6 * w * modelScale, 0, 0);
             glut.glutBitmapString(font, "t=0");
-            gl.glColor3f(1f, 0, 0);
-            String tMaxString = "t=" + engFmt.format(-dtS) + "s";
-            w = glut.glutBitmapLength(font, tMaxString);
-            gl.glRasterPos3f(sx * 1.05f, 0, -zmax);
-            glut.glutBitmapString(font, tMaxString);
             checkGLError(gl, "drawing axes labels");
             gl.glEndList();
         }
@@ -836,32 +1274,79 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
     }
 
     boolean checkGLError(final GL2 gl, String msg) {
-        boolean r = false;
-        int error = gl.glGetError();
-        int nerrors = 10;
-        while ((error != GL.GL_NO_ERROR) && (nerrors-- != 0)) {
-            if (glu == null) {
-                glu = new GLU();
-            }
-            StackTraceElement[] st = Thread.currentThread().getStackTrace();
-            log.warning("GL error number " + error + " " + glu.gluErrorString(error) + "\n");
-            new RuntimeException("GL error number " + error + " " + glu.gluErrorString(error)).printStackTrace();
-            error = gl.glGetError();
-            r = true;
+        final int error = gl.glGetError();
+        if (error == GL.GL_NO_ERROR) {
+            return false;
         }
-        return r;
+        int extra = 0;
+        int next = gl.glGetError();
+        while ((next != GL.GL_NO_ERROR) && (extra < 8)) {
+            extra++;
+            next = gl.glGetError();
+        }
+        final long now = System.currentTimeMillis();
+        if (msg.equals(lastGlErrorMsg) && (now - lastGlErrorLogMs) < GL_ERROR_LOG_INTERVAL_MS) {
+            suppressedGlErrors++;
+            return true;
+        }
+        if (glu == null) {
+            glu = new GLU();
+        }
+        final String suppressed = suppressedGlErrors > 0
+                ? " (" + suppressedGlErrors + " repeats suppressed)" : "";
+        suppressedGlErrors = 0;
+        lastGlErrorLogMs = now;
+        lastGlErrorMsg = msg;
+        log.warning("GL error number " + error + " " + glu.gluErrorString(error)
+                + " : " + msg + " at " + glErrorCaller() + suppressed);
+        return true;
     }
 
-    private void printShaderLog(GL2 gl) {
-        IntBuffer b = IntBuffer.allocate(8);
-        gl.glGetProgramiv(shaderprogram, GL2ES2.GL_INFO_LOG_LENGTH, b);
+    private static String glErrorCaller() {
+        final StackTraceElement[] st = Thread.currentThread().getStackTrace();
+        for (int i = 1; i < st.length; i++) {
+            final String name = st[i].getMethodName();
+            if ("checkGLError".equals(name) || "glErrorCaller".equals(name) || "getStackTrace".equals(name)) {
+                continue;
+            }
+            if (st[i].getClassName().endsWith("SpaceTimeRollingEventDisplayMethod")) {
+                return name + ":" + st[i].getLineNumber();
+            }
+        }
+        return "unknown";
+    }
+
+    private String programInfoLog(GL2 gl) {
+        return shaderObjectInfoLog(gl, shaderprogram, true);
+    }
+
+    private String shaderInfoLog(GL2 gl, int shader) {
+        return shaderObjectInfoLog(gl, shader, false);
+    }
+
+    private String shaderObjectInfoLog(GL2 gl, int object, boolean program) {
+        IntBuffer b = IntBuffer.allocate(1);
+        if (program) {
+            gl.glGetProgramiv(object, GL2ES2.GL_INFO_LOG_LENGTH, b);
+        } else {
+            gl.glGetShaderiv(object, GL2ES2.GL_INFO_LOG_LENGTH, b);
+        }
         int logLength = b.get(0);
+        if (logLength <= 1) {
+            return "(no info log)";
+        }
         ByteBuffer bb = ByteBuffer.allocate(logLength);
         b.clear();
-        gl.glGetProgramInfoLog(shaderprogram, logLength, b, bb);
-        String v = new String(bb.array(), java.nio.charset.StandardCharsets.UTF_8);
-        log.info(v);
-
+        if (program) {
+            gl.glGetProgramInfoLog(object, logLength, b, bb);
+        } else {
+            gl.glGetShaderInfoLog(object, logLength, b, bb);
+        }
+        int n = 0;
+        while (n < logLength && bb.get(n) != 0) {
+            n++;
+        }
+        return new String(bb.array(), 0, n, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private String readFromStream(InputStream ins) throws IOException {
@@ -888,16 +1373,27 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
             apsFramesInTimeWindow.clear(); // recover memory
         }
         AEChip aeChip = (AEChip) chip;
-        if (displayMenu == null) {
-            return;
+        if (displayMenu != null) {
+            AEViewer viewer = aeChip.getAeViewer();
+            if (viewer != null) {
+                viewer.removeMenu(displayMenu);
+            }
+            displayMenu = null;
         }
-        AEViewer viewer = aeChip.getAeViewer();
-        viewer.removeMenu(displayMenu);
-        displayMenu = null;
         if (aeChip.getAeViewer() != null && aeChip.getAeViewer().getAePlayer() != null) {
             aeChip.getAeViewer().getSupport().removePropertyChangeListener(AEInputStream.EVENT_REWOUND, this);
         }
-        getChipCanvas().setZoom(oldZoom);
+        viewerDependentUiInstalled = false;
+        ChipCanvas.Zoom restoreZoom = oldZoom;
+        if (restoreZoom == null) {
+            restoreZoom = getChipCanvas().createZoom();
+        }
+        getChipCanvas().setZoom(restoreZoom);
+        oldZoom = null;
+        clearVolumeFit();
+        if (aeChip.getRenderer() instanceof AEChipRenderer renderer) {
+            renderer.refreshContrastActionLabels();
+        }
     }
 
     @Override
@@ -906,46 +1402,84 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
             return;
         }
         AEChip aeChip = (AEChip) chip;
-        AEViewer viewer = aeChip.getAeViewer();
-        if (viewer == null) {
-            log.warning("cannot add menu item to control SpaceTimeRollingEventDisplayMethod, AEViewer is null");
-            return;
+        ChipCanvas.Zoom canvasZoom = getChipCanvas().getZoom();
+        if (canvasZoom == null) {
+            canvasZoom = getChipCanvas().createZoom();
         }
-        displayMenu = new JMenu("3-D Display Options");
-        displayMenu.add(new JMenuItem(new SetTimeAspectRatioAction()));
-        displayMenu.add(new JSeparator());
-        displayMenu.add(new JCheckBoxMenuItem(new ToggleDisplayDvsFrames()));
-        displayMenu.add(new JCheckBoxMenuItem(new ToggleDrawFramesOnOwnAxesAction()));
-        displayMenu.add(new JMenuItem(new SetFrameEventSpacingAction()));
-        displayMenu.add(new JSeparator());
-        displayMenu.add(new JCheckBoxMenuItem(new ToggleLargePointsAction()));
-        displayMenu.add(new JSeparator());
-        displayMenu.add(new JCheckBoxMenuItem(new ToggleAdditiveColorAction()));
-        displayMenu.add(new JMenuItem(new SetTransparencyAction()));
-        viewer.addMenu(displayMenu);
+        oldZoom = canvasZoom;
+        getChipCanvas().setZoom(zoom);
+        clearVolumeFit();
+        requestVolumeFit = true;
+        if (aeChip.getRenderer() instanceof AEChipRenderer renderer) {
+            renderer.refreshContrastActionLabels();
+        }
 
-        if (chip.getRenderer() != null) {
+        if (chip.getRenderer() instanceof DavisRenderer) {
             chip.getRenderer().getSupport().addPropertyChangeListener(DavisRenderer.EVENT_NEW_FRAME_AVAILBLE, this);
         }
-        if (aeChip.getAeViewer() != null && aeChip.getAeViewer().getAePlayer() != null) {
-            aeChip.getAeViewer().getSupport().addPropertyChangeListener(AEInputStream.EVENT_REWOUND, this);
-        }
-        oldZoom = getChipCanvas().getZoom();
-        getChipCanvas().setZoom(zoom);
+        installViewerDependentUi();
+    }
 
+    @Override
+    public void onAeViewerAssigned() {
+        installViewerDependentUi();
+    }
+
+    /**
+     * Adds the 3-D options menu and rewind listener once the AEViewer exists.
+     * {@link #onRegistration()} can run from the AEChip constructor before
+     * {@link AEChip#setAeViewer}.
+     */
+    private void installViewerDependentUi() {
+        if (viewerDependentUiInstalled || chip == null) {
+            return;
+        }
+        AEChip aeChip = (AEChip) chip;
+        AEViewer viewer = aeChip.getAeViewer();
+        if (viewer == null) {
+            return;
+        }
+        if (displayMenu == null) {
+            displayMenu = new JMenu("3-D Display Options");
+            displayMenu.add(new JMenuItem(new SetTimeAspectRatioAction()));
+            displayMenu.add(new JCheckBoxMenuItem(new ToggleOrthoProjectionAction()));
+            displayMenu.add(new JSeparator());
+            displayMenu.add(new JCheckBoxMenuItem(new ToggleDisplayDvsFrames()));
+            displayMenu.add(new JCheckBoxMenuItem(new ToggleDrawFramesOnOwnAxesAction()));
+            displayMenu.add(new JMenuItem(new SetFrameEventSpacingAction()));
+            displayMenu.add(new JSeparator());
+            displayMenu.add(new JCheckBoxMenuItem(new ToggleLargePointsAction()));
+            displayMenu.add(new JSeparator());
+            displayMenu.add(new JCheckBoxMenuItem(new ToggleAdditiveColorAction()));
+            displayMenu.add(new JMenuItem(new SetTransparencyAction()));
+            viewer.addMenu(displayMenu);
+        }
+        if (viewer.getAePlayer() != null) {
+            viewer.getSupport().addPropertyChangeListener(AEInputStream.EVENT_REWOUND, this);
+        }
+        showTimeWindowStatusOverlay();
+        viewerDependentUiInstalled = true;
     }
 
     @Override
     synchronized public void propertyChange(PropertyChangeEvent evt) {
         if (displayApsFrames && evt.getPropertyName() == DavisRenderer.EVENT_NEW_FRAME_AVAILBLE) {
-            DavisRenderer renderer = (DavisRenderer) (chip.getRenderer());
+            DavisRenderer renderer = getDavisRenderer();
+            if (renderer != null) {
 //            float[] pixmap = renderer.getPixmapArray();
 //            FrameWithTime newFrame = new FrameWithTime(renderer.getPixBuffer(), renderer.getTimestampFrameEnd());
-            apsFramesInTimeWindow.add(renderer.getPixBuffer(), renderer.getTimestampFrameEnd());
-            log.log(Level.FINE, "New frame with timestamp {0}", renderer.getTimestampFrameEnd());
+                final int before = apsFramesInTimeWindow.size();
+                apsFramesInTimeWindow.add(renderer.getPixBuffer(), renderer.getTimestampFrameEnd());
+                if (apsFramesInTimeWindow.size() != before) {
+                    log.log(Level.FINE, "New frame with timestamp {0}", renderer.getTimestampFrameEnd());
+                }
+            }
         } else if (evt.getPropertyName() == AEInputStream.EVENT_REWOUND) {
             apsFramesInTimeWindow.clear();
-            eventList.clear();
+            dvsFramesInTimeWindow.clear();
+            if (eventList != null) {
+                eventList.clear();
+            }
         }
     }
 
@@ -1041,6 +1575,21 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
         prefs.putBoolean("displayDvsFrames", displayDvsFrames);
     }
 
+    /**
+     * @return the orthoProjectionEnabled
+     */
+    public boolean isOrthoProjectionEnabled() {
+        return orthoProjectionEnabled;
+    }
+
+    /**
+     * @param orthoProjectionEnabled the orthoProjectionEnabled to set
+     */
+    public void setOrthoProjectionEnabled(boolean orthoProjectionEnabled) {
+        this.orthoProjectionEnabled = orthoProjectionEnabled;
+        prefs.putBoolean("orthoProjectionEnabled", orthoProjectionEnabled);
+    }
+
 //    /**
 //     * @return the dvsFramesEventCount
 //     */
@@ -1110,17 +1659,37 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
          * @return true
          */
         public boolean add(FloatBuffer input, int timestampUs) {
+            if (input == null) {
+                return false;
+            }
+            // Paused redraws republish the frames already in the window. Replace
+            // the pixmap in place; appending a new 4MB copy each time exhausts the heap.
+            for (FrameWithTime existing : this) {
+                if (existing.timestampUs == timestampUs) {
+                    copyPixmap(existing, input);
+                    return true;
+                }
+            }
             FrameWithTime fr = null;
             if (unusedFrames.isEmpty()) {
                 fr = new FrameWithTime(input, timestampUs);
             } else {
                 fr = unusedFrames.pop();
             }
-            input.rewind();
-            fr.pixBuffer.rewind();
-            fr.pixBuffer.put(input);
+            copyPixmap(fr, input);
             fr.timestampUs = timestampUs;
             return add(fr);
+        }
+
+        private void copyPixmap(final FrameWithTime fr, final FloatBuffer input) {
+            input.rewind();
+            final int n = input.remaining();
+            if (fr.pixBuffer == null || fr.pixBuffer.capacity() != n) {
+                fr.pixBuffer = FloatBuffer.allocate(n);
+            }
+            input.rewind();
+            fr.pixBuffer.clear();
+            fr.pixBuffer.put(input);
         }
 
         /**
@@ -1200,24 +1769,20 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
     final public class ToggleLargePointsAction extends MyAction {
 
         public ToggleLargePointsAction() {
-            super("Large points enabled", "<html>\"make the event points larger (12 points),<br> rather than the default (4 points) for better visibility with sparse event stream");
+            super("Large points enabled", "<html>Draw event points about twice as large,<br>for sparse streams and presentations");
             putValue(Action.SELECTED_KEY, isLargePointSizeEnabled());
         }
 
         @Override
         public void actionPerformed(ActionEvent e) {
-            setLargePointSizeEnabled(!isLargePointSizeEnabled());
-            putValue(Action.SELECTED_KEY, isLargePointSizeEnabled());
-            showAction();
-        }
-
-        @Override
-        protected void showAction() {
-            if (isLargePointSizeEnabled()) {
-                showAction("Small points enabled");
-            } else {
-                showAction("Large points enabled");
-            }
+            // The checkbox flips before this runs. Follow that checkmark;
+            // inverting here leaves the box opposite the points.
+            final boolean on = e.getSource() instanceof javax.swing.AbstractButton button
+                    ? button.isSelected()
+                    : !isLargePointSizeEnabled();
+            setLargePointSizeEnabled(on);
+            putValue(Action.SELECTED_KEY, on);
+            showAction(on ? "Large points enabled" : "Small points enabled");
         }
     }
 
@@ -1257,6 +1822,30 @@ public class SpaceTimeRollingEventDisplayMethod extends DisplayMethod implements
             setDrawFramesOnOwnAxes(!isDrawFramesOnOwnAxes());
             putValue(Action.SELECTED_KEY, isDrawFramesOnOwnAxes());
             showAction();
+        }
+    }
+
+    final public class ToggleOrthoProjectionAction extends MyAction {
+
+        public ToggleOrthoProjectionAction() {
+            super("Orthographic projection enabled", "<html>If enabled, projection is orthographic rather than perpective. Use it for demonstrating contrast maximization.");
+            putValue(Action.SELECTED_KEY, isOrthoProjectionEnabled());
+        }
+
+        @Override
+        public void actionPerformed(ActionEvent e) {
+            setOrthoProjectionEnabled(!isOrthoProjectionEnabled());
+            putValue(Action.SELECTED_KEY, isOrthoProjectionEnabled());
+            showAction();
+        }
+
+        @Override
+        protected void showAction() {
+            if (isOrthoProjectionEnabled()) {
+                showAction("Orthographic projection enabled");
+            } else {
+                showAction("Perpective projection enabled");
+            }
         }
     }
 

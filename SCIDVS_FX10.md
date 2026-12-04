@@ -52,8 +52,8 @@ rig lane map are no longer supported by this class.
 ## Use
 
 ```sh
-ant jar
-./jAERViewer_linux.sh      # select chip class eu.seebetter.ini.chips.davis.SciDVSFX10
+ant jar                    # JDK 25 or newer
+ant run                    # or scripts/run-jaer.sh; the SciDVSFX10 chip class is offered for PID 0x841E
 java -cp "dist/jAER.jar:jars/*:lib/*" \
   net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10DecoderSelfTest [VECTOR_DIR] [--bench]
 ```
@@ -61,8 +61,11 @@ java -cp "dist/jAER.jar:jars/*:lib/*" \
 `getStatistics()` returns the firmware statistics (request 0xC4, 8 x uint32;
 word 5 = mode | FPGA present bit 31 | link up bit 30).
 
-## Moving to jAER main
+## Relation to jAER main
 
-Main has no FX10 classes. Copy the four classes above plus the factory line;
-on main the decoder can be replaced by `SciDVSGaerDecoder` fed with the
-converter output.
+This branch contains jAER main (3.8.2) plus the FX10 classes above, the
+`@UsbDevices` entry on `SciDVSFX10`, the factory line for PID 0x841E and the
+`dataEndpointAddress()` hook of `CypressFX3.AEReader` (endpoint 0x81). The
+reader uses the transfer session handling of main's `CypressFX3.AEReader`. To
+move the board to main, copy those; the decoder can be replaced by main's
+`SciDVSGaerDecoder` fed with the converter output.

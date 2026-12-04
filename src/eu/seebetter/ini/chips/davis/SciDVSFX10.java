@@ -2,7 +2,11 @@ package eu.seebetter.ini.chips.davis;
 
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.UsbDevice;
+import net.sf.jaer.UsbDevices;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
+import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CypressFX3;
+import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10HardwareInterface;
 
 /**
  * SciDVS sensor on the SciDVS-FX10 camera board (Infineon EZ-USB FX10 + XC7S50
@@ -21,6 +25,9 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  */
 @Description("SciDVS 126x112 DVS sensor on the SciDVS-FX10 board (FX10 + FPGA)")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@UsbDevices({
+    @UsbDevice(vid = CypressFX3.VID, pid = SciDVSFX10HardwareInterface.PID_FX10)
+})
 public class SciDVSFX10 extends SciDVS {
 
 	public SciDVSFX10() {

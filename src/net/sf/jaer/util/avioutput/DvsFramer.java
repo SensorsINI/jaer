@@ -19,21 +19,24 @@
 package net.sf.jaer.util.avioutput;
 
 import java.awt.Dimension;
-import java.lang.reflect.InvocationTargetException;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.util.Arrays;
-import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.swing.BoxLayout;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import net.sf.jaer.chip.AEChip;
+import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.EventPacket;
 
 import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.event.PolarityEvent.Polarity;
 import net.sf.jaer.eventprocessing.EventFilter2D;
+import net.sf.jaer.eventprocessing.FilterChain;
+import net.sf.jaer.eventprocessing.filter.AreaEventCountExposer;
 import net.sf.jaer.graphics.ImageDisplay;
 import net.sf.jaer.util.filter.LowpassFilter;
 
@@ -70,11 +73,10 @@ abstract public class DvsFramer extends EventFilter2D {
     public static final String EVENT_NEW_FRAME_AVAILABLE = "EVENT_NEW_FRAME_AVAILABLE";
     public final float GRAY_LEVEL = 0.5f;
     protected boolean rectifyPolarities = getBoolean("rectifyPolarities", true); // true by default to make RoShamBo CNN work properly out of the box
-    protected int dvsEventsPerFrame = getInt("dvsEventsPerFrame", 2000);
-    private int timeDurationUsPerFrame = getInt("timeDurationUsPerFrame", 10000);
+    protected volatile int dvsEventsPerFrame = getInt("dvsEventsPerFrame", 2000);
+    private volatile int timeDurationUsPerFrame = getInt("timeDurationUsPerFrame", 10000);
     protected int dvsGrayScale = getInt("dvsGrayScale", 100); // 1/dvsColorScale is amount each event color the timeslice in subsampled timeslice input
     private boolean normalizeFrame = getBoolean("normalizeFrame", true);
-    private boolean normalizeDVSForZsNullhop = getBoolean("normalizeDVSForZsNullhop", false); // uses DvsFramer normalizeFrame method to normalize DVS histogram images and in addition it shifts the pixel values to be centered around zero with range -1 to +1
     protected float dvsGrayScaleRecip;
     protected int warningsBadEvent = 0;
 
@@ -82,7 +84,8 @@ abstract public class DvsFramer extends EventFilter2D {
         EventCount, TimeIntervalUs, AreaEvent
     }
 
-    private TimeSliceMethod timeSliceMethod = null; // init in construction with try catch
+    private volatile TimeSliceMethod timeSliceMethod = null; // init in construction with try catch
+    protected AreaEventCountExposer areaEventCountExposer;
 
     /**
      * Global flag to show that the entire DvsFramer has been cleared
@@ -92,7 +95,7 @@ abstract public class DvsFramer extends EventFilter2D {
     protected LowpassFilter frameIntervalFilter = new LowpassFilter(1000);
     protected int startTimestamp = 0;
 
-    private boolean showFrames = false;
+    private boolean showFrames = getBoolean("showFrames", false);
     private JFrame activationsFrame = null;
     private ImageDisplay imageDisplay;
     protected DvsFrame lastDvsFrame = null;
@@ -100,7 +103,7 @@ abstract public class DvsFramer extends EventFilter2D {
     /**
      * Output image width and height
      */
-    protected int outputImageWidth = getInt("outputImageWidth", 0), outputImageHeight = getInt("outputImageHeight", 0);
+    protected int outputImageWidth = getInt("outputImageWidth", 64), outputImageHeight = getInt("outputImageHeight", 64);
 
     /**
      * frame cut is the pixels we cut from the original image, it follows [[top,
@@ -132,17 +135,25 @@ abstract public class DvsFramer extends EventFilter2D {
     public DvsFramer(AEChip chip) {
         super(chip);
         dvsGrayScaleRecip = 1f / dvsGrayScale;
+        areaEventCountExposer = new AreaEventCountExposer(chip);
+        areaEventCountExposer.setEventExposureMode(AreaEventCountExposer.EventExposureMode.AreaEventCount);
+        FilterChain chain = new FilterChain(chip);
+        chain.add(areaEventCountExposer);
+        setEnclosedFilterChain(chain);
+        areaEventCountExposer.setFilterEnabled(false);
         try {
             timeSliceMethod = TimeSliceMethod.valueOf(getString("timeSliceMethod", TimeSliceMethod.EventCount.toString()));
         } catch (IllegalArgumentException e) {
             log.warning("Unknown preference for timeSliceMethod; reverting to default Eventcount: " + e.toString());
             timeSliceMethod = TimeSliceMethod.EventCount;
         }
+        if (timeSliceMethod == TimeSliceMethod.AreaEvent) {
+            areaEventCountExposer.setFilterEnabled(true);
+        }
         setPropertyTooltip("dvsEventsPerFrame", "Used with timeSliceMethod TimeInterval: number of DVS events accumulated to subsampled ROI to fill the frame");
         setPropertyTooltip("showFrames", "shows the fully exposed (accumulated with events) frames in a separate window");
         setPropertyTooltip("dvsGrayScale", "sets the full scale value for the DVS frame rendering");
         setPropertyTooltip("rectifyPolarities", "whether DVS events have their polarity ignored.");
-        setPropertyTooltip("normalizeDVSForZsNullhop", "uses DvsSubsamplerToFrame normalizeFrame method to normalize DVS histogram images and in addition it shifts the pixel values to be centered around zero with range -1 to +1");
         setPropertyTooltip("doNotNormalize", "Supresses post-accumulation 3-sigma normalization so that gray levels are simply accumulated using +/-1/dvsGrayScale per event");
         setPropertyTooltip("outputImageHeight", "height of output image");
         setPropertyTooltip("outputImageWidth", "width of output image");
@@ -151,22 +162,37 @@ abstract public class DvsFramer extends EventFilter2D {
         setPropertyTooltip("frameCutLeft", "frame cut is the pixels we cut from the original image, it follows [[top, bottom], [left, right]]");
         setPropertyTooltip("frameCutRight", "frame cut is the pixels we cut from the original image, it follows [[top, bottom], [left, right]]");
         setPropertyTooltip("normalizeFrame", "normalizes DVS frames according to DvsFramer.DvsFrame.normalizeFrame(), to have zero mean and range 0-1 using 3-sigma values");
-        setPropertyTooltip("timeSliceMethod", "Either EventCount or TimeInterval can be chosen to expose DVS frames");
+        setPropertyTooltip("timeSliceMethod", "EventCount, TimeIntervalUs, or AreaEvent (any spatial cell of enclosed AreaEventCountExposer reaches its count)");
         setPropertyTooltip("timeDurationUsPerFrame", "Used with timeSliceMethod TimeInterval: time interval for DVS frames");
         setPropertyTooltip("setOutputImageToFullFrame", "Set output image AVI frame size to full chip size");
     }
 
     /**
-     * Does nothing, since frame should be filled by the enclosing filter using
-     * addEvent
+     * Accumulates polarity DVS events from the packet into the DVS frame via
+     * {@link #addEvent(PolarityEvent)}. jAER 3.0 {@code processPolarity}
+     * delegates here; Frame/IMU packets are not delivered to this method.
      *
-     * @param in
-     * @return the input packet, untouched and unused
+     * @param in polarity (or mixed DAVIS) packet
+     * @return the input packet, unchanged
      * @see #addEvent(net.sf.jaer.event.PolarityEvent)
      */
     @Override
     synchronized public EventPacket<? extends BasicEvent> filterPacket(EventPacket<? extends BasicEvent> in) {
         checkParameters();
+        if (in == null || in.isEmpty()) {
+            return in;
+        }
+        for (BasicEvent e : in) {
+            if (e == null || e.isSpecial() || e.isFilteredOut()) {
+                continue;
+            }
+            if (e instanceof ApsDvsEvent && !((ApsDvsEvent) e).isDVSEvent()) {
+                continue;
+            }
+            if (e instanceof PolarityEvent) {
+                addEvent((PolarityEvent) e);
+            }
+        }
         return in;
     }
 
@@ -304,13 +330,6 @@ abstract public class DvsFramer extends EventFilter2D {
     }
 
     /**
-     * @return the normalizeDVSForZsNullhop
-     */
-    public boolean isNormalizeDVSForZsNullhop() {
-        return normalizeDVSForZsNullhop;
-    }
-
-    /**
      * @return the normalizeFrame
      */
     public boolean isNormalizeFrame() {
@@ -323,14 +342,6 @@ abstract public class DvsFramer extends EventFilter2D {
     public void setNormalizeFrame(boolean normalizeFrame) {
         this.normalizeFrame = normalizeFrame;
         putBoolean("normalizeFrame", normalizeFrame);
-    }
-
-    /**
-     * @param normalizeDVSForZsNullhop the normalizeDVSForZsNullhop to set
-     */
-    public void setNormalizeDVSForZsNullhop(boolean normalizeDVSForZsNullhop) {
-        this.normalizeDVSForZsNullhop = normalizeDVSForZsNullhop;
-        putBoolean("normalizeDVSForZsNullhop", normalizeDVSForZsNullhop);
     }
 
     protected void checkActivationsFrame() {
@@ -573,6 +584,11 @@ abstract public class DvsFramer extends EventFilter2D {
                         filled = true;
                     }
                     break;
+                case AreaEvent:
+                    if (areaEventCountExposer != null && areaEventCountExposer.isExposed()) {
+                        filled = true;
+                    }
+                    break;
                 default:
                     setFilterEnabled(false);
                     log.warning("method " + timeSliceMethod + " not yet implemented, disabled filter");
@@ -580,22 +596,11 @@ abstract public class DvsFramer extends EventFilter2D {
             if (filled) {
                 normalizeFrame();
                 lastDvsFrame = this;
-                if (showFrames) { // 
-                    final DvsFramer.DvsFrame toRender = this;
-                    Runnable doShowImage = new Runnable() {
-                        public void run() {
-                            if (showFrames && lastDvsFrame != null /*&& lastDvsFrame.isFilled()*/) {
-                                lastDvsFrame.draw();
-                            }
-                        }
-                    };
-                    try {
-                        SwingUtilities.invokeAndWait(doShowImage);
-                    } catch (InterruptedException ex) {
-                        log.info("showing frame interruped");
-                    } catch (InvocationTargetException ex) {
-                        Logger.getLogger(DvsFramer.class.getName()).log(Level.SEVERE, null, ex);
-                    }
+                if (isShowFramesPreviewActive()) {
+                    final float[] pixmapCopy = Arrays.copyOf(pixmap, pixmap.length);
+                    final int w = width;
+                    final int h = height;
+                    SwingUtilities.invokeLater(() -> drawCopied(w, h, pixmapCopy));
                 }
                 getSupport().firePropertyChange(EVENT_NEW_FRAME_AVAILABLE, null, this); // TODO check if duplicated event fired
                 processDvsFrame(this);
@@ -730,7 +735,6 @@ abstract public class DvsFramer extends EventFilter2D {
             if (!normalizeFrame) {
                 return;
             }
-            final float zeroValue = getZeroCountPixelValue(), fullscale = 1 - zeroValue;
             // net trained gets 0-1 range inputs, so make our input so
             int n = eventSum.length;
             float sum = 0, var = 0, count = 0;
@@ -776,39 +780,36 @@ abstract public class DvsFramer extends EventFilter2D {
                     } else if (f < 0) {
                         f = 0;
                     }
-                    float v = normalizeDVSForZsNullhop ? (f - zeroValue) / fullscale : f;
-                    pixmap[i] = v;
+                    pixmap[i] = f;
                 }
             }
             sparsity = (float) (n - nonZeroCount) / n;
         }
 
         /**
-         * Draws the DVS frame into the imageDisplay in the JFrame
-         *
+         * Draws the DVS frame into the imageDisplay in the JFrame. Must be
+         * called on the EDT; prefer {@link DvsFramer#drawCopied(int, int, float[])}
+         * with a pixmap snapshot so the AE thread is not blocked.
          */
         public void draw() {
-            checkActivationsFrame();
-            if (imageDisplay == null) {
-                JPanel panel = new JPanel();
-                panel.setLayout(new BoxLayout(panel, BoxLayout.X_AXIS));
-                imageDisplay = ImageDisplay.createOpenGLCanvas();
-                imageDisplay.setBorderSpacePixels(10);
-                imageDisplay.setSize(200, 200);
-                panel.add(imageDisplay);
+            drawCopied(width, height, pixmap);
+        }
 
-                activationsFrame.getContentPane().add(panel);
-                activationsFrame.pack();
-                activationsFrame.setVisible(true);
-            }
-            imageDisplay.setImageSize(width, height);
-//            for(int x=0;x<width;x++){
-//                for(int y=0;y<height;y++){
-//                    imageDisplay.setPixmapGray(x, y, lastDvsFrame.getValueAtPixel(x, y));
-//                }
-//            }
-            imageDisplay.setPixmapFromGrayArray(pixmap);
-            imageDisplay.display();
+        /**
+         * Returns the raw signed/rectified event count histogram. Length is
+         * {@link #getNumPixels()}, indexed as {@code x + width * y}.
+         *
+         * @return the eventSum array, or null if not allocated
+         */
+        public int[] getEventSum() {
+            return eventSum;
+        }
+
+        /**
+         * Last event timestamp accumulated into this frame, in microseconds.
+         */
+        public int getLastTimestampUs() {
+            return lastTimestampUs;
         }
 
         /**
@@ -906,13 +907,80 @@ abstract public class DvsFramer extends EventFilter2D {
     }
 
     /**
+     * Whether the EventCountFrames ImageDisplay preview should exist.
+     * Subclasses can return false to drop the window (e.g. EventWindows mode).
+     */
+    protected boolean isShowFramesPreviewActive() {
+        return showFrames;
+    }
+
+    /**
+     * Disposes the showFrames ImageDisplay window so it can be recreated later.
+     */
+    protected void disposeShowFramesWindow() {
+        Runnable r = () -> {
+            if (activationsFrame != null) {
+                activationsFrame.dispose();
+                activationsFrame = null;
+            }
+            imageDisplay = null;
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
+    /**
+     * Draws a snapshot of a DVS frame on the EDT. Does not block the AE thread.
+     *
+     * @param width frame width
+     * @param height frame height
+     * @param pixmapCopy gray values 0-1, length width*height
+     */
+    protected void drawCopied(int width, int height, float[] pixmapCopy) {
+        if (!isShowFramesPreviewActive()) {
+            return;
+        }
+        checkActivationsFrame();
+        if (imageDisplay == null) {
+            JPanel panel = new JPanel();
+            panel.setLayout(new BoxLayout(panel, BoxLayout.X_AXIS));
+            imageDisplay = ImageDisplay.createOpenGLCanvas();
+            imageDisplay.setBorderSpacePixels(10);
+            imageDisplay.setSize(200, 200);
+            panel.add(imageDisplay);
+
+            activationsFrame.getContentPane().add(panel);
+            activationsFrame.pack();
+            activationsFrame.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowClosing(WindowEvent e) {
+                    setShowFrames(false);
+                }
+            });
+            activationsFrame.setVisible(true);
+        }
+        if (!activationsFrame.isVisible()) {
+            activationsFrame.setVisible(true);
+        }
+        imageDisplay.setImageSize(width, height);
+        imageDisplay.setPixmapFromGrayArray(pixmapCopy);
+        imageDisplay.repaint();
+    }
+
+    /**
      * @param showFrames the showFrames to set
      */
     public void setShowFrames(boolean showFrames) {
+        boolean old = this.showFrames;
+        this.showFrames = showFrames;
+        putBoolean("showFrames", showFrames);
         if (activationsFrame != null) {
             activationsFrame.setVisible(showFrames);
         }
-        this.showFrames = showFrames;
+        getSupport().firePropertyChange("showFrames", old, showFrames);
     }
 
     /**
@@ -926,13 +994,14 @@ abstract public class DvsFramer extends EventFilter2D {
      * @param timeSliceMethod the timeSliceMethod to set
      */
     public void setTimeSliceMethod(TimeSliceMethod timeSliceMethod) {
-        if (timeSliceMethod == TimeSliceMethod.AreaEvent) {
-            showWarningDialogInSwingThread("DvsFramer method " + timeSliceMethod + " not yet implemented, ignoring", "DvsFramer");
-            getSupport().firePropertyChange("timeSliceMethod", timeSliceMethod, this.timeSliceMethod);
-            return;
-        }
+        TimeSliceMethod old = this.timeSliceMethod;
         this.timeSliceMethod = timeSliceMethod;
         putString("timeSliceMethod", timeSliceMethod.toString());
+        if (areaEventCountExposer != null) {
+            areaEventCountExposer.setFilterEnabled(timeSliceMethod == TimeSliceMethod.AreaEvent);
+            areaEventCountExposer.resetAccumulation();
+        }
+        getSupport().firePropertyChange("timeSliceMethod", old, this.timeSliceMethod);
     }
 
     /**

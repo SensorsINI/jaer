@@ -10,6 +10,7 @@ import java.lang.reflect.Constructor;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -76,7 +77,7 @@ import net.sf.jaer.eventprocessing.TimeLimiter;
  * @see BasicEvent
  * @see BasicEvent#isFilteredOut()
  */
-public class EventPacket<E extends BasicEvent> implements /* EventPacketInterface<E>, */ Cloneable, Iterable<E> {
+public class EventPacket<E extends BasicEvent> implements /* EventPacketInterface<E>, */ Cloneable, Iterable<E>, TypedDataPacket {
 
     static final Logger log = Logger.getLogger(EventPacket.class.getName());
     /**
@@ -175,10 +176,78 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
      * @see net.sf.jaer.event.BasicEvent
      */
     public EventPacket(final Class<? extends BasicEvent> eventClass) {
+        this(eventClass, true);
+    }
+
+    /**
+     * @param allocateEvents false skips the default 64k fill ({@link #bare})
+     */
+    private EventPacket(final Class<? extends BasicEvent> eventClass, final boolean allocateEvents) {
         if (!BasicEvent.class.isAssignableFrom(eventClass)) { // Check if evenClass is a subclass of BasicEvent
             throw new Error("making EventPacket that holds " + eventClass + " but these are not assignable from BasicEvent");
         }
-        setEventClass(eventClass);
+        this.eventClass = (Class<E>) eventClass;
+        try {
+            eventConstructor = (Constructor<E>) eventClass.getConstructor();
+        } catch (final NoSuchMethodException e) {
+            EventPacket.log.warning("cannot get constructor for constructing Events for building EventPacket: exception=" + e.toString()
+                    + ", cause=" + e.getCause());
+        }
+        if (allocateEvents) {
+            initializeEvents();
+        } else {
+            elementData = (E[]) Array.newInstance(this.eventClass, 0);
+            capacity = 0;
+            size = 0;
+        }
+    }
+
+    /**
+     * Empty packet with no prefilled events. Used for suffix views and record copies.
+     */
+    public static <T extends BasicEvent> EventPacket<T> bare(final Class<T> eventClass) {
+        return new EventPacket<>(eventClass, false);
+    }
+
+    /**
+     * A packet whose {@code elementData} are the same event objects as
+     * {@code [fromIndex, size)}. Filtering {@code filteredOut} on the view
+     * changes the pooled events.
+     */
+    public EventPacket<E> viewFrom(final int fromIndex) {
+        if (fromIndex < 0 || fromIndex > size) {
+            throw new IndexOutOfBoundsException("fromIndex " + fromIndex + " size " + size);
+        }
+        final int n = size - fromIndex;
+        final EventPacket<E> view = EventPacket.bare(eventClass);
+        if (n == 0) {
+            return view;
+        }
+        view.elementData = Arrays.copyOfRange(elementData, fromIndex, size);
+        view.size = n;
+        view.capacity = n;
+        return view;
+    }
+
+    /**
+     * Deep copy that keeps {@code filteredOut} on both the source and the copy.
+     * {@link #appendCopyOfEvent} clears the source flag and must not be used for this.
+     */
+    public EventPacket<E> deepCopy() {
+        final EventPacket<E> dst = EventPacket.bare(eventClass);
+        if (size <= 0) {
+            return dst;
+        }
+        dst.allocate(size);
+        for (int i = 0; i < size; i++) {
+            final E src = elementData[i];
+            final E slot = dst.elementData[i];
+            if (src != null && slot != null) {
+                slot.copyFrom(src);
+            }
+        }
+        dst.size = size;
+        return dst;
     }
 
     /**
@@ -345,6 +414,10 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
 
     /**
      * Returns after initializing the iterator over input events of type <E>.
+     * Reuses one {@link InItr} (reset each call). Filters on the ViewLoop
+     * thread should use this. Rendering / OpenGL {@code for (E e : packet)} uses
+     * {@link #iterator()}, which allocates a separate iterator so it cannot
+     * share this cursor.
      *
      * @return an iterator that can iterate over the events that are NOT
      * filtered out.
@@ -459,8 +532,11 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
         @Override
         final public E nextOutput() {
             if (size >= capacity) {
-                enlargeCapacity();
-                // System.out.println("enlarged "+EventPacket.this);
+                if (!enlargeCapacity()) {
+                    // Hard cap / OOM: overwrite last slot so ViewLoop stays alive (NRV megapackets).
+                    elementData[capacity - 1].setFilteredOut(false);
+                    return elementData[capacity - 1];
+                }
             }
             elementData[size].setFilteredOut(false);
             return elementData[size++];
@@ -487,7 +563,11 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
         public void writeToNextOutput(final E event) {
             {
                 if (size >= capacity) {
-                    enlargeCapacity();
+                    if (!enlargeCapacity()) {
+                        event.setFilteredOut(false);
+                        elementData[capacity - 1] = event;
+                        return;
+                    }
                 }
                 // System.out.println("at position "+size+" wrote event "+event);
                 event.setFilteredOut(false);
@@ -499,11 +579,21 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
     /**
      * An iterator of type <E> over the input events. Skips events that are
      * filteredOut.
+     * <p>
+     * Each instance snapshots the backing array and size at {@link #reset()} so
+     * two consumers (ViewLoop renderer vs OpenGL display) can iterate the same
+     * packet without sharing a cursor. Concurrent {@link #enlargeCapacity()}
+     * replaces {@code elementData}; this iterator keeps the array it started
+     * with, so it does not throw {@link ArrayIndexOutOfBoundsException}.
      */
     public class InItr implements Iterator<E> {
 
         protected int cursor;
         protected boolean usingTimeout;
+        /** Backing array at reset; not the live {@code elementData} field. */
+        protected E[] iterationData;
+        /** {@code min(size, iterationData.length)} at reset. */
+        protected int iterationLimit;
 
         /**
          * Constructs a new instance of the InItr.
@@ -527,12 +617,24 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
 //                return false;
 //            }
 
-            while ((cursor < size) && (elementData[cursor] != null) && elementData[cursor].isFilteredOut()) {
+            final E[] data = iterationData;
+            if (data == null) {
+                return false;
+            }
+            final int limit = iterationLimit;
+            while (cursor < limit) {
+                final E ev = data[cursor];
+                if (ev == null) {
+                    cursor++;
+                    continue;
+                }
+                if (!ev.isFilteredOut()) {
+                    return true;
+                }
                 filteredOutCount++;
                 cursor++;
-            } // TODO can get null events here which causes null pointer exception; not clear how this is possible
-
-            return cursor < size;
+            }
+            return false;
         }
 
         /**
@@ -542,16 +644,27 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
          */
         @Override
         public E next() {
-            return elementData[cursor++];
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            return iterationData[cursor++];
         }
 
         /**
-         * Sets the pointer to zero to point to first event and sets the
-         * usingTimeout flag.
+         * Sets the pointer to zero to point to first event and snapshots the
+         * current backing array and size so later growth/swap cannot walk off
+         * the array.
          */
         public void reset() {
             cursor = 0;
             filteredOutCount=0;
+            iterationData = elementData;
+            if (iterationData == null) {
+                iterationLimit = 0;
+            } else {
+                final int sz = size;
+                iterationLimit = sz <= iterationData.length ? sz : iterationData.length;
+            }
 //            usingTimeout = timeLimitTimer==null?false:timeLimitTimer.isEnabled(); // timelimiter only used if timeLimitTimer is enabled
             // but flag to
             // check it it only set on packet reset
@@ -612,25 +725,59 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
     }
 
     /**
-     * Enlarges capacity by some factor, then copies all event references to the
-     * new packet
+     * Hard cap on packet capacity to avoid OutOfMemoryError when a runaway
+     * extractor/filter tries to materialize an entire APS frame as events.
+     * Sized to cover large live AE buffers (e.g. NRV ~4M) with headroom; callers
+     * that hit the cap must not kill {@code AEViewer.ViewLoop}.
      */
-    private void enlargeCapacity() {
+    public static final int MAX_CAPACITY = 8_388_608; // 2^23
+
+    private static final long CAPACITY_WARN_INTERVAL_MS = 2000;
+    private static volatile long lastCapacityWarnMs = 0;
+
+    /**
+     * Enlarges capacity by some factor, then copies all event references to the
+     * new packet.
+     *
+     * @return true if capacity grew; false if already at {@link #MAX_CAPACITY} or OOM
+     */
+    private boolean enlargeCapacity() {
         try {
-            EventPacket.log.info("enlarging capacity of " + this);
-            final int ncapacity = capacity * 2; // (capacity*3)/2+1;
+            if (capacity >= MAX_CAPACITY) {
+                warnCapacityCapped("at MAX_CAPACITY");
+                return false;
+            }
+            EventPacket.log.fine("enlarging capacity of " + this);
+            final int ncapacity = (int) Math.min((long) capacity * 2, MAX_CAPACITY);
+            if (ncapacity <= capacity) {
+                warnCapacityCapped("cannot grow past " + capacity);
+                return false;
+            }
             Object oldData[] = elementData;
             elementData = (E[]) Array.newInstance(eventClass, ncapacity);
             System.arraycopy(oldData, 0, elementData, 0, size);
             oldData = null;
-            // capacity still is old capacity and we have already filled it to there with new events, now fill
-            // in up to new capacity with new events
-            fillWithDefaultEvents(capacity, ncapacity);
+            // Fill every new slot. Use size (not the old capacity) so concurrent / partial
+            // growth never leaves nulls between size and the previous capacity.
+            fillWithDefaultEvents(size, ncapacity);
             capacity = ncapacity;
+            return true;
         } catch (final OutOfMemoryError e) {
             EventPacket.log.log(Level.WARNING, "{0}: could not enlarge packet capacity from {1}", new Object[]{e.toString(), capacity});
-            throw new ArrayIndexOutOfBoundsException(e.toString() + ":could not enlarge capacity from " + capacity);
+            return false;
         }
+    }
+
+    private void warnCapacityCapped(String detail) {
+        final long now = System.currentTimeMillis();
+        if (now - lastCapacityWarnMs < CAPACITY_WARN_INTERVAL_MS) {
+            return;
+        }
+        lastCapacityWarnMs = now;
+        EventPacket.log.warning(String.format(
+                "EventPacket capacity capped at MAX_CAPACITY=%d (size=%d, %s); truncating further outputs. "
+                        + "High-rate sensors: check AE buffer size / logging compression load.",
+                MAX_CAPACITY, size, detail));
     }
 
     /**
@@ -644,7 +791,13 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
         if (n <= capacity) {
             return;
         }
-        EventPacket.log.info("enlarging capacity of " + this + " to " + n + " events");
+        if (n > MAX_CAPACITY) {
+            EventPacket.log.severe(String.format(
+                    "allocate(%d) exceeds MAX_CAPACITY=%d for %s; clamping", n, MAX_CAPACITY, this));
+            allocate(MAX_CAPACITY);
+            return;
+        }
+        EventPacket.log.fine("enlarging capacity of " + this + " to " + n + " events");
         final int ncapacity = n; // (capacity*3)/2+1;
         Object oldData[] = elementData;
         elementData = (E[]) Array.newInstance(eventClass, ncapacity);
@@ -654,6 +807,34 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
         // in up to new capacity with new events
         fillWithDefaultEvents(size, ncapacity);
         capacity = ncapacity;
+    }
+
+    /**
+     * Exchange backing arrays with {@code other} (same event class). USB demux
+     * fills a private packet off the pool lock, then installs it here in O(1).
+     */
+    public void swapBackingStore(EventPacket<E> other) {
+        if (other == null) {
+            throw new NullPointerException("other");
+        }
+        if (other.eventClass != eventClass) {
+            throw new IllegalArgumentException("swapBackingStore requires the same event class");
+        }
+        final E[] tmpData = elementData;
+        final int tmpSize = size;
+        final int tmpCap = capacity;
+        elementData = other.elementData;
+        size = other.size;
+        capacity = other.capacity;
+        other.elementData = tmpData;
+        other.size = tmpSize;
+        other.capacity = tmpCap;
+        outputIterator = null;
+        inputIterator = null;
+        other.outputIterator = null;
+        other.inputIterator = null;
+        filteredOutCount = 0;
+        other.filteredOutCount = 0;
     }
 
     /**
@@ -682,7 +863,11 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
      */
     public void appendCopyOfEvent(final E event) {
         if (size >= capacity) {
-            enlargeCapacity();
+            if (!enlargeCapacity()) {
+                event.setFilteredOut(false);
+                elementData[capacity - 1].copyFrom(event);
+                return;
+            }
         }
         // System.out.println("at position "+size+" wrote event "+event);
         event.setFilteredOut(false);
@@ -876,12 +1061,18 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
     /**
      * Initializes and returns an iterator over elements of type <E>. This
      * iterator returns only events that are not filteredOut.
+     * <p>
+     * Returns a <em>new</em> iterator each call. Do not share
+     * {@link #inputIterator()} with the OpenGL thread: ViewLoop
+     * {@code AEChipRenderer.render} and {@code DisplayMethod.display} both
+     * for-each the last packet, and a single cursor races to
+     * {@code ArrayIndexOutOfBoundsException} (GitHub issue 60).
      *
      * @return an Iterator.
      */
     @Override
     public Iterator<E> iterator() {
-        return inputIterator();
+        return new InItr();
     }
 
     /**
@@ -891,6 +1082,44 @@ public class EventPacket<E extends BasicEvent> implements /* EventPacketInterfac
      */
     final public Class<E> getEventClass() {
         return eventClass;
+    }
+
+    /**
+     * jAER 3.0: uniform packet kind for this EventPacket. Inferred from
+     * {@link #eventClass} (e.g. {@link PolarityEvent} → {@link PacketType#POLARITY}).
+     */
+    @Override
+    public PacketType getPacketType() {
+        if (eventClass == null) {
+            return PacketType.POLARITY;
+        }
+        if (ExternalEvent.class.isAssignableFrom(eventClass)) {
+            return PacketType.SPECIAL;
+        }
+        if (PolarityEvent.class.isAssignableFrom(eventClass)) {
+            // ApsDvsEvent extends PolarityEvent — treat as polarity until purged
+            return PacketType.POLARITY;
+        }
+        if (eventClass.getName().contains("Ear") || eventClass.getName().contains("Cochlea")) {
+            return PacketType.EAR;
+        }
+        return PacketType.POLARITY;
+    }
+
+    @Override
+    public long getFirstTimestampUs() {
+        if (size == 0) {
+            return 0;
+        }
+        return getFirstTimestamp();
+    }
+
+    @Override
+    public long getLastTimestampUs() {
+        if (size == 0) {
+            return 0;
+        }
+        return getLastTimestamp();
     }
 
     /**

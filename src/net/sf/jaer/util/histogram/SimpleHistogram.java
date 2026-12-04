@@ -190,35 +190,61 @@ public class SimpleHistogram extends AbstractHistogram {
          */
         public int meanBin = 0;
         /**
-         * The maximum bin with any value in it. Persistent. Use reset() to
-         * reset to zero, which is needed when bogus value causes very high
-         * value to be stored for max value.
+         * Learned analog-floor bin (lowest occupied bin seen since {@link #reset()}).
+         * Grows downward. Used with {@link #maxNonZeroBin} as the measured DN
+         * full scale, not the ADC length.
+         */
+        public int minNonZeroBin = 0;
+        /**
+         * Learned analog-ceiling bin (highest occupied bin seen since
+         * {@link #reset()}). Grows upward.
          */
         public int maxNonZeroBin = 0;
         /**
-         * Fraction of values <10% of maxNonZeroBin
+         * True after at least one non-empty histogram has set
+         * {@link #minNonZeroBin}/{@link #maxNonZeroBin}.
+         */
+        private boolean analogRangeInitialized = false;
+
+        /**
+         * Install a learned analog DN range from the caller (needed because APS
+         * histograms are double-buffered and each has its own Statistics).
+         */
+        public void setLearnedAnalogRange(int minBin, int maxBin, boolean initialized) {
+            minNonZeroBin = minBin;
+            maxNonZeroBin = maxBin;
+            analogRangeInitialized = initialized;
+        }
+
+        public boolean isAnalogRangeInitialized() {
+            return analogRangeInitialized;
+        }
+        /**
+         * Fraction of current-frame samples in the low band of the learned
+         * analog range
          */
         public float fracLow = 0;
         /**
-         * Fraction of values >10% of maxNonZeroBin
+         * Fraction of current-frame samples in the high band of the learned
+         * analog range
          */
         public float fracHigh = 0;
 
         /**
-         * Upper boundary relative to entire range of collected values for
-         * counting values that are considered low
+         * Upper edge of the low band, as a fraction of the learned analog
+         * [minNonZeroBin, maxNonZeroBin] range
          */
         private float lowBoundary = 0.1f;
         /**
-         * Lower boundary relative to entire range of collected values for
-         * counting values that are considered high
+         * Lower edge of the high band, as a fraction of the learned analog
+         * [minNonZeroBin, maxNonZeroBin] range
          */
         private float highBoundary = .9f;
 
         // TODO add median stats
         public String toString() {
-            return String.format("Exposure statistics: nBins=%d maxCount=%.0f maxBin=%d meanBin=%d maxNonZeroBin=%d fracLow (<%%%2.0f)=%.2f fracHigh(>%%%2.0f)=%.2f",
-                    nBins, maxCount, maxBin, meanBin, maxNonZeroBin, lowBoundary * 100, fracLow, highBoundary * 100, fracHigh);
+            return String.format("Exposure statistics: nBins=%d maxCount=%.0f maxBin=%d meanBin=%d minNonZeroBin=%d maxNonZeroBin=%d fracLow (<%%%2.0f)=%.2f fracHigh(>%%%2.0f)=%.2f",
+                    nBins, maxCount, maxBin, meanBin, minNonZeroBin, maxNonZeroBin, lowBoundary * 100, fracLow, highBoundary * 100, fracHigh);
         }
 
         /**
@@ -232,7 +258,6 @@ public class SimpleHistogram extends AbstractHistogram {
             maxBin = 0;
             binSum = 0;
             weightedSum = 0;
-//        maxNonZeroBin=0; // DO NOT reset this statistic  because it marks the maximum signal that system can produce with bias values, etc
             for (int i = 0; i < nBins; i++) {
                 float v = histogram[i];
                 binSum += v;
@@ -241,44 +266,101 @@ public class SimpleHistogram extends AbstractHistogram {
                     maxBin = i;
                     maxCount = v;
                 }
-                if (v > 0) {
-                    if (i > maxNonZeroBin) {
-                        maxNonZeroBin = i;
-                    }
-                }
             }
 
             meanBin = 0;
             if (binSum <= 0) {
                 meanBin = nBins / 2;
                 maxBin = (int) meanBin;
-            } else {
-                meanBin = Math.round(weightedSum / binSum);
+                fracLow = 0;
+                fracHigh = 0;
+                return;
+            }
+            meanBin = Math.round(weightedSum / binSum);
+
+            // Ignore isolated hot/dead pixels when finding this frame's occupied DN span.
+            final float occupancy = Math.max(1f, 1e-4f * binSum);
+            int frameMin = -1, frameMax = -1;
+            for (int i = 0; i < nBins; i++) {
+                if (histogram[i] >= occupancy) {
+                    if (frameMin < 0) {
+                        frameMin = i;
+                    }
+                    frameMax = i;
+                }
+            }
+            if (frameMin < 0) {
+                for (int i = 0; i < nBins; i++) {
+                    if (histogram[i] > 0) {
+                        if (frameMin < 0) {
+                            frameMin = i;
+                        }
+                        frameMax = i;
+                    }
+                }
             }
 
-            int bin10 = Math.round(getLowBoundary() * maxNonZeroBin), bin90 = Math.round(getHighBoundary() * maxNonZeroBin);
-            float sum10 = 0, sum90 = 0;
+            // Expand learned analog floor/ceiling. Do not reset each frame: scoring against
+            // the current image's own min/max makes a bright low-contrast background look
+            // well-exposed relative to itself (HDR hold / overexposure).
+            if (frameMin >= 0) {
+                if (!analogRangeInitialized) {
+                    minNonZeroBin = frameMin;
+                    maxNonZeroBin = frameMax;
+                    analogRangeInitialized = true;
+                } else {
+                    if (frameMin < minNonZeroBin) {
+                        minNonZeroBin = frameMin;
+                    }
+                    if (frameMax > maxNonZeroBin) {
+                        maxNonZeroBin = frameMax;
+                    }
+                }
+            }
+
             fracLow = 0;
             fracHigh = 0;
-            if (binSum > 0) {
-                for (int i = 0; i <= bin10; i++) {
-                    sum10 += histogram[i];
-
+            final int analogRange = maxNonZeroBin - minNonZeroBin;
+            // Until dark and bright DNs have both been seen, the analog span is too
+            // narrow to use as full scale. Fall back to ADC midpoint only for that bootstrap.
+            if (analogRange < Math.max(4, nBins / 20)) {
+                if (meanBin > nBins / 2) {
+                    fracHigh = 1;
+                } else if (meanBin < nBins / 2) {
+                    fracLow = 1;
                 }
-                for (int i = bin90; i < maxNonZeroBin; i++) {
-                    sum90 += histogram[i];
-
-                }
-
-                fracLow = sum10 / binSum;
-                fracHigh = sum90 / binSum;
+                return;
             }
 
+            int binLow = minNonZeroBin + Math.round(getLowBoundary() * analogRange);
+            int binHigh = minNonZeroBin + Math.round(getHighBoundary() * analogRange);
+            if (binLow < minNonZeroBin) {
+                binLow = minNonZeroBin;
+            }
+            if (binHigh > maxNonZeroBin) {
+                binHigh = maxNonZeroBin;
+            }
+            if (binLow >= binHigh) {
+                if (meanBin >= (minNonZeroBin + maxNonZeroBin) / 2) {
+                    fracHigh = 1;
+                } else {
+                    fracLow = 1;
+                }
+                return;
+            }
+            float sumLow = 0, sumHigh = 0;
+            for (int i = minNonZeroBin; i <= binLow; i++) {
+                sumLow += histogram[i];
+            }
+            for (int i = binHigh; i <= maxNonZeroBin; i++) {
+                sumHigh += histogram[i];
+            }
+            fracLow = sumLow / binSum;
+            fracHigh = sumHigh / binSum;
         }
 
         /**
-         * Upper boundary relative to entire range of collected values for
-         * counting values that are considered low
+         * Upper edge of the low band, as a fraction of the measured DN range
          *
          * @return the lowBoundary
          */
@@ -287,8 +369,7 @@ public class SimpleHistogram extends AbstractHistogram {
         }
 
         /**
-         * Upper boundary relative to entire range of collected values for
-         * counting values that are considered low
+         * Upper edge of the low band, as a fraction of the measured DN range
          *
          * @param lowBoundary the lowBoundary to set
          */
@@ -297,8 +378,7 @@ public class SimpleHistogram extends AbstractHistogram {
         }
 
         /**
-         * Lower boundary relative to entire range of collected values for
-         * counting values that are considered high
+         * Lower edge of the high band, as a fraction of the measured DN range
          *
          * @return the highBoundary
          */
@@ -307,8 +387,7 @@ public class SimpleHistogram extends AbstractHistogram {
         }
 
         /**
-         * Lower boundary relative to entire range of collected values for
-         * counting values that are considered high
+         * Lower edge of the high band, as a fraction of the measured DN range
          *
          * @param highBoundary the highBoundary to set
          */
@@ -317,8 +396,12 @@ public class SimpleHistogram extends AbstractHistogram {
         }
 
         public void reset() {
+            minNonZeroBin = 0;
             maxNonZeroBin = 0;
+            analogRangeInitialized = false;
             maxCount = 0;
+            fracLow = 0;
+            fracHigh = 0;
         }
     }
 

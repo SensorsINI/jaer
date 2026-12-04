@@ -38,10 +38,13 @@ import com.jogamp.opengl.GLAutoDrawable;
 import com.jogamp.opengl.util.gl2.GLUT;
 
 import ch.unizh.ini.jaer.chip.cochlea.CochleaAMS1c.Biasgen.Scanner;
+import ch.unizh.ini.jaer.chip.retina.DVSUserControlPanel;
 import ch.unizh.ini.jaer.chip.util.externaladc.ADCHardwareInterfaceProxy;
 import ch.unizh.ini.jaer.chip.util.scanner.ScannerHardwareInterfaceProxy;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.UsbDevice;
+import net.sf.jaer.UsbDevices;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.biasgen.BiasgenHardwareInterface;
 import net.sf.jaer.biasgen.IPot;
@@ -62,6 +65,7 @@ import net.sf.jaer.graphics.FrameAnnotater;
 import net.sf.jaer.graphics.SpaceTimeEventDisplayMethod;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
+import net.sf.jaer.hardwareinterface.usb.USBInterface;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.CypressFX2;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.CypressFX2DVS128HardwareInterface;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.HasSyncEventOutput;
@@ -81,6 +85,10 @@ import net.sf.jaer.util.WarningDialogWithDontShowPreference;
  */
 @Description("Binaural AER silicon cochlea with 64 channels and 8 ganglion cells of two types per channel with many fixes to CochleaAMS1b")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
+@UsbDevices({
+    // Actual AMS1c board PID is 0x8406 (libusb); USBIO CypressFX2.PID_COCHLEAAMS is still 0x8405 (AMS1b-era).
+    @UsbDevice(vid = USBInterface.VID_THESYCON, pid = CochleaAMS1cHardwareInterface.PID)
+})
 public class CochleaAMS1c extends CochleaAMSNoBiasgen implements Observer, HasSyncEventOutput {
 
     final GLUT glut = new GLUT();
@@ -93,6 +101,7 @@ public class CochleaAMS1c extends CochleaAMSNoBiasgen implements Observer, HasSy
     /** Creates a new instance of CochleaAMS1c */
     public CochleaAMS1c() {
         super();
+        setDefaultPreferencesFileForFamily("CochleaAMS1c");
         addObserver(this); // we observe ourselves so that when AEViewer adds this chip it can call us back by notifying observers of the chip
         setBiasgen((ams1cbiasgen = new CochleaAMS1c.Biasgen(this)));
         getCanvas().setBorderSpacePixels(40);
@@ -726,7 +735,7 @@ public class CochleaAMS1c extends CochleaAMSNoBiasgen implements Observer, HasSy
             pane.addTab("Basic controls", basicTab = new CochleaAMS1cBasicPanel(CochleaAMS1c.this));      //creates a new basic (user friendly) panel
             pane.addTab("Expert controls", expertTab = new CochleaAMS1cControlPanel(CochleaAMS1c.this));  //creates a new expert panel with all biases
             panel.add(pane, BorderLayout.CENTER);
-            pane.setSelectedIndex(getPrefs().getInt("CochleaAMS1c.selectedBiasgenControlTab", 0));
+            DVSUserControlPanel.selectUserFriendlyTab(pane);
             pane.addMouseListener(new java.awt.event.MouseAdapter() {
 
             @Override

@@ -1,133 +1,171 @@
 /*
- * SceneStabilizer.java (formerly MotionCompensator)
+ * Steadicam.java (formerly SceneStabilizer / MotionCompensator)
  *
- * Created on March 8, 2006, 9:41 PM
- *
- * To change this template, choose Tools | Template Manager
- * and open the template in the editor.
- *
- *
- *Copyright 2006-2012 Tobi Delbruck, Inst. of Neuroinformatics, UNI-ETH Zurich
+ * Copyright 2006-2012 Tobi Delbruck, Inst. of Neuroinformatics, UNI-ETH Zurich
  */
 package net.sf.jaer.eventprocessing.filter;
 
+import java.awt.Color;
 import java.awt.Font;
+import java.awt.Point;
+import java.awt.event.MouseEvent;
 import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.util.ArrayList;
 import java.util.Iterator;
-import java.util.Observable;
-import java.util.Observer;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.logging.Level;
 
 import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
 import com.jogamp.opengl.GLAutoDrawable;
-
-import net.sf.jaer.Description;
-import net.sf.jaer.chip.AEChip;
-import net.sf.jaer.event.EventPacket;
-import net.sf.jaer.event.PolarityEvent;
-import net.sf.jaer.eventprocessing.FilterChain;
-import net.sf.jaer.graphics.AEViewer;
-import net.sf.jaer.graphics.FrameAnnotater;
-import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
-import net.sf.jaer.util.filter.HighpassFilter;
-import ch.unizh.ini.jaer.hardware.pantilt.PanTilt;
-import ch.unizh.ini.jaer.projects.minliu.PatchMatchFlow;
-import ch.unizh.ini.jaer.projects.minliu.Speedometer;
-import ch.unizh.ini.jaer.projects.rbodo.opticalflow.AbstractMotionFlowIMU;
-
 import com.jogamp.opengl.util.awt.TextRenderer;
+
+import ch.unizh.ini.jaer.chip.retina.DVXplorer;
 import eu.seebetter.ini.chips.DavisChip;
 import eu.seebetter.ini.chips.davis.imu.IMUSample;
-import java.awt.Point;
-import java.awt.event.MouseEvent;
-import java.util.concurrent.ArrayBlockingQueue;
-
+import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.Preferred;
+import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.ApsDvsEventPacket;
+import net.sf.jaer.event.BasicEvent;
+import net.sf.jaer.event.EventPacket;
+import net.sf.jaer.event.FramePacket;
+import net.sf.jaer.event.ImuPacket;
 import net.sf.jaer.event.OutputEventIterator;
+import net.sf.jaer.event.PacketType;
+import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEInputStream;
 import static net.sf.jaer.eventprocessing.EventFilter.log;
+import net.sf.jaer.eventprocessing.EventFilter2D;
 import net.sf.jaer.eventprocessing.EventFilter2DMouseAdaptor;
-import net.sf.jaer.graphics.AbstractAEPlayer;
+import net.sf.jaer.eventprocessing.FilterChain;
+import net.sf.jaer.graphics.AEViewer;
 import net.sf.jaer.graphics.ChipRendererDisplayMethodRGBA;
+import net.sf.jaer.graphics.FrameAnnotater;
+import net.sf.jaer.util.DrawGL;
+import net.sf.jaer.util.filter.HighpassFilter;
 
 /**
- * This "vestibular-ocular Steadicam" tries to compensate global image motion by
- * using vestibular and global motion metrics to redirect output events and
- * (optionally) also a mechanical pan-tilt unit, shifting them according to
- * motion of input. Three methods can be used 1) the global translational flow
- * computed from AbstractDirectionSelectiveFilter, or 2) the optical gyro
- * outputs from OpticalGyro, or 3) the integrated IMU on the camera if
- * available.
+ * Electronic SteadiCam: derotates global scene translation and rotation using
+ * the camera IMU rate gyros. Events (and optionally APS image rendering) are
+ * counter-transformed from integrated, high-pass-filtered pan/tilt/roll.
+ * <p>
+ * jAER 3.0 typed path: {@link #processImu} updates the transform;
+ * {@link #processPolarity} warps DVS events. {@code processImu} only
+ * <em>reads</em> samples and must return the same {@link ImuPacket}: live
+ * AEDAT-4 recording writes that instance after the filter chain. Legacy mixed
+ * {@link ApsDvsEventPacket} still supports {@code imuLagMs&gt;0} via an event FIFO.
  *
  * @author tobi
  */
-@Description("Compenstates global scene translation and rotation to stabilize scene like a SteadiCam, using built-in IMU or other methods of estimation of camera rotation.")
+@Description("Stabilizes/derotates the scene using the built-in IMU rate gyros (electronic SteadiCam)")
+@Help("""
+<html>
+<body>
+<h2>Steadicam</h2>
+<p>Electronic image stabilization: integrates the camera IMU <b>rate gyros</b>, high-pass
+filters pan/tilt/roll, and counter-warps DVS events (and optionally APS rendering) so a
+rotating/translating camera looks still. Needs a DAVIS, DVXplorer, or other chip
+that provides <code>IMUSample</code>s on a typed <code>ImuPacket</code> stream.</p>
+<p>Source paper:
+<a href="https://ieeexplore.ieee.org/document/6865714">Integration of dynamic vision sensor
+with inertial measurement unit for electronically stabilized event-based vision</a>
+(Delbruck, Villanueva &amp; Longinotti, <i>IEEE Int. Symp. Circuits and Systems (ISCAS)</i>,
+2014, pp.&nbsp;2636&ndash;2639).</p>
+<hr>
+<h3>How to use</h3>
+<ol>
+<li>Use a live camera or recording that includes IMU gyro samples.</li>
+<li>Hold the camera still for 1&ndash;2&nbsp;s and click <code>doZeroGyro</code> (averages
+<code>numCalibrationSamples</code> to subtract gyro bias). When that finishes, the
+transform snaps to identity. <code>doEraseGyroZero</code> clears the offset.</li>
+<li>Set <code>lensFocalLengthMm</code> to your lens so rotation maps to the correct number
+of pixels.</li>
+<li>Check <b>Enabled</b> and <code>electronicStabilizationEnabled</code> (turning
+stabilization on also resets the transform so the current scene is the pose).
+Use <code>showOverlay</code> for a green Steadicam ON/OFF label;
+<code>showGrid</code> / <code>showTransformRectangle</code> to judge residual motion.</li>
+</ol>
+<h3>Tuning</h3>
+<ul>
+<li><code>transformHighpassFilterTimeconstantMs</code> &mdash;
+relax the transform back to identity (longer keeps more of a slow pan).</li>
+<li><code>disableHighpassFilter</code> &mdash; skip the highpass and use raw
+integrated rate gyros (gyro bias then accumulates; use <code>doZeroGyro</code>
+and <code>transformResetLimitDegrees</code>).</li>
+<li><code>doSelectCenterOfRotation</code> then click the image if the optical center is not
+the array center; <code>doEraseCenterOfRotationSelection</code> restores the default.</li>
+<li><code>transformImageEnabled</code> &mdash; warp APS display only (pixel data in the
+packet are unchanged).</li>
+<li><code>transformResetLimitDegrees</code> &mdash; snap the transform to zero if pan/tilt
+grow too large. Hemisphere view raises this to at least 110&deg; and restores
+the previous value when disabled.</li>
+<li><code>hemisphereViewEnabled</code> &mdash; (Experimental) open a world-fixed
+<code>ImageDisplay</code> painted from DVS events. <code>hemisphereHorizontalFovDeg</code>
+(default 120&deg;) is the map width, from the camera HFOV (pinhole:
+focal length, pixel pitch, array width) up to 360&deg;. Vertical span
+follows the chip aspect ratio. <code>useHighpassedTransform</code> (default on) uses the high-passed
+vestibular pose as the stabilizer; off uses DC integrated gyros so looking
+around paints new pixels.
+Map width is <code>HFOV / atan(pitch/f)</code> pixels, height is width&times;sizeY/sizeX, capped at 2048.
+<code>hemisphereFadeTauMs</code> fades unused pixels toward the mode background.
+<code>hemisphereColorMode</code> <b>Gray</b> accumulates signed ON/OFF like the chip
+renderer; <b>RedGreen</b> accumulates ON green / OFF red.
+<code>colorScale</code> is events to full scale.
+<code>dontRenderMainDisplay</code> skips all AEViewer chip rendering (APS, DVS,
+IMU, markers) while the hemisphere is updated; the main canvas is a blank
+frame with an overlay naming this filter.</li>
+</ul>
+<p>This is not visual odometry: it only derotates IMU-measured rotation/translation of the
+camera, not scene motion.</p>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
-public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotater, Observer, PropertyChangeListener {
+public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotater, PropertyChangeListener {
 
-    /**
-     * Classes that compute camera rotationRad estimate based on scene shift and
-     * maybe rotationRad around the center of the scene.
-     */
-    public enum CameraRotationEstimator {
-
-        VORSensor, OpticalFlow, Speedometer
-    };
-    private CameraRotationEstimator cameraRotationEstimator = null; //PositionComputer.valueOf(get("positionComputer", "OpticalGyro"));
-//    private float gainTranslation = getFloat("gainTranslation", 1f);
-//    private float gainVelocity = getFloat("gainVelocity", 1);
-    private float gainPanTiltServos = getFloat("gainPanTiltServos", 1);
-    private boolean feedforwardEnabled = getBoolean("feedforwardEnabled", false);
-    private boolean panTiltEnabled = getBoolean("panTiltEnabled", false);
     private boolean electronicStabilizationEnabled = getBoolean("electronicStabilizationEnabled", true);
-//    private boolean vestibularStabilizationEnabled = getBoolean("vestibularStabilizationEnabled", false);
-    private Point2D.Float translation = new Point2D.Float();
-    private HighpassFilter filterX = new HighpassFilter(), filterY = new HighpassFilter(), filterRotation = new HighpassFilter();
     private boolean flipContrast = getBoolean("flipContrast", false);
     boolean evenMotion = true;
-    private FilterChain filterChain;
-    private boolean annotateEnclosedEnabled = getBoolean("annotateEnclosedEnabled", true);
-    private PanTilt panTilt = null;
-    ArrayList<TransformAtTime> transformList = new ArrayList(); // holds list of transforms over update times commputed by enclosed filter update callbacks
     private TransformAtTime lastTransform = null, imageTransform = null;
-//    private double[] angular, acceleration;
-    private float panRate = 0, tiltRate = 0, rollRate = 0; // in deg/sec
+    private float panRate = 0, tiltRate = 0, rollRate = 0; // deg/s
     private float panOffset = getFloat("panOffset", 0), tiltOffset = getFloat("tiltOffset", 0), rollOffset = getFloat("rollOffset", 0);
-//    private float upAccel = 0, rightAccel = 0, zAccel = 0; // in g in m/s^2
     private float panTranslationDeg = 0;
     private float tiltTranslationDeg = 0;
     private float rollDeg = 0;
     private float panDC = 0, tiltDC = 0, rollDC = 0;
     @Preferred
-    private float lensFocalLengthMm = getFloat("lensFocalLengthMm", 8.5f);
+    private float lensFocalLengthMm = getFloat("lensFocalLengthMm", 6.0f);
     HighpassFilter panTranslationFilter = new HighpassFilter();
     HighpassFilter tiltTranslationFilter = new HighpassFilter();
     HighpassFilter rollFilter = new HighpassFilter();
+    private static final float DEFAULT_TRANSFORM_HIGHPASS_TAU_MS = 3000f;
     @Preferred
-    private float highpassTauMsTranslation = getFloat("highpassTauMsTranslation", 1000);
-    @Preferred
-    private float highpassTauMsRotation = getFloat("highpassTauMsRotation", 1000);
+    private float transformHighpassFilterTimeconstantMs = getFloat("transformHighpassFilterTimeconstantMs",
+            DEFAULT_TRANSFORM_HIGHPASS_TAU_MS);
     float radPerPixel;
     private volatile boolean resetCalled = false;
     private int lastTransformUpdateTimestamp = 0;
+    /** Microsecond clock for {@link HighpassFilter} (int us). Not the MIPI/DVS tick. */
+    private long hpTimeUs = 0;
     private boolean initialized = false;
-    private boolean addTimeStampsResetPropertyChangeListener = false;
-    private int transformResetLimitDegrees = getInt("transformResetLimitDegrees", 45);
-    // deal with leftover IMU data after timestamps reset
+    private static final int HEMISPHERE_MIN_TRANSFORM_RESET_LIMIT_DEG = 110;
+    @Preferred
+    private int transformResetLimitDegrees = getInt("transformResetLimitDegrees", 30);
+    /** Prefs/user value restored when hemisphere view is turned off. */
+    private int transformResetLimitDegreesBeforeHemisphere = transformResetLimitDegrees;
     private static final int FLUSH_COUNT = 10;
     private int flushCounter = 0;
-    // calibration
-    private boolean calibrating = false; // used to flag calibration state
+    private boolean calibrating = false;
     private int calibrationSampleCount = 0;
-    private int NUM_CALIBRATION_SAMPLES_DEFAULT = 800; // 400 samples /sec
+    private static final int NUM_CALIBRATION_SAMPLES_DEFAULT = 800;
     protected int numCalibrationSamples = getInt("numCalibrationSamples", NUM_CALIBRATION_SAMPLES_DEFAULT);
     private CalibrationFilter panCalibrator, tiltCalibrator, rollCalibrator;
     TextRenderer imuTextRenderer = null;
@@ -135,90 +173,74 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
     private boolean showTransformRectangle = getBoolean("showTransformRectangle", true);
     @Preferred
     private boolean showGrid = getBoolean("showGrid", true);
-    // transform control
-    public boolean disableTranslation = getBoolean("disableTranslation", false);
-    public boolean disableRotation = getBoolean("disableRotation", false);
-    // array size vars, updated in update()
+    private boolean showOverlay = getBoolean("showOverlay", true);
+    private boolean disableHighpassFilter = getBoolean("disableHighpassFilter", false);
     private int sxm1;
     private int sym1;
     private int sx2, sy2;
     private boolean transformImageEnabled = getBoolean("transformImageEnabled", true);
     private int lastFrameNumber = 0;
     protected float imuLagMs = getFloat("imuLagMs", 0);
+    @Preferred
+    private boolean hemisphereViewEnabled = getBoolean("hemisphereViewEnabled", false);
+    private float hemisphereHorizontalFovDeg = getFloat("hemisphereHorizontalFovDeg", 120);
+    @Preferred
+    private float hemisphereFadeTauMs = getFloat("hemisphereFadeTauMs", 2000);
+    public enum HemisphereColorMode {
+        Gray, RedGreen
+    }
+    private HemisphereColorMode hemisphereColorMode = HemisphereColorMode.valueOf(getString("hemisphereColorMode", HemisphereColorMode.Gray.name()));
+    @Preferred
+    private int colorScale = getInt("colorScale", 16);
+    @Preferred
+    private boolean useHighpassedTransform = getBoolean("useHighpassedTransform", true);
+    private boolean dontRenderMainDisplay = getBoolean("dontRenderMainDisplay", true);
+    /** Overlay text while {@link #dontRenderMainDisplay} skips AEViewer chip rendering. */
+    private static final String SKIP_MAIN_DISPLAY_OVERLAY
+            = "Rendering paused by Steadicam\ndontRenderMainDisplay (hemisphere view)";
+    /** Built in {@link #initFilter()} if hemisphere is on, else on first enable. */
+    private SteadicamHemisphereView hemisphereView;
 
     ApsDvsEventPacket outputPacket = null;
     private Point centerOfRotation = null;
     private boolean centerOfRotationSelectionPending = false;
-    private AbstractMotionFlowIMU flowEstimator = null;
-    private Speedometer speedometer = null;
     private boolean rewindFlg;
-    private int resetTimestamp = 0;
 
-    /**
-     * Creates a new instance of SceneStabilizer
-     */
     public Steadicam(AEChip chip) {
         super(chip);
-        filterChain = new FilterChain(chip);
-        chip.addObserver(this); // to get pixel array size updates
-        addObserver(this); // we append ourselves as observer so that our update() can be called during packet iteration periodically according to global FilterFrame update interval settting
+        initFilter();
+        String transform = "2. Transform", display = "3. Display", imu = "4. IMU", inpaint = "5. Hemisphere Inpainting", steadicam_section = "1. Steadicam";
 
-        try {
-            cameraRotationEstimator = CameraRotationEstimator.valueOf(getString("positionComputer", "VORSensor"));
-        } catch (IllegalArgumentException e) {
-            log.warning("bad preference " + getString("positionComputer", "VORSensor") + " for preferred PositionComputer, choosing default VORSensor");
-            cameraRotationEstimator = CameraRotationEstimator.VORSensor;
-            putString("positionComputer", "VORSensor");
-        }
-
-        setCameraRotationEstimator(cameraRotationEstimator); // init filter enabled states
-        initFilter(); // init filters for motion compensation
-        String transform = "Transform", pantilt = "Pan-Tilt", display = "Display", imu = "IMU";
-
-        setPropertyTooltip("cameraRotationEstimator", "<html>Specifies which method is used to measure camera rotation"
-                + "<ul>"
-                + "<li> VORSensor: use the built in IMU rate gyros"
-                + "<li> OpticalFlow: use a prior optical flow filter that is subclass of AbstractMotionFlowIMU"
-                + "<li> Speedometer: use a prior Speedometer filter that lets user manually measure the flow"
-                + "</ul>"
-                + "</html");
-//        setPropertyTooltip(pantilt, "gainTranslation", "gain applied to measured scene translation to affect electronic or mechanical output");
-//        setPropertyTooltip(pantilt, "gainVelocity", "gain applied to measured scene velocity times the weighted-average cluster aqe to affect electronic or mechanical output");
-//        setPropertyTooltip(pantilt, "gainPanTiltServos", "gain applied to translation for pan/tilt servo values");
-        setPropertyTooltip("feedforwardEnabled", "enables optical flow motion computation on stabilized output of filter rather than input (only during use of DirectionSelectiveFilter)");
-        setPropertyTooltip(pantilt, "panTiltEnabled", "enables use of pan/tilt servos for camera");
-        setPropertyTooltip("electronicStabilizationEnabled", "stabilize by shifting events according to the PositionComputer");
-        setPropertyTooltip(display, "flipContrast", "flips contrast of output events depending on x*y sign of motion - should maintain colors of edges");
-//        setPropertyTooltip("cornerFreqHz", "sets highpass corner frequency in Hz for stabilization - frequencies smaller than this will not be stabilized and transform will return to zero on this time scale");
-        setPropertyTooltip(display, "annotateEnclosedEnabled", "showing tracking or motion filter output annotation of output, for setting up parameters of enclosed filters");
-//        setPropertyTooltip(transform, "opticalGyroTauLowpassMs", "lowpass filter time constant in ms for optical gyro camera rotation measure");
-//        setPropertyTooltip(transform, "opticalGyroRotationEnabled", "enables rotation in transform");
-        setPropertyTooltip(transform, "vestibularStabilizationEnabled", "use the gyro/accelometer to provide transform");
-        setPropertyTooltip(imu, "zeroGyro", "zeros the gyro output. Sensor should be stationary for period of 1-2 seconds during zeroing");
+        setPropertyTooltip(steadicam_section, "electronicStabilizationEnabled",
+                "stabilize by shifting events according to IMU gyros; turning on resets the transform to the current pose");
+        setPropertyTooltip(display, "flipContrast", "flips contrast of output events depending on direction of motion");
+        setPropertyTooltip(imu, "zeroGyro",
+                "zeros the gyro output; keep sensor still for 1–2 s; when finished the transform resets to identity");
         setPropertyTooltip(imu, "eraseGyroZero", "Erases the gyro zero values");
-        setPropertyTooltip(imu, "numCalibrationSamples", "Number of calibration samples from IMU to average for offset correction");
-        setPropertyTooltip(transform, "transformImageEnabled", "Transforms rendering of the APS image (note that the APS image data is unaffected; this is only for demo purposes)");
+        setPropertyTooltip(imu, "numCalibrationSamples", "Number of IMU samples to average for offset correction");
+        setPropertyTooltip(transform, "transformImageEnabled", "Warps APS image rendering (display only; APS data unchanged)");
+        setPropertyTooltip(transform, "transformHighpassFilterTimeconstantMs",
+                "highpass time constant (ms) relaxing pan/tilt/roll transform to zero");
+        setPropertyTooltip(transform, "lensFocalLengthMm", "lens focal length (mm) for scaling rotation to pixels");
+        setPropertyTooltip(transform, "transformResetLimitDegrees", "reset transform to 0 if pan/tilt exceed this many degrees (hemisphere view forces at least 110° and restores the previous value when disabled)");
+        setPropertyTooltip(display, "showTransformRectangle", "show the red transform rectangle and cross hairs");
+        setPropertyTooltip(display, "showGrid", "show a grid to judge stabilization");
+        setPropertyTooltip(display, "showOverlay", "show green Steadicam ON/OFF overlay");
+        setPropertyTooltip(transform, "disableHighpassFilter",
+                "skip highpass: warp with integrated rate gyros (bias accumulates); turning on/off resets the transform");
+        setPropertyTooltip(transform, "selectCenterOfRotation", "click on the image to set center of rotation");
+        setPropertyTooltip(transform, "eraseCenterOfRotationSelection", "reset center of rotation to image center");
+        setPropertyTooltip(imu, "imuLagMs", "IMU lag (ms); >0 uses event FIFO on legacy mixed packets only");
+        setPropertyTooltip(inpaint, "hemisphereViewEnabled", "show world-fixed hemisphere ImageDisplay (horizontal FOV × chip aspect) painted from DVS + IMU pose");
+        setPropertyTooltip(inpaint, "hemisphereHorizontalFovDeg", "inpaint map horizontal FOV (deg); min is this camera's pinhole HFOV, max 360");
+        setPropertyTooltip(inpaint, "useHighpassedTransform", "if selected, inpaint with high-passed pan/tilt/roll (same as stabilizer); if not, use DC integrated gyros");
+        setPropertyTooltip(inpaint, "hemisphereFadeTauMs", "hemisphere pixel fade time constant (ms) toward background");
+        setPropertyTooltip(inpaint, "hemisphereColorMode", "Gray: signed ON/OFF accumulation around mid-gray; RedGreen: accumulate ON green / OFF red from black");
+        setPropertyTooltip(inpaint, "colorScale", "events to go full scale (Gray ±0.5 or RedGreen 0→1), as in ChipRenderer");
+        setPropertyTooltip(inpaint, "clearHemisphere", "clear the hemisphere inpaint map to the background");
+        setPropertyTooltip(inpaint, "dontRenderMainDisplay", "skip all AEViewer chip rendering (APS/DVS/IMU/markers) while the hemisphere is painted; blank canvas overlay names this filter");
 
-//        setPropertyTooltip("sampleIntervalMs", "sensor sample interval in ms, min 4ms, powers of two, e.g. 4,8,16,32...");
-        setPropertyTooltip(transform, "highpassTauMsTranslation", "highpass filter time constant in ms to relax transform back to zero for translation (pan, tilt) components");
-        setPropertyTooltip(transform, "highpassTauMsRotation", "highpass filter time constant in ms to relax transform back to zero for rotation (roll) component");
-        setPropertyTooltip(transform, "lensFocalLengthMm", "sets lens focal length in mm to adjust the scaling from camera rotation to pixel space");
-        setPropertyTooltip(imu, "zeroGyro", "zeros the gyro output. Sensor should be stationary for period of 1-2 seconds during zeroing");
-        setPropertyTooltip(imu, "eraseGyroZero", "Erases the gyro zero values");
-        setPropertyTooltip(transform, "transformResetLimitDegrees", "If transform translations exceed this limit in degrees the transform is automatically reset to 0");
-        setPropertyTooltip(display, "showTransformRectangle", "Disable to not show the red transform square and red cross hairs");
-        setPropertyTooltip(display, "showGrid", "Enabled to show a grid to allow judging the degree of stabilization");
-        setPropertyTooltip(transform, "disableRotation", "Disables rotational part of transform");
-        setPropertyTooltip(transform, "disableTranslation", "Disables translations part of transform");
-        setPropertyTooltip(transform, "selectCenterOfRotation", "Select during mouse movement the center of rotation (to try out stabilization), then confirm with mouse click on the image the actual center of rotation (COR)");
-        setPropertyTooltip(transform, "eraseCenterOfRotationSelection", "Clear center of rotation to reset it back to center of image");
-        setPropertyTooltip(imu, "imuLagMs", "absolute delay/lag of IMU in ms; from Invense datasheet this delay is specified as 1.8ms; by default is set to 0ms to reduce memory pushes/pulls");
-
-        rollFilter.setTauMs(highpassTauMsRotation);
-        panTranslationFilter.setTauMs(highpassTauMsTranslation);
-        tiltTranslationFilter.setTauMs(highpassTauMsTranslation);
-        filterX.setTauMs(highpassTauMsTranslation);
-        filterY.setTauMs(highpassTauMsTranslation);
+        applyTransformHighpassTau();
         panCalibrator = new CalibrationFilter();
         tiltCalibrator = new CalibrationFilter();
         rollCalibrator = new CalibrationFilter();
@@ -229,182 +251,204 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
             centerOfRotation = new Point(corx, cory);
             log.info("loaded from preferences centerOfRotation=" + centerOfRotation);
         }
-        setEnclosedFilterChain(filterChain);
-
+        updateHemisphereVisibility();
+        updateSkipMainDisplay();
+        applyHemisphereTransformLimit();
     }
 
-//    int lastImuTs=0; // debug
     @Override
-    synchronized public EventPacket filterPacket(EventPacket in) { // TODO completely rework this code because IMUSamples are part of the packet now!
+    public boolean accepts(PacketType type) {
+        return type == PacketType.POLARITY || type == PacketType.FRAME || (type != null && type.isImu());
+    }
+
+    @Override
+    /** Reads gyros; does not rewrite sample timestamps or replace the packet. */
+    synchronized public ImuPacket processImu(ImuPacket in) {
+        if (!isFilterEnabled() || (!electronicStabilizationEnabled && !hemisphereViewEnabled) || in == null) {
+            return in;
+        }
+        for (int i = 0; i < in.getSize(); i++) {
+            IMUSample s = in.get(i);
+            if (s == null) {
+                continue;
+            }
+            lastTransform = updateTransform(s);
+            maybeApplyImageTransform();
+        }
+        return in;
+    }
+
+    @Override
+    synchronized public EventPacket filterPacket(EventPacket in) {
+        if (in instanceof ApsDvsEventPacket) {
+            return filterPacketLegacyMixed((ApsDvsEventPacket) in);
+        }
+        return stabilizePolarityPacket(in);
+    }
+
+    @Override
+    synchronized public EventPacket<? extends BasicEvent> processPolarity(EventPacket<? extends BasicEvent> in) {
+        return stabilizePolarityPacket(in);
+    }
+
+    @Override
+    public FramePacket processFrame(FramePacket in) {
+        return in;
+    }
+
+    private void maybeApplyImageTransform() {
+        if (shouldSkipMainDisplayRender() || !transformImageEnabled || lastTransform == null
+                || !(chip instanceof DavisChip)
+                || chip.getAeViewer() == null || chip.getCanvas() == null
+                || !(chip.getCanvas().getDisplayMethod() instanceof ChipRendererDisplayMethodRGBA)) {
+            return;
+        }
+        DavisChip apsDvsChip = (DavisChip) chip;
+        int frameStartTimestamp = apsDvsChip.getFrameExposureStartTimestampUs();
+        int frameEndTimestamp = apsDvsChip.getFrameExposureEndTimestampUs();
+        int frameCounter = apsDvsChip.getFrameCount();
+        if (frameEndTimestamp >= frameStartTimestamp && lastTransform.timestamp >= frameEndTimestamp && frameCounter > lastFrameNumber) {
+            imageTransform = lastTransform;
+            lastFrameNumber = frameCounter;
+            ChipRendererDisplayMethodRGBA displayMethod = (ChipRendererDisplayMethodRGBA) chip.getCanvas().getDisplayMethod();
+            // Display GL is CCW-positive; rotationRad is CW (camera / IMU convention).
+            displayMethod.setImageTransform(lastTransform.translationPixels, -lastTransform.rotationRad);
+        }
+    }
+
+    private EventPacket stabilizePolarityPacket(EventPacket in) {
+        sx2 = chip.getSizeX() / 2;
+        sy2 = chip.getSizeY() / 2;
+        int corx = centerOfRotation == null ? this.sx2 : centerOfRotation.x;
+        int cory = centerOfRotation == null ? this.sy2 : centerOfRotation.y;
+        sxm1 = chip.getSizeX() - 1;
+        sym1 = chip.getSizeY() - 1;
+
+        if (hemisphereActive()) {
+            paintHemisphere(in, corx, cory);
+        }
+
+        if (electronicStabilizationEnabled && lastTransform != null) {
+            for (Object o : in) {
+                if (o instanceof PolarityEvent) {
+                    applyTransform((PolarityEvent) o, corx, cory);
+                }
+            }
+        }
+        if (rewindFlg) {
+            initialized = false;
+            rewindFlg = false;
+        }
+        return in;
+    }
+
+    private void paintHemisphere(EventPacket in, int corx, int cory) {
+        if (!hemisphereActive() || in == null) {
+            return;
+        }
+        ensureHemisphereView();
+        hemisphereView.setCenterOfRotation(corx, cory);
+        setHemispherePose();
+        if (in.getSize() > 0) {
+            hemisphereView.fade(in.getLastTimestamp(), hemisphereFadeTauMs);
+        }
+        for (Object o : in) {
+            if (o instanceof PolarityEvent) {
+                hemisphereView.paint((PolarityEvent) o);
+            }
+        }
+        hemisphereView.displayRepaint();
+    }
+
+    private void applyTransform(PolarityEvent be, int corx, int cory) {
+        int nx = be.x - corx, ny = be.y - cory;
+        // Clockwise about +Z (y up), same sign as getGyroRollZ() / TransformAtTime.
+        // Camera CW makes the scene appear CCW; this warp derotates it.
+        be.x = (short) ((((lastTransform.cosAngle * nx) + (lastTransform.sinAngle * ny)) + lastTransform.translationPixels.x) + corx);
+        be.y = (short) (((-(lastTransform.sinAngle * nx) + (lastTransform.cosAngle * ny)) + lastTransform.translationPixels.y) + cory);
+        be.address = chip.getEventExtractor().getAddressFromCell(be.x, be.y, be.getType());
+        if ((be.x > sxm1) || (be.x < 0) || (be.y > sym1) || (be.y < 0)) {
+            be.setFilteredOut(true);
+        } else {
+            be.setFilteredOut(false);
+        }
+        if (flipContrast && evenMotion) {
+            be.type = (byte) (1 - be.type);
+            be.polarity = be.polarity == PolarityEvent.Polarity.On ? PolarityEvent.Polarity.Off : PolarityEvent.Polarity.On;
+        }
+    }
+
+    /** Legacy mixed APS+DVS+IMU packet path (supports imuLagMs FIFO). */
+    private EventPacket filterPacketLegacyMixed(ApsDvsEventPacket in) {
         if (outputPacket == null) {
             outputPacket = new ApsDvsEventPacket(in.getEventClass());
         }
-        transformList.clear(); // empty list of transforms to be applied
-        // The call to enclosed filters issues callbacks to us periodically via updates that fills transform list, in case of enclosed filters.
-        // this is not the case when using integrated IMU which generates IMUSamples in the event stream.
-        getEnclosedFilterChain().filterPacket(in);
-//        System.outputPacket.println("new steadicam input packet "+in);
-        if (electronicStabilizationEnabled) {
-            Point2D.Float flowVelocity = null;
-            // here we stabilize by using the measured camera rotationRad to counter-transform the events
-            // transform events in place, no need to copy to output packet
-//            checkOutputPacketEventType(in);
-//            OutputEventIterator outItr = getOutputPacket().outputIterator();// the transformed events output packet
-            // TODO compute evenMotion boolean from opticalGyro
-            Iterator<TransformAtTime> transformItr = transformList.iterator(); // this list is filled by the enclosed filters
-//            int i=-1;
-            sx2 = chip.getSizeX() / 2;
-            sy2 = chip.getSizeY() / 2;
-            int corx = centerOfRotation == null ? this.sx2 : centerOfRotation.x;
-            int cory = centerOfRotation == null ? this.sy2 : centerOfRotation.y;
-            sxm1 = chip.getSizeX() - 1;
-            sym1 = chip.getSizeY() - 1;
+        if (!isFilterEnabled() || (!electronicStabilizationEnabled && !hemisphereViewEnabled)) {
+            return in;
+        }
+        sx2 = chip.getSizeX() / 2;
+        sy2 = chip.getSizeY() / 2;
+        int corx = centerOfRotation == null ? this.sx2 : centerOfRotation.x;
+        int cory = centerOfRotation == null ? this.sy2 : centerOfRotation.y;
+        sxm1 = chip.getSizeX() - 1;
+        sym1 = chip.getSizeY() - 1;
 
-            OutputEventIterator outItr = outputPacket.outputIterator();
-            if (!(in instanceof ApsDvsEventPacket)) {
-                log.warning("input packet is not an ApsDvsEventPacket, disabling filter");
-                setFilterEnabled(false);
+        if (hemisphereActive()) {
+            ensureHemisphereView();
+            hemisphereView.setCenterOfRotation(corx, cory);
+            setHemispherePose();
+            if (in.getSize() > 0) {
+                hemisphereView.fade(in.getLastTimestamp(), hemisphereFadeTauMs);
+            }
+        }
+
+        OutputEventIterator outItr = outputPacket.outputIterator();
+        Iterator itr = in.fullIterator();
+        while (itr.hasNext()) {
+            Object o = itr.next();
+            if (o == null) {
+                log.warning("null event passed in, returning input packet");
                 return in;
             }
-            ApsDvsEventPacket in2 = (ApsDvsEventPacket) in;
-            Iterator itr = in2.fullIterator();
-            while (itr.hasNext()) {
-                Object o = itr.next();
-                if (o == null) {
-                    log.warning("null event passed in, returning input packet");
-                    return in;
+            ApsDvsEvent ev = (ApsDvsEvent) o;
+            if (ev.isImuSample()) {
+                lastTransform = updateTransform(ev.getImuSample());
+                maybeApplyImageTransform();
+                if (hemisphereActive()) {
+                    setHemispherePose();
                 }
-//                i++;
-
-                ApsDvsEvent ev = (ApsDvsEvent) o;
-                switch (cameraRotationEstimator) {
-                    case VORSensor:
-                        if (ev.isImuSample()) {
-                            IMUSample s = ev.getImuSample(); // because of imuLagMs this IMU sample should actually be applied to samples from the past
-                            // to achieve this backwards application of the IMU samples we hold the older events in a FIFO and pop events from the FIFO until 
-                            // the event timestamp catches up to the current IMUSample timestamp - imuLagMs.
-
-//                            System.out.println("steadicam dt IMU="+(s.getTimestampUs()-lastImuTs));
-//                            lastImuTs=s.getTimestampUs();
-                            lastTransform = updateTransform(s);
-                            if (transformImageEnabled && lastTransform != null && chip instanceof DavisChip && chip.getAeViewer() != null && chip.getCanvas() != null && chip.getCanvas().getDisplayMethod() instanceof ChipRendererDisplayMethodRGBA) {
-                                DavisChip apsDvsChip = (DavisChip) chip;
-                                int frameStartTimestamp = apsDvsChip.getFrameExposureStartTimestampUs();
-                                int frameEndTimestamp = apsDvsChip.getFrameExposureEndTimestampUs();
-                                int frameCounter = apsDvsChip.getFrameCount();
-                                if (frameEndTimestamp >= frameStartTimestamp && lastTransform.timestamp >= frameEndTimestamp && frameCounter > lastFrameNumber) {
-                                    // if a frame has been read outputPacket, then save the last transform to apply to rendering this frame
-                                    imageTransform = lastTransform;
-                                    lastFrameNumber = frameCounter; // only set transfrom once per frame, as soon as we have a tranform for it.
-                                    ChipRendererDisplayMethodRGBA displayMethod = (ChipRendererDisplayMethodRGBA) chip.getCanvas().getDisplayMethod(); // TODO not ideal (tobi)
-                                    displayMethod.setImageTransform(lastTransform.translationPixels, lastTransform.rotationRad);
-                                    // immediately set this to be the transform, assuming that next rendering cycle will draw this new frame
-                                }
-                            }
-//                            pushEvent(ev);
-//                            continue; // next event
-                        }
-                        pushEvent(ev);
-//                System.outputPacket.print(">");
-
-                        ApsDvsEvent be = null;
-                        while ((be = peekEvent()) != null && (be.timestamp <= ev.timestamp - imuLagMs * 1000 || be.timestamp > ev.timestamp)) {
-                            be = popEvent();
-//                    System.outputPacket.print("<");
-                            if (!(be.isImuSample())) {
-                                if (lastTransform != null) {
-
-                                    // apply transform Re+T. First center events from middle of array at 0,0, then transform, then move them back to their origin
-                                    int nx = be.x - corx, ny = be.y - cory;
-                                    be.x = (short) ((((lastTransform.cosAngle * nx) - (lastTransform.sinAngle * ny)) + lastTransform.translationPixels.x) + corx);
-                                    be.y = (short) (((lastTransform.sinAngle * nx) + (lastTransform.cosAngle * ny) + lastTransform.translationPixels.y) + cory);
-                                    be.address = chip.getEventExtractor().getAddressFromCell(be.x, be.y, be.getType()); // so event is logged properly to disk
-                                }
-
-                                if ((be.x > sxm1) || (be.x < 0) || (be.y > sym1) || (be.y < 0)) {
-                                    be.setFilteredOut(true); // TODO this gradually fills the packet with filteredOut events, which are never seen afterwards because the iterator filters them outputPacket in the reused packet.
-                                    continue; // discard events outside chip limits for now, because we can't render them presently, although they are valid events
-                                } else {
-                                    be.setFilteredOut(false);
-                                }
-                                // deal with flipping contrast of output event depending on direction of motion, to make things appear the same regardless of camera rotationRad
-
-                                if (flipContrast) {
-                                    if (evenMotion) {
-                                        be.type = (byte) (1 - be.type); // don't let contrast flip when direction changes, try to stabilze contrast  by flipping it as well
-                                        be.polarity = be.polarity == PolarityEvent.Polarity.On ? PolarityEvent.Polarity.Off : PolarityEvent.Polarity.On;
-                                    }
-                                }
-                            }
-                            outItr.nextOutput().copyFrom(be);
-
-                        }
-
-                        break;
-                    case Speedometer:
-                    case OpticalFlow:
-                        if (cameraRotationEstimator == CameraRotationEstimator.Speedometer) {
-                            flowVelocity = speedometer.getVelocity();
-                        } else {
-                            flowVelocity = flowEstimator.getMotionFlowStatistics().getGlobalMotion().getGlobalFlowVelocityPps();
-                        }
-
-                        // when we measure the flow, then we can directly use it to shift the event according to the flow and the time since reset
-                        // i.e., we don't need to do all the filtering and trigonometry of the IMU method
-                        if (resetCalled) {
-                            resetTimestamp = ev.timestamp;
-//                            filterX.reset();
-//                            filterY.reset();
-                            resetCalled = false;
-                        }
-                        float dtS = (ev.timestamp - resetTimestamp) * 1e-6f;
-                        float xShift = dtS * flowVelocity.x,
-                         yShift = dtS * flowVelocity.y;
-
-                        xShift = filterX.filter(xShift, ev.timestamp);
-                        yShift = filterX.filter(yShift, ev.timestamp);
-
-                        ev.x -= xShift;
-                        ev.y -= yShift;
-                        if ((ev.x > sxm1) || (ev.x < 0) || (ev.y > sym1) || (ev.y < 0)) {
-                            ev.setFilteredOut(true); // TODO this gradually fills the packet with filteredOut events, which are never seen afterwards because the iterator filters them outputPacket in the reused packet.
-                            continue; // discard events outside chip limits for now, because we can't render them presently, although they are valid events
-                        } else {
-                            ev.setFilteredOut(false);
-                        }
-                        outItr.nextOutput().copyFrom(ev);
-
-                        break;
-                    default:
-                        lastTransform = transformItr.next();
+            }
+            pushEvent(ev);
+            ApsDvsEvent be;
+            while ((be = peekEvent()) != null && (be.timestamp <= ev.timestamp - imuLagMs * 1000 || be.timestamp > ev.timestamp)) {
+                be = popEvent();
+                if (!be.isImuSample()) {
+                    if (hemisphereActive()) {
+                        hemisphereView.paint(be);
+                    }
+                    if (electronicStabilizationEnabled && lastTransform != null) {
+                        applyTransform(be, corx, cory);
+                    }
+                    if (be.isFilteredOut()) {
+                        continue;
+                    }
                 }
-
-            } // event iterator
-
-            if (rewindFlg) {
-                initialized = false;
-                rewindFlg = false;
+                outItr.nextOutput().copyFrom(be);
             }
-        } // electronicStabilizationEnabled
-
-        if (isPanTiltEnabled()) { // mechanical pantilt
-            try {
-                // mechanical pantilt
-                // assume that pan of 1 takes us 180 degrees and that the sensor has 45 deg FOV,
-                // then 1 pixel will require only 45/180/size pan
-                final float factor = (float) (chip.getPixelWidthUm() / 1000 / lensFocalLengthMm / Math.PI);
-                panTilt.setPanTiltValues(.5f - (translation.x * getGainPanTiltServos() * factor), .5f + (translation.y * getGainPanTiltServos() * factor));
-            } catch (HardwareInterfaceException ex) {
-                log.warning("setting pantilt: " + ex);
-                panTilt.close();
-            }
+        }
+        if (hemisphereActive()) {
+            hemisphereView.displayRepaint();
+        }
+        if (rewindFlg) {
+            initialized = false;
+            rewindFlg = false;
         }
         return outputPacket;
     }
 
-    private final int INIITAL_QUEUE_SIZE = 1000;
-    private ArrayBlockingQueue<ApsDvsEvent> eventQueue = new ArrayBlockingQueue<ApsDvsEvent>(INIITAL_QUEUE_SIZE);
-    private ApsDvsEvent heldEvent = null; // used when imuLagMs==0
+    private static final int INITIAL_QUEUE_SIZE = 1000;
+    private ArrayBlockingQueue<ApsDvsEvent> eventQueue = new ArrayBlockingQueue<>(INITIAL_QUEUE_SIZE);
+    private ApsDvsEvent heldEvent = null;
 
     private void pushEvent(ApsDvsEvent ev) {
         if (imuLagMs == 0) {
@@ -414,13 +458,12 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
         ApsDvsEvent ne = new ApsDvsEvent();
         ne.copyFrom(ev);
         if (!eventQueue.offer(ne)) {
-            // increase queue size
-            ArrayBlockingQueue<ApsDvsEvent> newQueue = new ArrayBlockingQueue<ApsDvsEvent>(eventQueue.size() * 2);
+            ArrayBlockingQueue<ApsDvsEvent> newQueue = new ArrayBlockingQueue<>(eventQueue.size() * 2);
             log.info("increased event queue to " + newQueue.remainingCapacity() + " events");
             newQueue.addAll(eventQueue);
             eventQueue = newQueue;
             eventQueue.offer(ne);
-        };
+        }
     }
 
     private ApsDvsEvent popEvent() {
@@ -439,46 +482,28 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
         return eventQueue.peek();
     }
 
-    /**
-     * Called back here during packet iteration to update transform
-     *
-     * @param o
-     * @param arg
-     */
-    @Override
-    public void update(Observable o, Object arg) { // called by enclosed filter to update event stream on the fly, using intermediate data
-        if (arg instanceof UpdateMessage) {
-            computeTransform((UpdateMessage) arg); // gets the lastTransform from the enclosed filter
-        }
-    }
-
-    /**
-     * Computes transform using current gyro outputs based on timestamp supplied
-     * and returns a TransformAtTime object. Should be called by update in
-     * enclosing processor.
-     *
-     * @param timestamp the timestamp in us.
-     * @return the transform object representing the camera rotationRad
-     */
     synchronized public TransformAtTime updateTransform(IMUSample imuSample) {
-
         if (resetCalled) {
-            log.info("reset called, panDC" + panDC + " panTranslationFilter=" + panTranslationFilter);
+            log.info("reset called, panDC=" + panDC + " panTranslationFilter=" + panTranslationFilter);
             resetCalled = false;
         }
         if (imuSample == null) {
             return null;
         }
         if (flushCounter-- >= 0) {
-            return null;  // flush some samples if the timestamps have been reset and we need to discard some samples here
-        }//        System.outputPacket.println(imuSample.toString());
+            return null;
+        }
         int timestamp = imuSample.getTimestampUs();
-        float dtS = (timestamp - lastTransformUpdateTimestamp) * 1e-6f;
+        int dtUs = timestamp - lastTransformUpdateTimestamp;
         lastTransformUpdateTimestamp = timestamp;
         if (!initialized) {
             initialized = true;
             return null;
         }
+        if (dtUs <= 0 || dtUs > 50_000) {
+            return lastTransform;
+        }
+        float dtS = dtUs * 1e-6f;
         panRate = imuSample.getGyroYawY();
         tiltRate = imuSample.getGyroTiltX();
         rollRate = imuSample.getGyroRollZ();
@@ -492,7 +517,11 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
                 putFloat("panOffset", panOffset);
                 putFloat("tiltOffset", tiltOffset);
                 putFloat("rollOffset", rollOffset);
-                log.info(String.format("calibration finished. %d samples averaged to (pan,tilt,roll)=(%.3f,%.3f,%.3f)", numCalibrationSamples, panOffset, tiltOffset, rollOffset));
+                log.info(String.format(
+                        "calibration finished. %d samples averaged to (pan,tilt,roll)=(%.3f,%.3f,%.3f); transform reset to zero",
+                        numCalibrationSamples, panOffset, tiltOffset, rollOffset));
+                resetTransformToZero();
+                return lastTransform;
             } else {
                 panCalibrator.addSample(panRate);
                 tiltCalibrator.addSample(tiltRate);
@@ -500,72 +529,46 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
             }
             return null;
         }
-//        zAccel = imuSample.getAccelZ();
-//        upAccel = imuSample.getAccelY();
-//        rightAccel = imuSample.getAccelX();
 
         panDC += getPanRate() * dtS;
         tiltDC += getTiltRate() * dtS;
         rollDC += getRollRate() * dtS;
 
-        panTranslationDeg = panTranslationFilter.filter(panDC, timestamp);
-        tiltTranslationDeg = tiltTranslationFilter.filter(tiltDC, timestamp);
-        rollDeg = rollFilter.filter(rollDC, timestamp);
+        if (disableHighpassFilter) {
+            panTranslationDeg = panDC;
+            tiltTranslationDeg = tiltDC;
+            rollDeg = rollDC;
+        } else {
+            hpTimeUs += dtUs;
+            panTranslationDeg = panTranslationFilter.filter(panDC, hpTimeUs);
+            tiltTranslationDeg = tiltTranslationFilter.filter(tiltDC, hpTimeUs);
+            rollDeg = rollFilter.filter(rollDC, hpTimeUs);
+        }
 
-        // check limits, make limit for rotationRad a lot higher to avoid reset on big rolls, which are different than pans and tilts
-        if ((Math.abs(panTranslationDeg) > transformResetLimitDegrees) || (Math.abs(tiltTranslationDeg) > transformResetLimitDegrees) || (Math.abs(rollDeg) > (transformResetLimitDegrees * 3))) {
-            panDC = 0;
-            tiltDC = 0;
-            rollDC = 0;
-
-            panTranslationDeg = 0;
-            tiltTranslationDeg = 0;
-            rollDeg = 0;
-            panTranslationFilter.reset();
-            tiltTranslationFilter.reset();
-            rollFilter.reset();
+        if ((Math.abs(panTranslationDeg) > transformResetLimitDegrees)
+                || (Math.abs(tiltTranslationDeg) > transformResetLimitDegrees)
+                || (Math.abs(rollDeg) > (transformResetLimitDegrees * 3))) {
+            resetTransformToZero();
             log.info("transform reset limit reached, transform reset to zero");
         }
 
         if (flipContrast) {
             if (Math.abs(panRate) > Math.abs(tiltRate)) {
-                evenMotion = panRate > 0; // used to flip contrast
+                evenMotion = panRate > 0;
             } else {
                 evenMotion = tiltRate > 0;
             }
         }
 
-        if (disableRotation) {
-            rollDeg = 0;
-        }
-        if (disableTranslation) {
-            panTranslationDeg = 0;
-            tiltTranslationDeg = 0;
-        }
-
-        // computute transform in TransformAtTime units here.
-        // Use the lens focal length and camera resolution.
-        TransformAtTime tr = new TransformAtTime(timestamp,
+        // Same sign as getGyroRollZ(): positive CW from the camera viewpoint.
+        // applyTransform uses a CW matrix (y up); OpenGL callers negate for CCW.
+        return new TransformAtTime(timestamp,
                 new Point2D.Float(
                         (float) ((Math.PI / 180) * panTranslationDeg) / radPerPixel,
                         (float) ((Math.PI / 180) * tiltTranslationDeg) / radPerPixel),
-                (-rollDeg * (float) Math.PI) / 180);
-        return tr;
+                (rollDeg * (float) Math.PI) / 180);
     }
 
-    // done inline in filterPacket method
-//    private final void transformEvent(BasicEvent e, TransformAtTime transform) {
-//        int sx2=centerOfRotation==null?this.sx2:centerOfRotation.x;
-//        int sy2=centerOfRotation==null?this.sy2:centerOfRotation.y;
-//        
-//        e.x -= sx2;
-//        e.y -= sy2;
-//        short newx = (short) Math.round((((transform.cosAngle * e.x) - (transform.sinAngle * e.y)) + transform.translationPixels.x));
-//        short newy = (short) Math.round(((transform.sinAngle * e.x) + (transform.cosAngle * e.y) + transform.translationPixels.y));
-//        e.x = (short) (newx + sx2);
-//        e.y = (short) (newy + sy2);
-//        e.address = chip.getEventExtractor().getAddressFromCell(e.x, e.y, e.getType()); // so event is logged properly to disk
-//    }
     synchronized public void doEraseGyroZero() {
         panOffset = 0;
         tiltOffset = 0;
@@ -584,15 +587,17 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
         tiltCalibrator.reset();
         rollCalibrator.reset();
         log.info("calibration started");
-
-//        panOffset = panRate; // TODO offsets should really be some average over some samples
-//        tiltOffset = tiltRate;
-//        rollOffset = rollRate;
     }
 
     public void doSelectCenterOfRotation() {
         centerOfRotationSelectionPending = true;
         log.info("select a center point by a mouse click");
+    }
+
+    public void doClearHemisphere() {
+        if (hemisphereView != null) {
+            hemisphereView.reset();
+        }
     }
 
     public void doEraseCenterOfRotationSelection() {
@@ -601,52 +606,47 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
         putInt("centerOfRotationY", -1);
     }
 
-    /**
-     * Called by update on enclosed filter updates.
-     * <p>
-     * Using AbstractDirectionSelectiveFilter, the lastTransform is computed by
-     * pure integration of the motion signal followed by a high-pass filter to
-     * remove long term DC offsets.
-     * <p>
-     * Using OpticalGyro, the lastTransform is computed by the optical gyro
-     * which tracks clusters and measures scene translationPixels (and possibly
-     * rotationRad) from a consensus of the tracked clusters.
-     * <p>
-     * Using PhidgetsVORSensor, lastTransform is computed by PhidgetsVORSensor
-     * using rate gyro sensors.
-     *
-     *
-     * @param in the input event packet.
-     */
-    private void computeTransform(UpdateMessage msg) { // only used in AbstractDirectionSelectiveFilter and OpticalGyro. IMU transform is applied inline in filterPacket
-        float shiftx = 0, shifty = 0;
-        float rot = 0;
-        Point2D.Float trans = new Point2D.Float();
-    }
-
-    /**
-     * @return the panRate in deg/s
-     */
     public float getPanRate() {
         return panRate - panOffset;
     }
 
-    /**
-     * @return the tiltRate in deg/s
-     */
     public float getTiltRate() {
         return tiltRate - tiltOffset;
     }
 
-    /**
-     * @return the rollRate in deg/s
-     */
     public float getRollRate() {
         return rollRate - rollOffset;
     }
 
+    /** Hemisphere map/window only while this filter is enabled. */
+    private boolean hemisphereActive() {
+        return isFilterEnabled() && hemisphereViewEnabled;
+    }
+
+    /** True when AEViewer should skip all chip rendering (hemisphere is the live view). */
+    public boolean shouldSkipMainDisplayRender() {
+        return hemisphereActive() && dontRenderMainDisplay;
+    }
+
+    private void updateSkipMainDisplay() {
+        if (chip.getAeViewer() == null) {
+            return;
+        }
+        if (shouldSkipMainDisplayRender()) {
+            chip.getAeViewer().setSkipChipRenderingOverlay(SKIP_MAIN_DISPLAY_OVERLAY);
+        } else {
+            String cur = chip.getAeViewer().getSkipChipRenderingOverlay();
+            if (cur != null && cur.contains("Steadicam")) {
+                chip.getAeViewer().setSkipChipRenderingOverlay(null);
+            }
+        }
+    }
+
     @Override
     public void annotate(GLAutoDrawable drawable) {
+        if (shouldSkipMainDisplayRender()) {
+            return;
+        }
         if (calibrating) {
             if (imuTextRenderer == null) {
                 imuTextRenderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, 36));
@@ -656,49 +656,45 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
             final String saz = String.format("Don't move sensor (Calibrating %d/%d)", calibrationSampleCount, numCalibrationSamples);
             Rectangle2D rect = imuTextRenderer.getBounds(saz);
             final float scale = .25f;
-            imuTextRenderer.draw3D(saz, (chip.getSizeX() / 2) - (((float) rect.getWidth() * scale) / 2), chip.getSizeY() / 2, 0, scale); //
+            imuTextRenderer.draw3D(saz, (chip.getSizeX() / 2) - (((float) rect.getWidth() * scale) / 2), chip.getSizeY() / 2, 0, scale);
             imuTextRenderer.end3DRendering();
         }
 
-        GL2 gl = null;
-        if (showGrid || showTransformRectangle) {
-            gl = drawable.getGL().getGL2();
+        if (showOverlay) {
+            String overlay = electronicStabilizationEnabled ? "Steadicam ON" : "Steadicam OFF";
+            DrawGL.drawStringDropShadow(14, chip.getSizeX() / 2f, chip.getSizeY() - 16, 0.5f, Color.GREEN, overlay);
         }
 
+        GL2 gl = null;
+        if (showGrid || showTransformRectangle || centerOfRotation != null) {
+            gl = drawable.getGL().getGL2();
+        }
         if (gl == null) {
             return;
         }
         if (showTransformRectangle && (lastTransform != null) && isElectronicStabilizationEnabled()) {
-            // draw transform
             gl.glPushMatrix();
-
             gl.glLineWidth(1f);
             gl.glColor3f(1, 0, 0);
-
-            // translate and rotate
             gl.glTranslatef(lastTransform.translationPixels.x + sx2, lastTransform.translationPixels.y + sy2, 0);
-            gl.glRotatef((float) ((lastTransform.rotationRad * 180) / Math.PI), 0, 0, 1);
-
-            // draw xhairs on frame to help show locations of objects and if they have moved.
-            gl.glBegin(GL.GL_LINES); // sequence of individual segments, in pairs of vertices
-            gl.glVertex2f(0, 0);  // start at origin
-            gl.glVertex2f(sx2, 0);  // outputPacket to right
-            gl.glVertex2f(0, 0);  // origin
-            gl.glVertex2f(-sx2, 0); // outputPacket to left
-            gl.glVertex2f(0, 0);  // origin
-            gl.glVertex2f(0, sy2); // up
-            gl.glVertex2f(0, 0);  // origin
-            gl.glVertex2f(0, -sy2); // down
+            gl.glRotatef((float) ((-lastTransform.rotationRad * 180) / Math.PI), 0, 0, 1);
+            gl.glBegin(GL.GL_LINES);
+            gl.glVertex2f(0, 0);
+            gl.glVertex2f(sx2, 0);
+            gl.glVertex2f(0, 0);
+            gl.glVertex2f(-sx2, 0);
+            gl.glVertex2f(0, 0);
+            gl.glVertex2f(0, sy2);
+            gl.glVertex2f(0, 0);
+            gl.glVertex2f(0, -sy2);
             gl.glEnd();
-
-            // rectangle around transform
-            gl.glTranslatef(-sx2, -sy2, 0); // lower left corner
-            gl.glBegin(GL.GL_LINE_LOOP); // loop of vertices
-            gl.glVertex2f(0, 0); // lower left corner
-            gl.glVertex2f(sx2 * 2, 0); // lower right
-            gl.glVertex2f(2 * sx2, 2 * sy2); // upper right
-            gl.glVertex2f(0, 2 * sy2); // upper left
-            gl.glVertex2f(0, 0); // back of lower left
+            gl.glTranslatef(-sx2, -sy2, 0);
+            gl.glBegin(GL.GL_LINE_LOOP);
+            gl.glVertex2f(0, 0);
+            gl.glVertex2f(sx2 * 2, 0);
+            gl.glVertex2f(2 * sx2, 2 * sy2);
+            gl.glVertex2f(0, 2 * sy2);
+            gl.glVertex2f(0, 0);
             gl.glEnd();
             gl.glPopMatrix();
         }
@@ -726,56 +722,15 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
             gl.glLineWidth(4f);
             gl.glColor3f(1, 0, 0);
             final int L = 4;
-
-            // draw xhairs on frame to help show locations of objects and if they have moved.
-            gl.glBegin(GL.GL_LINES); // sequence of individual segments, in pairs of vertices
+            gl.glBegin(GL.GL_LINES);
             gl.glVertex2f(centerOfRotation.x - L, centerOfRotation.y);
             gl.glVertex2f(centerOfRotation.x + L, centerOfRotation.y);
             gl.glVertex2f(centerOfRotation.x, centerOfRotation.y - L);
             gl.glVertex2f(centerOfRotation.x, centerOfRotation.y + L);
             gl.glEnd();
         }
-
     }
 
-//    public float getGainTranslation() {
-//        return gainTranslation;
-//    }
-//
-//    public void setGainTranslation(float gain) {
-//        if (gain < 0) {
-//            gain = 0;
-//        } else if (gain > 100) {
-//            gain = 100;
-//        }
-//        this.gainTranslation = gain;
-//        putFloat("gainTranslation", gain);
-//    }
-//    /**
-//     * @return the gainVelocity
-//     */
-//    public float getGainVelocity() {
-//        return gainVelocity;
-//    }
-//
-//    /**
-//     * @param gainVelocity the gainVelocity to set
-//     */
-//    public void setGainVelocity(float gainVelocity) {
-//        this.gainVelocity = gainVelocity;
-//        putFloat("gainVelocity", gainVelocity);
-//    }
-//    public void setCornerFreqHz(float freq) {
-//        cornerFreqHz = freq;
-//        filterX.set3dBFreqHz(freq);
-//        filterY.set3dBFreqHz(freq);
-//        filterRotation.set3dBFreqHz(freq);
-//        putFloat("cornerFreqHz", freq);
-//    }
-//
-//    public float getCornerFreqHz() {
-//        return cornerFreqHz;
-//    }
     @Override
     synchronized public void resetFilter() {
         resetCalled = true;
@@ -790,31 +745,37 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
         tiltTranslationFilter.reset();
         rollFilter.reset();
         radPerPixel = (float) Math.atan((getChip().getPixelWidthUm() * 1e-3f) / lensFocalLengthMm);
-        filterX.reset();
-        filterY.reset();;
-        filterRotation.reset();;
-        translation.x = 0;
-        translation.y = 0;
         lastTransform = null;
-        if (isPanTiltEnabled()) {
-            try {
-                panTilt.setPanTiltValues(.5f, .5f);
-            } catch (HardwareInterfaceException ex) {
-                log.warning(ex.toString());
-                panTilt.close();
-            }
-        }
+        lastTransformUpdateTimestamp = 0;
+        hpTimeUs = 0;
+        initialized = false;
         eventQueue.clear();
         rewindFlg = true;
+        if (hemisphereActive() && hemisphereView != null) {
+            hemisphereView.reset();
+        }
     }
 
     @Override
     public void initFilter() {
-//        panTilt = PanTilt.getLastInstance();
+        maybeAddListeners(chip);
+        hemisphereHorizontalFovDeg = clampHemisphereHorizontalFovDeg(hemisphereHorizontalFovDeg);
         resetFilter();
-        if (chip.getAeViewer() != null) {
-            chip.getAeViewer().getSupport().addPropertyChangeListener(this);
+        if (hemisphereActive()) {
+            ensureHemisphereView();
         }
+        updateSkipMainDisplay();
+    }
+
+    /** Construct the hemisphere display from the current {@link AEChip} once. */
+    private synchronized void ensureHemisphereView() {
+        if (!hemisphereActive() || hemisphereView != null) {
+            return;
+        }
+        hemisphereView = new SteadicamHemisphereView(this, getChip());
+        hemisphereView.setColorMode(hemisphereColorMode);
+        hemisphereView.setColorScale(colorScale);
+        hemisphereView.resizeFromOptics(lensFocalLengthMm, hemisphereHorizontalFovDeg);
     }
 
     public boolean isFlipContrast() {
@@ -826,233 +787,158 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
         putBoolean("flipContrast", flipContrast);
     }
 
+    /**
+     * DAVIS and DVXplorer (and subclasses) expose IMU rate gyros. Prophesee and
+     * NRV cameras have no IMU stream, nor do chips such as DVS128.
+     */
+    public static boolean chipHasImu(AEChip chip) {
+        return chip instanceof DavisChip || chip instanceof DVXplorer;
+    }
+
+    /**
+     * Inserts a disabled Steadicam immediately before {@link Info} on IMU
+     * cameras when the saved filter chain does not already include it.
+     */
+    public static void ensurePresent(AEChip chip) {
+        if (chip == null || !chipHasImu(chip)) {
+            return;
+        }
+        FilterChain chain = chip.getFilterChain();
+        if (chain == null || chain.findFilter(Steadicam.class) != null) {
+            return;
+        }
+        try {
+            Steadicam f = new Steadicam(chip);
+            int insertAt = -1;
+            for (int i = 0; i < chain.size(); i++) {
+                if (chain.get(i).getClass() == Info.class) {
+                    insertAt = i;
+                    break;
+                }
+            }
+            if (insertAt >= 0) {
+                chain.add(insertAt, f);
+            } else {
+                chain.add(f);
+            }
+            f.setPreferredEnabledState();
+            ArrayList<String> names = new ArrayList<>();
+            for (EventFilter2D x : chain) {
+                names.add(x.getClass().getName());
+            }
+            chain.storePreferredFiltersForChip(names);
+            log.info("Inserted Steadicam before Info in filter chain for " + chip.getClass().getSimpleName());
+        } catch (Exception e) {
+            log.log(Level.WARNING, "Could not add Steadicam: " + e, e);
+        }
+    }
+
     @Override
     synchronized public void setFilterEnabled(boolean yes) {
+        boolean rejectedNoImu = false;
+        if (yes && !chipHasImu(chip)) {
+            String name = chip != null ? chip.getClass().getSimpleName() : "This camera";
+            showWarningDialogInSwingThread(
+                    String.format("%s has no IMU output.\nSteadicam needs a camera with IMU (for example DAVIS or DVXplorer).\nSteadicam has been disabled.", name),
+                    "No IMU");
+            log.warning("Steadicam disabled: " + name + " has no IMU");
+            yes = false;
+            rejectedNoImu = true;
+        }
         super.setFilterEnabled(yes);
-        setCameraRotationEstimator(cameraRotationEstimator); // reflag enabled/disabled state of motion computation
-        getEnclosedFilterChain().reset();
+        if (rejectedNoImu) {
+            // FilterPanel already checked Enabled; fire so the checkbox unchecks (old==new would not notify).
+            getSupport().firePropertyChange("filterEnabled", true, false);
+        }
         if (!yes) {
-            setPanTiltEnabled(false); // turn off servos, close interface
-            if (chip.getAeViewer() != null && chip.getCanvas() != null && chip.getCanvas().getDisplayMethod() instanceof ChipRendererDisplayMethodRGBA) {
-                ChipRendererDisplayMethodRGBA displayMethod = (ChipRendererDisplayMethodRGBA) chip.getCanvas().getDisplayMethod(); // TODO not ideal (tobi)
+            if (chip.getAeViewer() != null && chip.getCanvas() != null
+                    && chip.getCanvas().getDisplayMethod() instanceof ChipRendererDisplayMethodRGBA) {
+                ChipRendererDisplayMethodRGBA displayMethod = (ChipRendererDisplayMethodRGBA) chip.getCanvas().getDisplayMethod();
                 displayMethod.setImageTransform(new Point2D.Float(0, 0), 0);
             }
         } else {
-            resetFilter(); // reset on enabled to prevent large timestep anomalies
-        }
-    }
-
-    public boolean isFeedforwardEnabled() {
-        return feedforwardEnabled;
-    }
-
-    /**
-     * true to apply current shift values to input packet events. This does a
-     * kind of feedback compensation
-     */
-    public void setFeedforwardEnabled(boolean feedforwardEnabled) {
-        this.feedforwardEnabled = feedforwardEnabled;
-        putBoolean("feedforwardEnabled", feedforwardEnabled);
-    }
-
-//    public boolean isRotationEnabled(){
-//        return rotationEnabled;
-//    }
-//
-//    public void setRotationEnabled(boolean rotationEnabled){
-//        this.rotationEnabled=rotationEnabled;
-//        putBoolean("rotationEnabled",rotationEnabled);
-//    }
-    /**
-     * Method used to compute shift.
-     *
-     * @return the positionComputer
-     */
-    public CameraRotationEstimator getCameraRotationEstimator() {
-        return cameraRotationEstimator;
-    }
-
-    /**
-     * Chooses how the current position of the scene is computed.
-     *
-     * @param positionComputer the positionComputer to set
-     */
-    synchronized public void setCameraRotationEstimator(CameraRotationEstimator positionComputer) {
-        this.cameraRotationEstimator = positionComputer;
-        putString("positionComputer", positionComputer.toString());
-        switch (positionComputer) {
-            case VORSensor:
-                break;
-            case OpticalFlow:
-                if (findFilter(PatchMatchFlow.class) != null) {
-                    flowEstimator = (AbstractMotionFlowIMU) findFilter(PatchMatchFlow.class);
-                }
-                if (flowEstimator == null) {
-                    log.warning("missing flow estimater earlier in filter chain. Add PatchMatchFlow and try again");
-                }
-                break;
-            case Speedometer:
-                if (findFilter(Speedometer.class) != null) {
-                    speedometer = (Speedometer) findFilter(Speedometer.class);
-                }
-                break;
-        }
-    }
-
-    /**
-     * The global translational shift applied to output, computed by enclosed
-     * FilterChain.
-     *
-     * @return the x,y shift
-     */
-    public Point2D.Float getShift() {
-        return translation;
-    }
-
-    /**
-     * @param shift the shift to set
-     */
-    public void setShift(Point2D.Float shift) {
-        this.translation = shift;
-    }
-
-    /**
-     * @return the annotateEnclosedEnabled
-     */
-    public boolean isAnnotateEnclosedEnabled() {
-        return annotateEnclosedEnabled;
-    }
-
-    /**
-     * @param annotateEnclosedEnabled the annotateEnclosedEnabled to set
-     */
-    public void setAnnotateEnclosedEnabled(boolean annotateEnclosedEnabled) {
-        this.annotateEnclosedEnabled = annotateEnclosedEnabled;
-        putBoolean("annotateEnclosedEnabled", annotateEnclosedEnabled);
-    }
-
-    /**
-     * @return the panTiltEnabled
-     */
-    public boolean isPanTiltEnabled() {
-        return panTiltEnabled;
-    }
-
-    /**
-     * Enables use of pan/tilt servo controller for camera for mechanical
-     * stabilization.
-     *
-     * @param panTiltEnabled the panTiltEnabled to set
-     */
-    public void setPanTiltEnabled(boolean panTiltEnabled) {
-        this.panTiltEnabled = panTiltEnabled;
-        putBoolean("panTiltEnabled", panTiltEnabled);
-        if (!panTiltEnabled) {
-            try {
-                if ((panTilt != null) && (panTilt.getServoInterface() != null) && panTilt.getServoInterface().isOpen()) {
-                    panTilt.getServoInterface().disableAllServos();
-                    panTilt.close();
-                }
-            } catch (HardwareInterfaceException ex) {
-                log.warning(ex.toString());
-                panTilt.close();
+            resetFilter();
+            if (hemisphereViewEnabled) {
+                ensureHemisphereView();
             }
         }
+        updateHemisphereVisibility();
+        updateSkipMainDisplay();
+        applyHemisphereTransformLimit();
     }
 
     /**
-     * @return the electronicStabilizationEnabled
+     * Snap integrated pan/tilt/roll and the displayed warp to identity so the
+     * current camera pose is the stabilized scene.
      */
+    private void resetTransformToZero() {
+        panDC = 0;
+        tiltDC = 0;
+        rollDC = 0;
+        panTranslationDeg = 0;
+        tiltTranslationDeg = 0;
+        rollDeg = 0;
+        panTranslationFilter.reset();
+        tiltTranslationFilter.reset();
+        rollFilter.reset();
+        lastTransform = new TransformAtTime(lastTransformUpdateTimestamp, new Point2D.Float(0, 0), 0);
+        imageTransform = lastTransform;
+        if (chip.getAeViewer() != null && chip.getCanvas() != null
+                && chip.getCanvas().getDisplayMethod() instanceof ChipRendererDisplayMethodRGBA) {
+            ChipRendererDisplayMethodRGBA displayMethod =
+                    (ChipRendererDisplayMethodRGBA) chip.getCanvas().getDisplayMethod();
+            displayMethod.setImageTransform(new Point2D.Float(0, 0), 0);
+        }
+    }
+
     public boolean isElectronicStabilizationEnabled() {
         return electronicStabilizationEnabled;
     }
 
-    /**
-     * @param electronicStabilizationEnabled the electronicStabilizationEnabled
-     * to set
-     */
-    public void setElectronicStabilizationEnabled(boolean electronicStabilizationEnabled) {
+    synchronized public void setElectronicStabilizationEnabled(boolean electronicStabilizationEnabled) {
+        boolean turningOn = electronicStabilizationEnabled && !this.electronicStabilizationEnabled;
         this.electronicStabilizationEnabled = electronicStabilizationEnabled;
         putBoolean("electronicStabilizationEnabled", electronicStabilizationEnabled);
-    }
-
-    /**
-     * @return the gainPanTiltServos
-     */
-    public float getGainPanTiltServos() {
-        return gainPanTiltServos;
-    }
-
-    /**
-     * @param gainPanTiltServos the gainPanTiltServos to set
-     */
-    public void setGainPanTiltServos(float gainPanTiltServos) {
-        this.gainPanTiltServos = gainPanTiltServos;
-        putFloat("gainPanTiltServos", gainPanTiltServos);
-    }
-
-    /**
-     * @return the highpassTauMs
-     */
-    public float getHighpassTauMsTranslation() {
-        return highpassTauMsTranslation;
-    }
-
-    /**
-     * @param highpassTauMs the highpassTauMs to set
-     */
-    public void setHighpassTauMsTranslation(float highpassTauMs) {
-        this.highpassTauMsTranslation = highpassTauMs;
-        putFloat("highpassTauMsTranslation", highpassTauMs);
-        panTranslationFilter.setTauMs(highpassTauMs);
-        tiltTranslationFilter.setTauMs(highpassTauMs);
-        filterX.setTauMs(highpassTauMs);
-        filterY.setTauMs(highpassTauMs);
-    }
-
-    /**
-     * @return the highpassTauMs
-     */
-    public float getHighpassTauMsRotation() {
-        return highpassTauMsRotation;
-    }
-
-    /**
-     * @param highpassTauMs the highpassTauMs to set
-     */
-    public void setHighpassTauMsRotation(float highpassTauMs) {
-        this.highpassTauMsRotation = highpassTauMs;
-        putFloat("highpassTauMsRotation", highpassTauMs);
-        rollFilter.setTauMs(highpassTauMs);
-    }
-
-    private float clip(float f, float lim) {
-        if (f > lim) {
-            f = lim;
-        } else if (f < -lim) {
-            f = -lim;
+        if (turningOn) {
+            resetTransformToZero();
         }
-        return f;
     }
 
-    /**
-     * @return the lensFocalLengthMm
-     */
+    public float getTransformHighpassFilterTimeconstantMs() {
+        return transformHighpassFilterTimeconstantMs;
+    }
+
+    public void setTransformHighpassFilterTimeconstantMs(float transformHighpassFilterTimeconstantMs) {
+        float tauMs = Math.max(0, transformHighpassFilterTimeconstantMs);
+        this.transformHighpassFilterTimeconstantMs = tauMs;
+        putFloat("transformHighpassFilterTimeconstantMs", tauMs);
+        applyTransformHighpassTau();
+    }
+
+    /** Convert float ms → int µs once; filters use cached {@code tauUs} per sample. */
+    private void applyTransformHighpassTau() {
+        int tauUs = Math.max(1, Math.round(transformHighpassFilterTimeconstantMs * 1000f));
+        panTranslationFilter.setTauUs(tauUs);
+        tiltTranslationFilter.setTauUs(tauUs);
+        rollFilter.setTauUs(tauUs);
+    }
+
     public float getLensFocalLengthMm() {
         return lensFocalLengthMm;
     }
 
-    /**
-     * @param lensFocalLengthMm the lensFocalLengthMm to set
-     */
     public void setLensFocalLengthMm(float lensFocalLengthMm) {
         this.lensFocalLengthMm = lensFocalLengthMm;
         putFloat("lensFocalLengthMm", lensFocalLengthMm);
-        radPerPixel = (float) Math.asin((getChip().getPixelWidthUm() * 1e-3f) / lensFocalLengthMm);
+        radPerPixel = (float) Math.atan((getChip().getPixelWidthUm() * 1e-3f) / lensFocalLengthMm);
+        setHemisphereHorizontalFovDeg(hemisphereHorizontalFovDeg);
     }
 
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
+        if (!isFilterEnabled()) {
+            return;
+        }
         if (evt.getPropertyName() == AEViewer.EVENT_TIMESTAMPS_RESET) {
             resetFilter();
             flushCounter = FLUSH_COUNT;
@@ -1061,77 +947,64 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
             flushCounter = FLUSH_COUNT;
         } else if (evt.getPropertyName().equals(AEViewer.EVENT_FILEOPEN)) {
             log.info("File Open");
-            AbstractAEPlayer player = chip.getAeViewer().getAePlayer();
-            AEFileInputStreamInterface in = (player.getAEInputStream());
-            in.getSupport().addPropertyChangeListener(this);
-            // Treat FileOpen same as a rewind
+            AEViewer v = chip.getAeViewer();
+            AEFileInputStreamInterface in = v == null ? null : v.getAeFileInputStream();
+            if (in != null) {
+                in.getSupport().addPropertyChangeListener(this);
+            }
             resetFilter();
             flushCounter = FLUSH_COUNT;
-        } // END IF
+        }
     }
 
-    /**
-     * @return the transformResetLimitDegrees
-     */
     public int getTransformResetLimitDegrees() {
         return transformResetLimitDegrees;
     }
 
-    /**
-     * @param transformResetLimitDegrees the transformResetLimitDegrees to set
-     */
     public void setTransformResetLimitDegrees(int transformResetLimitDegrees) {
-        this.transformResetLimitDegrees = transformResetLimitDegrees;
-        putInt("transformResetLimitDegrees", transformResetLimitDegrees);
+        // FilterPanel may echo a programmatic raise to 110°; keep the saved restore value.
+        boolean echoClamp = hemisphereActive()
+                && transformResetLimitDegrees == HEMISPHERE_MIN_TRANSFORM_RESET_LIMIT_DEG
+                && this.transformResetLimitDegrees == HEMISPHERE_MIN_TRANSFORM_RESET_LIMIT_DEG
+                && transformResetLimitDegreesBeforeHemisphere != transformResetLimitDegrees;
+        if (!echoClamp) {
+            transformResetLimitDegreesBeforeHemisphere = transformResetLimitDegrees;
+            putInt("transformResetLimitDegrees", transformResetLimitDegrees);
+        }
+        int live = transformResetLimitDegrees;
+        if (hemisphereActive() && live < HEMISPHERE_MIN_TRANSFORM_RESET_LIMIT_DEG) {
+            live = HEMISPHERE_MIN_TRANSFORM_RESET_LIMIT_DEG;
+        }
+        int old = this.transformResetLimitDegrees;
+        this.transformResetLimitDegrees = live;
+        if (old != live) {
+            getSupport().firePropertyChange("transformResetLimitDegrees", old, live);
+        }
     }
 
-    /**
-     * @return the showTransformRectangle
-     */
     public boolean isShowTransformRectangle() {
         return showTransformRectangle;
     }
 
-    /**
-     * @param showTransformRectangle the showTransformRectangle to set
-     */
     public void setShowTransformRectangle(boolean showTransformRectangle) {
         this.showTransformRectangle = showTransformRectangle;
         putBoolean("showTransformRectangle", showTransformRectangle);
     }
 
-    /**
-     * @return the disableTranslation
-     */
-    public boolean isDisableTranslation() {
-        return disableTranslation;
+    public boolean isDisableHighpassFilter() {
+        return disableHighpassFilter;
     }
 
-    /**
-     * @param disableTranslation the disableTranslation to set
-     */
-    public void setDisableTranslation(boolean disableTranslation) {
-        this.disableTranslation = disableTranslation;
-        putBoolean("disableTranslation", disableTranslation);
-    }
-
-    /**
-     * @return the disableRotation
-     */
-    public boolean isDisableRotation() {
-        return disableRotation;
-    }
-
-    /**
-     * @param disableRotation the disableRotation to set
-     */
-    public void setDisableRotation(boolean disableRotation) {
-        this.disableRotation = disableRotation;
-        putBoolean("disableRotation", disableRotation);
+    synchronized public void setDisableHighpassFilter(boolean disableHighpassFilter) {
+        boolean changed = disableHighpassFilter != this.disableHighpassFilter;
+        this.disableHighpassFilter = disableHighpassFilter;
+        putBoolean("disableHighpassFilter", disableHighpassFilter);
+        if (changed) {
+            resetTransformToZero();
+        }
     }
 
     private class CalibrationFilter {
-
         int count = 0;
         float sum = 0;
 
@@ -1150,96 +1023,233 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
         }
     }
 
-    /**
-     * Returns the last event transform that was computed.
-     *
-     * @return the lastTransform that was computed
-     */
     public TransformAtTime getLastTransform() {
         return lastTransform;
     }
 
-    /**
-     * Returns the transform applicable to last image acquired.
-     *
-     * @return the image transform
-     */
     public TransformAtTime getImageTransform() {
         return imageTransform;
     }
 
-    /**
-     * @return the transformImageEnabled
-     */
     public boolean isTransformImageEnabled() {
         return transformImageEnabled;
     }
 
-    /**
-     * @param transformImageEnabled the transformImageEnabled to set
-     */
     public void setTransformImageEnabled(boolean transformImageEnabled) {
         this.transformImageEnabled = transformImageEnabled;
         putBoolean("transformImageEnabled", transformImageEnabled);
     }
 
-    /**
-     * @return the showGrid
-     */
     public boolean isShowGrid() {
         return showGrid;
     }
 
-    /**
-     * @param showGrid the showGrid to set
-     */
     public void setShowGrid(boolean showGrid) {
         this.showGrid = showGrid;
         putBoolean("showGrid", showGrid);
     }
 
-    /**
-     * @return the imuLagMs
-     */
+    public boolean isShowOverlay() {
+        return showOverlay;
+    }
+
+    public void setShowOverlay(boolean showOverlay) {
+        this.showOverlay = showOverlay;
+        putBoolean("showOverlay", showOverlay);
+    }
+
     public float getImuLagMs() {
         return imuLagMs;
     }
 
-    /**
-     * @param imuLagMs the imuLagMs to set
-     */
     public void setImuLagMs(float imuLagMs) {
         this.imuLagMs = imuLagMs;
         putFloat("imuLagMs", imuLagMs);
     }
 
-    /**
-     * @return the numCalibrationSamples
-     */
     public int getNumCalibrationSamples() {
         return numCalibrationSamples;
     }
 
-    /**
-     * @param numCalibrationSamples the numCalibrationSamples to set
-     */
     public void setNumCalibrationSamples(int numCalibrationSamples) {
         this.numCalibrationSamples = numCalibrationSamples;
         putInt("numCalibrationSamples", numCalibrationSamples);
     }
 
+    public boolean isHemisphereViewEnabled() {
+        return hemisphereViewEnabled;
+    }
+
+    public void setHemisphereViewEnabled(boolean hemisphereViewEnabled) {
+        boolean old = this.hemisphereViewEnabled;
+        this.hemisphereViewEnabled = hemisphereViewEnabled;
+        putBoolean("hemisphereViewEnabled", hemisphereViewEnabled);
+        if (hemisphereActive()) {
+            ensureHemisphereView();
+        }
+        updateHemisphereVisibility();
+        updateSkipMainDisplay();
+        if (old != hemisphereViewEnabled) {
+            applyHemisphereTransformLimit();
+            getSupport().firePropertyChange("hemisphereViewEnabled", old, this.hemisphereViewEnabled);
+        }
+    }
+
+    public float getHemisphereHorizontalFovDeg() {
+        return hemisphereHorizontalFovDeg;
+    }
+
+    public void setHemisphereHorizontalFovDeg(float hemisphereHorizontalFovDeg) {
+        float clamped = clampHemisphereHorizontalFovDeg(hemisphereHorizontalFovDeg);
+        float old = this.hemisphereHorizontalFovDeg;
+        this.hemisphereHorizontalFovDeg = clamped;
+        putFloat("hemisphereHorizontalFovDeg", clamped);
+        if (hemisphereActive() && hemisphereView != null) {
+            hemisphereView.resizeFromOptics(lensFocalLengthMm, clamped);
+        }
+        if (old != clamped) {
+            getSupport().firePropertyChange("hemisphereHorizontalFovDeg", old, clamped);
+        }
+    }
+
+    public float getMinHemisphereHorizontalFovDeg() {
+        return cameraHorizontalFovDeg();
+    }
+
+    public float getMaxHemisphereHorizontalFovDeg() {
+        return 360f;
+    }
+
+    /** Pinhole full HFOV from array width, pixel pitch, and lens focal length. */
+    public float cameraHorizontalFovDeg() {
+        AEChip c = getChip();
+        if (c == null || lensFocalLengthMm <= 0) {
+            return 1f;
+        }
+        int sx = c.getSizeX();
+        float pitchMm = c.getPixelWidthUm() * 1e-3f;
+        if (sx < 1 || pitchMm <= 0) {
+            return 1f;
+        }
+        return (float) (2 * Math.toDegrees(Math.atan((sx * 0.5f) * pitchMm / lensFocalLengthMm)));
+    }
+
+    private float clampHemisphereHorizontalFovDeg(float deg) {
+        float min = cameraHorizontalFovDeg();
+        if (Float.isNaN(deg) || Float.isInfinite(deg)) {
+            deg = 120f;
+        }
+        if (deg < min) {
+            deg = min;
+        }
+        if (deg > 360f) {
+            deg = 360f;
+        }
+        return deg;
+    }
+
     /**
-     * Sets the clickedPoint field
-     *
-     * @param e
+     * Hemisphere inpaint needs enough headroom that pan/tilt do not snap to
+     * zero; raise the live limit to at least 110° and restore the previous
+     * value when hemisphere is disabled.
      */
-    @Override
-    public void mouseClicked(MouseEvent e) {
-        if (isDontProcessMouse()) {
+    private void applyHemisphereTransformLimit() {
+        if (hemisphereActive()) {
+            if (transformResetLimitDegrees < HEMISPHERE_MIN_TRANSFORM_RESET_LIMIT_DEG) {
+                int old = transformResetLimitDegrees;
+                transformResetLimitDegrees = HEMISPHERE_MIN_TRANSFORM_RESET_LIMIT_DEG;
+                getSupport().firePropertyChange("transformResetLimitDegrees", old, transformResetLimitDegrees);
+            }
+        } else if (transformResetLimitDegrees != transformResetLimitDegreesBeforeHemisphere) {
+            int old = transformResetLimitDegrees;
+            transformResetLimitDegrees = transformResetLimitDegreesBeforeHemisphere;
+            getSupport().firePropertyChange("transformResetLimitDegrees", old, transformResetLimitDegrees);
+        }
+    }
+
+    public boolean isDontRenderMainDisplay() {
+        return dontRenderMainDisplay;
+    }
+
+    public void setDontRenderMainDisplay(boolean dontRenderMainDisplay) {
+        boolean old = this.dontRenderMainDisplay;
+        this.dontRenderMainDisplay = dontRenderMainDisplay;
+        putBoolean("dontRenderMainDisplay", dontRenderMainDisplay);
+        updateSkipMainDisplay();
+        if (old != dontRenderMainDisplay) {
+            getSupport().firePropertyChange("dontRenderMainDisplay", old, this.dontRenderMainDisplay);
+        }
+    }
+
+    public float getHemisphereFadeTauMs() {
+        return hemisphereFadeTauMs;
+    }
+
+    public void setHemisphereFadeTauMs(float hemisphereFadeTauMs) {
+        this.hemisphereFadeTauMs = hemisphereFadeTauMs;
+        putFloat("hemisphereFadeTauMs", hemisphereFadeTauMs);
+    }
+
+    public boolean isUseHighpassedTransform() {
+        return useHighpassedTransform;
+    }
+
+    public void setUseHighpassedTransform(boolean useHighpassedTransform) {
+        this.useHighpassedTransform = useHighpassedTransform;
+        putBoolean("useHighpassedTransform", useHighpassedTransform);
+    }
+
+    private void setHemispherePose() {
+        if (hemisphereView == null) {
             return;
         }
+        if (useHighpassedTransform) {
+            hemisphereView.setPoseDeg(panTranslationDeg, tiltTranslationDeg, rollDeg);
+        } else {
+            hemisphereView.setPoseDeg(panDC, tiltDC, rollDC);
+        }
+    }
 
-        if (!centerOfRotationSelectionPending) {
+    public HemisphereColorMode getHemisphereColorMode() {
+        return hemisphereColorMode;
+    }
+
+    public void setHemisphereColorMode(HemisphereColorMode hemisphereColorMode) {
+        HemisphereColorMode old = this.hemisphereColorMode;
+        this.hemisphereColorMode = hemisphereColorMode;
+        putString("hemisphereColorMode", hemisphereColorMode.name());
+        if (hemisphereView != null) {
+            hemisphereView.setColorMode(hemisphereColorMode);
+        }
+        if (old != hemisphereColorMode) {
+            getSupport().firePropertyChange("hemisphereColorMode", old, this.hemisphereColorMode);
+        }
+    }
+
+    public int getColorScale() {
+        return colorScale;
+    }
+
+    public void setColorScale(int colorScale) {
+        if (colorScale < 1) {
+            colorScale = 1;
+        }
+        this.colorScale = colorScale;
+        putInt("colorScale", colorScale);
+        if (hemisphereView != null) {
+            hemisphereView.setColorScale(colorScale);
+        }
+    }
+
+    private void updateHemisphereVisibility() {
+        if (hemisphereView != null) {
+            hemisphereView.updateVisibility(hemisphereViewEnabled && isFilterEnabled());
+        }
+    }
+
+    @Override
+    public void mouseClicked(MouseEvent e) {
+        if (isDontProcessMouse() || !centerOfRotationSelectionPending) {
             return;
         }
         Point p = getMousePixel(e);
@@ -1252,14 +1262,9 @@ public class Steadicam extends EventFilter2DMouseAdaptor implements FrameAnnotat
 
     @Override
     public void mouseMoved(MouseEvent e) {
-        if (isDontProcessMouse()) {
+        if (isDontProcessMouse() || !centerOfRotationSelectionPending) {
             return;
         }
-        if (!centerOfRotationSelectionPending) {
-            return;
-        }
-        Point p = getMousePixel(e);
-        centerOfRotation = p;
+        centerOfRotation = getMousePixel(e);
     }
-
 }

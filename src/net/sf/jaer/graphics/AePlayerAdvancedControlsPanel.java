@@ -10,28 +10,44 @@
  */
 package net.sf.jaer.graphics;
 
+import java.awt.Component;
+import java.awt.MouseInfo;
 import java.awt.Point;
 import java.awt.event.ActionEvent;
 import java.awt.event.MouseEvent;
-import java.awt.event.MouseListener;
 import java.awt.event.MouseWheelEvent;
+import java.awt.event.MouseWheelListener;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
+import java.util.ArrayList;
 import java.util.Hashtable;
+import java.util.List;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.swing.AbstractAction;
 import javax.swing.Action;
 import javax.swing.JCheckBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPopupMenu;
 import javax.swing.JSlider;
-import javax.swing.plaf.basic.BasicSliderUI;
-import javax.swing.plaf.basic.BasicSliderUI.TrackListener;
+import javax.swing.JSpinner;
+import javax.swing.JTextField;
+import javax.swing.KeyStroke;
+import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingUtilities;
+import javax.swing.event.PopupMenuEvent;
+import javax.swing.event.PopupMenuListener;
+import net.sf.jaer.JAERViewer;
+import net.sf.jaer.SyncPlayer;
 import net.sf.jaer.eventio.AEFileInputStream;
 import net.sf.jaer.eventio.AEFileInputStream.Marks;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEInputStream;
+import net.sf.jaer.eventio.aedat4.Aedat4FileInputStream;
 import net.sf.jaer.graphics.AbstractAEPlayer.PlaybackMode;
+import net.sf.jaer.eventprocessing.filter.AreaEventCountExposer;
 
 /**
  * All the controls for playback are in this GUI.
@@ -45,10 +61,36 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     private final AEViewer aeViewer;
     MoreLessAction moreLessAction = new MoreLessAction();
     private volatile boolean sliderDontProcess = false; // semaphore used to prevent slider actions when slider is set programmatically
-    private final Hashtable<Integer, JLabel> marksTable = new Hashtable<Integer, JLabel>(); // lookup from slider position to label, given to slider to draw labels at markers
+    /** JSlider label table; Hashtable forbids null keys (NPE on put/remove). */
+    private final Hashtable<Integer, JLabel> marksTable = new Hashtable<Integer, JLabel>() {
+        @Override
+        public synchronized JLabel put(Integer key, JLabel value) {
+            if (key == null || value == null) {
+                return null;
+            }
+            return super.put(key, value);
+        }
+
+        @Override
+        public synchronized JLabel remove(Object key) {
+            if (key == null) {
+                return null;
+            }
+            return super.remove(key);
+        }
+    };
     private final JLabel markInLabel, markOutLabel, markerLabel;
     private Integer markInPosition = null, markOutPosition = null, markPosition = null; // store keys in markTable so we can remove them
     private JPopupMenu markerPopupMenu = null;
+    /** Slider x of the right-click that opened the marker menu, or -1. */
+    private int popupClickX = -1;
+    /** Mouse slop around a jump-marker tick. The line itself is only a few pixels wide. */
+    static final int JUMP_MARKER_HIT_PX = 16;
+    /**
+     * Marks closer than this on screen are one tick. A long recording quantizes
+     * many event indices onto the same pixel; one click should clear that tick.
+     */
+    static final int JUMP_MARKER_SAME_TICK_PX = 3;
 
     /**
      * Creates new form AePlayerAdvancedControlsPanel.
@@ -59,6 +101,11 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         this.markOutLabel = new JLabel("]");
         this.markInLabel = new JLabel("[");
         this.markerLabel = new JLabel("^");
+        markInLabel.setForeground(new java.awt.Color(20, 180, 60));
+        markOutLabel.setForeground(new java.awt.Color(220, 60, 20));
+        markInLabel.setFont(markInLabel.getFont().deriveFont(java.awt.Font.BOLD, 12f));
+        markOutLabel.setFont(markOutLabel.getFont().deriveFont(java.awt.Font.BOLD, 12f));
+        markerLabel.setForeground(new java.awt.Color(200, 160, 0));
         markInLabel.setToolTipText("IN marker");
         markOutLabel.setToolTipText("OUT marker");
         markerLabel.setToolTipText("Marker");
@@ -72,30 +119,38 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         markerPopupMenu.add(aePlayer.markInAction);
         markerPopupMenu.add(aePlayer.markOutAction);
         markerPopupMenu.add(aePlayer.toggleMarkerAction);
+        markerPopupMenu.add(aePlayer.clearJumpMarkersAction);
         markerPopupMenu.add(aePlayer.clearMarksAction);
-        // https://stackoverflow.com/questions/518471/jslider-question-position-after-leftclick
-        MouseListener[] listeners = playerSlider.getMouseListeners();
-        for (MouseListener l : listeners) {
-            removeMouseListener(l); // remove UI-installed TrackListener
-        }
-        final BasicSliderUI ui = (BasicSliderUI) playerSlider.getUI();
-        BasicSliderUI.TrackListener tl = ui.new TrackListener() {
-            // this is where we jump to absolute value of click
+        markerPopupMenu.addPopupMenuListener(new PopupMenuListener() {
             @Override
-            public void mouseClicked(MouseEvent e) {
-                Point p = e.getPoint();
-                int value = ui.valueForXPosition(p.x);
-
-                playerSlider.setValue(value);
+            public void popupMenuWillBecomeVisible(PopupMenuEvent e) {
+                // mousePressed/Released already stored the click on the slider.
+                // MouseInfo is only a fallback, and it can be off once the menu is up.
+                if (popupClickX >= 0) {
+                    return;
+                }
+                java.awt.PointerInfo info = MouseInfo.getPointerInfo();
+                if (info == null) {
+                    popupClickX = -1;
+                    return;
+                }
+                Point p = new Point(info.getLocation());
+                SwingUtilities.convertPointFromScreen(p, playerSlider);
+                popupClickX = p.x;
             }
 
-            // disable check that will invoke scrollDueToClickInTrack
             @Override
-            public boolean shouldScroll(int dir) {
-                return false;
+            public void popupMenuWillBecomeInvisible(PopupMenuEvent e) {
             }
-        };
-        playerSlider.addMouseListener(tl);
+
+            @Override
+            public void popupMenuCanceled(PopupMenuEvent e) {
+            }
+        });
+        // PlaybackSliderUI click-to-seek; begin/end before setValue so doSingleStep
+        // does not steal the pause state. Do not replace TrackListener as a
+        // MouseListener only — that drops mouseDragged on Aqua (fIsDragging).
+        playerSlider.setSeekGestureHandler(this::beginSliderSeekGesture, this::endSliderSeekGesture);
         playerSlider.setComponentPopupMenu(markerPopupMenu);
 //        playerSlider.setExtent(100);
         repeatPlaybackButton.setSelected(aePlayer.isRepeat());
@@ -124,6 +179,42 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
 //        is.getSupport().addPropertyChangeListener(AEInputStream.EVENT_MARKS_CLEARED, this);
 //        is.getSupport().addPropertyChangeListener(AEInputStream.EVENT_POSITION, this);
         is.getSupport().addPropertyChangeListener(this);
+        bindSliderToStream(is);
+    }
+
+    public void removeMeFromPropertyChangeListeners(AEFileInputStreamInterface is) {
+        if (is != null) {
+            is.getSupport().removePropertyChangeListener(this);
+        }
+    }
+
+    /** Slider positions already mapped. Used while recording before a reader is open. */
+    public void showMarkPositions(Integer inPos, Integer outPos, java.util.Collection<Integer> others) {
+        marksTable.clear();
+        markInPosition = null;
+        markOutPosition = null;
+        putMark(inPos, markInLabel);
+        markInPosition = inPos;
+        putMark(outPos, markOutLabel);
+        markOutPosition = outPos;
+        if (others != null) {
+            for (Integer p : others) {
+                putMark(p, markerLabel);
+            }
+        }
+        refreshSliderMarkPaint();
+    }
+
+    /** Move existing file marks as the recording grows. */
+    public void repositionMarksFromStream() {
+        reapplyMarksFromStream(playbackStream());
+    }
+
+    /**
+     * Attach the log event-rate sparkline to the current file (EDT).
+     */
+    public void bindEventRateSparkline(AEFileInputStreamInterface stream) {
+        bindSliderToStream(stream);
     }
 
     /**
@@ -136,78 +227,127 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         try {
             if (evt.getSource() instanceof AEFileInputStreamInterface) {
                 if (evt.getPropertyName().equals(AEInputStream.EVENT_POSITION)) { // comes from AEFileInputStream
+                    if (aeViewer.isViewLoopSuspendedForOfflineExport()) {
+                        // Exclusive stream park (legacy); do not drive the slider from a scan.
+                        return;
+                    }
                     sliderDontProcess = true;
                     // note this cool semaphore/flag trick to avoid processing the
                     // event generated when we programmatically set the slider position here
-                    playerSlider.setValue(Math.round(getFractionalPosition() * playerSlider.getMaximum()));
+                    playerSlider.setValue(Math.round(sliderFractionForThumb() * playerSlider.getMaximum()));
                     if (moreControlsPanel.isVisible() || aeViewer.aePlayer.getAEInputStream() != null) {
                         eventField.setText(Long.toString(aeViewer.aePlayer.position()));
                         timeField.setText(Integer.toString(aeViewer.aePlayer.getTime()));
                     }
                 } else if (evt.getPropertyName().equals(AEInputStream.EVENT_MARK_IN_SET)) {
                     synchronized (aePlayer) {
+                        AEFileInputStreamInterface src = streamFrom(evt);
+                        Integer pos = sliderPosFromEvent(evt, src);
                         if (markInPosition != null) {
                             marksTable.remove(markInPosition);
                         }
-                        if (evt.getSource() instanceof AEPlayer) {
-                            sliderDontProcess = true;
-                            long pos = (long) evt.getNewValue();
-                            playerSlider.setValue(Math.round((float) pos / aePlayer.getAEInputStream().size() * playerSlider.getMaximum()));
-
-                        }
-                        {
-                            markInPosition = playerSlider.getValue();
-                            marksTable.put(markInPosition, markInLabel);
-                            playerSlider.setLabelTable(marksTable);
-                            playerSlider.setPaintLabels(true);
-                            playerSlider.repaint();
-                        }
+                        markInPosition = pos;
+                        putMark(markInPosition, markInLabel);
+                        refreshSliderMarkPaint();
                     }
                 } else if (evt.getPropertyName().equals(AEInputStream.EVENT_MARK_OUT_SET)) {
                     synchronized (aePlayer) {
+                        AEFileInputStreamInterface src = streamFrom(evt);
+                        Integer pos = sliderPosFromEvent(evt, src);
                         if (markOutPosition != null) {
                             marksTable.remove(markOutPosition);
                         }
-                        if (evt.getSource() instanceof AEPlayer) {
-                            sliderDontProcess = true;
-                            long pos = (long) evt.getNewValue();
-                            playerSlider.setValue(Math.round((float) pos / aePlayer.getAEInputStream().size() * playerSlider.getMaximum()));
-                        }
-                        markOutPosition = playerSlider.getValue();
-                        marksTable.put(markOutPosition, markOutLabel);
-                        playerSlider.setLabelTable(marksTable);
-                        playerSlider.setPaintLabels(true);
-                        playerSlider.repaint();
+                        markOutPosition = pos;
+                        putMark(markOutPosition, markOutLabel);
+                        refreshSliderMarkPaint();
                     }
                 } else if (evt.getPropertyName().equals(AEInputStream.EVENT_MARK_TOGGLED)) {
                     synchronized (aePlayer) {
-                        Object oldLocation=evt.getOldValue(), newLocation=evt.getNewValue();
-                        boolean added=newLocation!=null;
-                        markPosition = convertToSlider(added?(long)newLocation:(long)oldLocation);
-                        if (marksTable.get(markPosition) != null) {
-                            marksTable.remove(markPosition);
-                        } else {
-                            marksTable.put(markPosition, markerLabel);
-                        }
-                        playerSlider.setLabelTable(marksTable);
-                        playerSlider.setPaintLabels(true);
-                        playerSlider.repaint();
+                        applyMarkToggled(evt, streamFrom(evt));
                     }
                 } else if (evt.getPropertyName().equals(AEInputStream.EVENT_MARKS_CLEARED)) {
-                    playerSlider.setPaintLabels(false);
-                    marksTable.clear();
-                    markInPosition = null;
-                    markOutPosition = null;
-                    playerSlider.repaint();
+                    clearSliderMarks();
                 } else if (evt.getPropertyName().equals(AEInputStream.EVENT_MARKS_LOADED)) {
-                    AEFileInputStream.Marks marks = (Marks) evt.getNewValue();
-                    setMarks(marks);
+                    if (evt.getNewValue() instanceof Marks marks) {
+                        setMarks(marks);
+                    } else {
+                        reapplyMarksFromStream(streamFrom(evt));
+                    }
                     playerSlider.repaint();
+                } else if (evt.getPropertyName().equals(AEInputStream.EVENT_INIT)) {
+                    if (evt.getSource() instanceof AEFileInputStreamInterface stream) {
+                        bindSliderToStream(stream);
+                    }
+                }
+            } else if (evt.getPropertyName().equals(AEInputStream.EVENT_MARKS_CLEARED)) {
+                // SyncPlayer (and other AbstractAEPlayer sources) are not AEFileInputStreamInterface
+                clearSliderMarks();
+            } else if (evt.getPropertyName().equals(AEInputStream.EVENT_MARK_TOGGLED)) {
+                synchronized (aePlayer) {
+                    applyMarkToggled(evt, playbackStream());
+                }
+            } else if (evt.getPropertyName().equals(AEInputStream.EVENT_MARK_IN_SET)
+                    || evt.getPropertyName().equals(AEInputStream.EVENT_MARK_OUT_SET)
+                    || evt.getPropertyName().equals(AEInputStream.EVENT_MARKS_LOADED)) {
+                if (AEInputStream.EVENT_MARKS_LOADED.equals(evt.getPropertyName())
+                        && evt.getNewValue() instanceof Marks marks) {
+                    setMarks(marks);
+                } else if (AEInputStream.EVENT_MARK_IN_SET.equals(evt.getPropertyName())) {
+                    Integer pos = sliderPosFromEvent(evt, playbackStream());
+                    if (markInPosition != null) {
+                        marksTable.remove(markInPosition);
+                    }
+                    markInPosition = pos;
+                    putMark(markInPosition, markInLabel);
+                    refreshSliderMarkPaint();
+                } else if (AEInputStream.EVENT_MARK_OUT_SET.equals(evt.getPropertyName())) {
+                    Integer pos = sliderPosFromEvent(evt, playbackStream());
+                    if (markOutPosition != null) {
+                        marksTable.remove(markOutPosition);
+                    }
+                    markOutPosition = pos;
+                    putMark(markOutPosition, markOutLabel);
+                    refreshSliderMarkPaint();
                 }
             } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_TIMESLICE_US)) { // TODO replace with public static Sttring
                 timesliceSpinner.setValue(aePlayer.getTimesliceUs());
             } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_PACKETSIZEEVENTS)) {
-                packetSizeSpinner.setValue(aePlayer.getPacketSizeEvents());
+                if (!aePlayer.isAreaEventCountEnabled()) {
+                    packetSizeSpinner.setValue(aePlayer.getPacketSizeEvents());
+                }
+            } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_AREA_EVENT_COUNT)) {
+                packetSizeSpinner.setValue(evt.getNewValue());
+            } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_NUM_AREAS)) {
+                if (numAreasSpinner != null && evt.getNewValue() instanceof Number n) {
+                    int v = n.intValue();
+                    if (((Number) numAreasSpinner.getValue()).intValue() != v) {
+                        numAreasSpinner.setValue(v);
+                    }
+                }
+            } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_MINIMUM_EXPOSURE_TIME)) {
+                refreshMinimumExposureField();
+            } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_MAXIMUM_EXPOSURE_TIME)) {
+                refreshMaximumExposureField();
+            } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_PLAYBACKMODE)) {
+                switch (aePlayer.getPlaybackMode()) {
+                    case FixedPacketSize:
+                        fixedPacketSizeButton.setSelected(true);
+                        packetSizeSpinner.setValue(aePlayer.getPacketSizeEvents());
+                        break;
+                    case FixedTimeSlice:
+                        fixedTimeSliceButton.setSelected(true);
+                        break;
+                    case AreaEventCount:
+                        areaEventCountButton.setSelected(true);
+                        if (aePlayer.getAreaEventCountExposer() != null) {
+                            packetSizeSpinner.setValue(aePlayer.getAreaEventCountExposer().getEventCount());
+                        }
+                        break;
+                    case RealTime:
+                        realtimeButton.setSelected(true);
+                        break;
+                }
+                updateCountModeControlEnablement();
             } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_PAUSED)) {
                 aePlayer.pausePlayAction.setPlayAction();
             } else if (evt.getPropertyName().equals(AbstractAEPlayer.EVENT_RESUMED)) {
@@ -216,7 +356,7 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
                 repeatPlaybackButton.setSelected((boolean) evt.getNewValue());
             }
         } catch (Throwable t) {
-            log.warning("caught error in player control panel - probably another thread is modifying the text field at the same time: " + t.toString());
+            log.log(Level.WARNING, "caught error in player control panel", t);
         }
     }
 
@@ -224,13 +364,258 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         return syncPlaybackCheckBox;
     }
 
-    private float getFractionalPosition() {
-        if (aeViewer.aePlayer.getAEInputStream() == null) {
-            log.warning("AEViewer.AEPlayer.getFractionalPosition: null fileAEInputStream, returning 0");
+    private float getPlaybackSliderFraction() {
+        AEFileInputStreamInterface stream = aeViewer.aePlayer.getAEInputStream();
+        if (stream == null) {
+            log.warning("AEViewer.AEPlayer.getPlaybackSliderFraction: null fileAEInputStream, returning 0");
             return 0;
         }
-        float fracPos = aeViewer.aePlayer.getAEInputStream().getFractionalPosition();
-        return fracPos;
+        return stream.getPlaybackSliderFraction();
+    }
+
+    /**
+     * Thumb position. Synced viewers share one axis from the earliest start to
+     * the latest end, so both handles show the same fraction of that span.
+     */
+    private float sliderFractionForThumb() {
+        SyncPlayer sync = syncedPlayer();
+        if (sync != null) {
+            return sync.sliderFractionForPlayhead();
+        }
+        return getPlaybackSliderFraction();
+    }
+
+    /**
+     * Place this stream's sparkline on the shared time axis. A 2 h camera next
+     * to a 4 h camera draws only on the left half of the track.
+     */
+    public void applySyncedSparklineSpan() {
+        if (playerSlider == null) {
+            return;
+        }
+        SyncPlayer sync = syncedPlayer();
+        AEFileInputStreamInterface stream = playbackStream();
+        if (sync == null || stream == null || !stream.usesTimeMappedSlider()) {
+            playerSlider.setSparklineTimeSpan(0f, 1f);
+            return;
+        }
+        playerSlider.setSparklineTimeSpan(sync.streamStartFraction(stream), sync.streamEndFraction(stream));
+    }
+
+    private SyncPlayer syncedPlayer() {
+        if (aeViewer == null) {
+            return null;
+        }
+        JAERViewer jv = aeViewer.getJaerViewer();
+        if (jv == null || !jv.isSyncEnabled() || jv.getViewers().size() < 2 || jv.getSyncPlayer() == null) {
+            return null;
+        }
+        return jv.getSyncPlayer();
+    }
+
+    private void bindSliderToStream(AEFileInputStreamInterface stream) {
+        if (stream instanceof net.sf.jaer.eventio.aedat4.Aedat4FileInputStream a4 && a4.isLiveTail()) {
+            playerSlider.setToolTipText(
+                    "Recording time since this file started. Overlay is log event rate vs time.");
+            reapplyMarksFromStream(stream);
+            return;
+        }
+        float[] rates = stream != null ? aeViewer.sparklineRates(stream) : null;
+        boolean[] night = stream != null ? stream.getEventRateBinNight() : null;
+        boolean timeMapped = stream != null && stream.usesTimeMappedSlider();
+        playerSlider.setLogRelativeRates(timeMapped ? rates : null, timeMapped ? night : null);
+        applySyncedSparklineSpan();
+        if (timeMapped && night != null) {
+            playerSlider.setToolTipText(
+                    "Playback position in recording time. Overlay is log event rate vs time"
+                    + (aeViewer.isSparklineHighpass() ? ", high-passed" : "")
+                    + ". Blue is local daytime (06:00–18:00), red is night.");
+        } else if (timeMapped) {
+            playerSlider.setToolTipText(
+                    "Playback position in recording time. Overlay is log event rate vs time (5th–98th percentile"
+                    + (aeViewer.isSparklineHighpass() ? ", high-passed" : "")
+                    + ").");
+        } else {
+            playerSlider.setToolTipText("Shows and controls playback position (in events, not time)");
+        }
+        reapplyMarksFromStream(stream);
+        if (log.isLoggable(Level.FINE) || timeMapped) {
+            String msg = String.format(
+                    "AEPlayer sparkline bind: stream=%s timeMapped=%s rates=%s",
+                    stream == null ? "null" : stream.getClass().getSimpleName(),
+                    timeMapped,
+                    rates == null ? "null" : Integer.toString(rates.length));
+            if (timeMapped) {
+                log.info(msg);
+            } else {
+                log.fine(msg);
+            }
+        }
+    }
+
+    /**
+     * ConstantCount / AreaEventCount need polarity events.
+     */
+    public void setEventCountSlicingEnabled(boolean allowed) {
+        if (fixedPacketSizeButton != null) {
+            fixedPacketSizeButton.setEnabled(allowed);
+        }
+        if (areaEventCountButton != null) {
+            areaEventCountButton.setEnabled(allowed);
+        }
+        if (packetSizeSpinner != null) {
+            packetSizeSpinner.setEnabled(allowed);
+        }
+        updateCountModeControlEnablement();
+    }
+
+    private void updateCountModeControlEnablement() {
+        boolean allowed = aePlayer != null && aePlayer.eventCountSlicingAllowed();
+        boolean countMode = aePlayer != null && (aePlayer.isFlexTimeEnabled() || aePlayer.isAreaEventCountEnabled());
+        boolean area = aePlayer != null && aePlayer.isAreaEventCountEnabled();
+        if (numAreasSpinner != null) {
+            numAreasSpinner.setEnabled(allowed && area);
+        }
+        if (minExposureField != null) {
+            minExposureField.setEnabled(allowed && countMode);
+        }
+        if (minExposureLabel != null) {
+            minExposureLabel.setEnabled(allowed && countMode);
+        }
+        if (maxExposureField != null) {
+            maxExposureField.setEnabled(allowed && countMode);
+        }
+        if (maxExposureLabel != null) {
+            maxExposureLabel.setEnabled(allowed && countMode);
+        }
+        if (areasLabel != null) {
+            areasLabel.setEnabled(allowed && area);
+        }
+    }
+
+    private void refreshMinimumExposureField() {
+        if (minExposureField == null || aePlayer == null) {
+            return;
+        }
+        String s = aePlayer.formatMinimumExposureTimeS();
+        if (!s.equals(minExposureField.getText())) {
+            minExposureField.setText(s);
+        }
+    }
+
+    private void refreshMaximumExposureField() {
+        if (maxExposureField == null || aePlayer == null) {
+            return;
+        }
+        String s = aePlayer.formatMaximumExposureTimeS();
+        if (!s.equals(maxExposureField.getText())) {
+            maxExposureField.setText(s);
+        }
+    }
+
+    private void commitMinimumExposureField() {
+        if (aePlayer == null || minExposureField == null) {
+            return;
+        }
+        try {
+            float s = aePlayer.getMinimumExposureTimeFormat().parseFloat(minExposureField.getText().trim());
+            aePlayer.setMinimumExposureTimeS(s);
+            refreshMinimumExposureField();
+        } catch (Exception e) {
+            log.warning(e.toString());
+            minExposureField.selectAll();
+            refreshMinimumExposureField();
+        }
+    }
+
+    private void commitMaximumExposureField() {
+        if (aePlayer == null || maxExposureField == null) {
+            return;
+        }
+        try {
+            float s = aePlayer.getMinimumExposureTimeFormat().parseFloat(maxExposureField.getText().trim());
+            aePlayer.setMaximumExposureTimeS(s);
+            refreshMaximumExposureField();
+        } catch (Exception e) {
+            log.warning(e.toString());
+            maxExposureField.selectAll();
+            refreshMaximumExposureField();
+        }
+    }
+
+    private void rightAlignNumericFields() {
+        if (timeField != null) {
+            timeField.setHorizontalAlignment(JTextField.RIGHT);
+        }
+        if (eventField != null) {
+            eventField.setHorizontalAlignment(JTextField.RIGHT);
+        }
+        if (minExposureField != null) {
+            minExposureField.setHorizontalAlignment(JTextField.RIGHT);
+        }
+        if (maxExposureField != null) {
+            maxExposureField.setHorizontalAlignment(JTextField.RIGHT);
+        }
+        rightAlignSpinner(timesliceSpinner);
+        rightAlignSpinner(packetSizeSpinner);
+        rightAlignSpinner(numAreasSpinner);
+    }
+
+    private static void rightAlignSpinner(JSpinner spinner) {
+        if (spinner == null) {
+            return;
+        }
+        if (spinner.getEditor() instanceof JSpinner.DefaultEditor editor) {
+            editor.getTextField().setHorizontalAlignment(JTextField.RIGHT);
+        }
+    }
+
+    /** Mouse wheel uses the spinner's next/previous (octave for time/count, ±1 for areas). */
+    private static void installSpinnerMouseWheel(JSpinner spinner) {
+        if (spinner == null) {
+            return;
+        }
+        MouseWheelListener wheel = (MouseWheelEvent e) -> {
+            if (!spinner.isEnabled()) {
+                return;
+            }
+            e.consume();
+            int rotation = e.getWheelRotation();
+            if (rotation == 0) {
+                return;
+            }
+            Object next = rotation < 0 ? spinner.getNextValue() : spinner.getPreviousValue();
+            if (next != null) {
+                spinner.setValue(next);
+            }
+        };
+        spinner.addMouseWheelListener(wheel);
+        for (Component child : spinner.getComponents()) {
+            child.addMouseWheelListener(wheel);
+            if (child instanceof JSpinner.DefaultEditor editor) {
+                editor.getTextField().addMouseWheelListener(wheel);
+            }
+        }
+    }
+
+    private void installExposureFieldMouseWheel(JTextField field, boolean min) {
+        field.addMouseWheelListener((MouseWheelEvent e) -> {
+            if (!field.isEnabled() || aePlayer == null) {
+                return;
+            }
+            e.consume();
+            int rotation = e.getWheelRotation();
+            if (rotation == 0) {
+                return;
+            }
+            float cur = min ? aePlayer.getMinimumExposureTimeS() : aePlayer.getMaximumExposureTimeS();
+            float next = AbstractAEPlayer.octaveStepExposureTimeS(cur, rotation < 0);
+            if (min) {
+                aePlayer.setMinimumExposureTimeS(next);
+            } else {
+                aePlayer.setMaximumExposureTimeS(next);
+            }
+        });
     }
 
     /**
@@ -238,6 +623,30 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
      */
     public javax.swing.JSlider getPlayerSlider() {
         return playerSlider;
+    }
+
+    /**
+     * Recording scrubber: slider only until timeshift, then the pause/step row too.
+     */
+    void showRecordingScrubber(boolean show, boolean fullControls) {
+        moreControlsPanel.setVisible(show && fullControls);
+        showMoreControlsButton.setVisible(!show || fullControls);
+        if (show) {
+            setVisible(true);
+        }
+    }
+
+    /** Keep the thumb on the live edge without seeking. */
+    void pinSliderToEnd() {
+        if (playerSlider.getValueIsAdjusting()) {
+            return;
+        }
+        int end = playerSlider.getMaximum();
+        if (playerSlider.getValue() == end) {
+            return;
+        }
+        sliderDontProcess = true;
+        playerSlider.setValue(end);
     }
 
     /**
@@ -259,13 +668,30 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
             case FixedTimeSlice:
                 fixedTimeSliceButton.setSelected(true);
                 break;
+            case AreaEventCount:
+                areaEventCountButton.setSelected(true);
+                break;
             case RealTime:
                 realtimeButton.setSelected(true);
         }
         timesliceSpinner.setValue(aePlayer.getTimesliceUs());
-        packetSizeSpinner.setValue(aePlayer.getPacketSizeEvents());
+        if (aePlayer.isAreaEventCountEnabled() && aePlayer.getAreaEventCountExposer() != null) {
+            packetSizeSpinner.setValue(aePlayer.getAreaEventCountExposer().getEventCount());
+        } else {
+            packetSizeSpinner.setValue(aePlayer.getPacketSizeEvents());
+        }
+        if (numAreasSpinner != null) {
+            numAreasSpinner.setValue(Math.max(1, aePlayer.getNumAreas()));
+        }
+        refreshMinimumExposureField();
+        refreshMaximumExposureField();
+        updateCountModeControlEnablement();
 
         pauseButton.setAction(aePlayer.pausePlayAction);
+        // Space is the Playback menu accelerator. The button would also
+        // register SPACE on WHEN_IN_FOCUSED_WINDOW and double-toggle.
+        pauseButton.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+                .put(KeyStroke.getKeyStroke("SPACE"), "none");
         playForwardsButton.setAction(aePlayer.playAction);
         reverseButton.setAction(aePlayer.reverseAction);
         playBackwardsButton.setAction(aePlayer.playBackwardsAction);
@@ -279,27 +705,300 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         setOutB.setAction(aePlayer.markOutAction);
         toggleMarkerB.setAction(aePlayer.toggleMarkerAction);
 
+        if (markerPopupMenu != null) {
+            markerPopupMenu.removeAll();
+            markerPopupMenu.add(aePlayer.pausePlayAction);
+            markerPopupMenu.add(aePlayer.markInAction);
+            markerPopupMenu.add(aePlayer.markOutAction);
+            markerPopupMenu.add(aePlayer.toggleMarkerAction);
+            markerPopupMenu.add(aePlayer.clearJumpMarkersAction);
+            markerPopupMenu.add(aePlayer.clearMarksAction);
+        }
+
         showMoreControlsButton.setAction(moreLessAction);
 
     }
 
-    public void setMarks(Marks marks) {
+    /**
+     * Remove IN/OUT/other mark labels from the playback slider. Call when
+     * opening a different file or stopping playback so leftover markers from
+     * the previous recording are not shown.
+     */
+    public void clearSliderMarks() {
         marksTable.clear();
         markInPosition = null;
         markOutPosition = null;
-        markInPosition = convertToSlider(marks.markIn);
-        markOutPosition = convertToSlider(marks.markOut);
-        marksTable.put(markOutPosition, markOutLabel);
-        marksTable.put(markInPosition, markInLabel);
-        for (long pos : marks.otherMarks) {
-            marksTable.put(convertToSlider(pos), markerLabel);
-        }
+        markPosition = null;
         playerSlider.setLabelTable(marksTable);
-        playerSlider.setPaintLabels(true);
+        playerSlider.setPaintLabels(false);
+        playerSlider.setPlaybackMarks(null, null, null);
+        playerSlider.repaint();
+    }
+
+    public void setMarks(Marks marks) {
+        setMarks(marks, playbackStream());
+    }
+
+    private void setMarks(Marks marks, AEFileInputStreamInterface stream) {
+        if (marks == null) {
+            clearSliderMarks();
+            return;
+        }
+        if (stream == null) {
+            stream = playbackStream();
+        }
+        if (stream == null || stream.size() <= 0) {
+            log.fine("setMarks deferred/skipped: AEInputStream not ready");
+            return;
+        }
+        marksTable.clear();
+        markInPosition = null;
+        markOutPosition = null;
+        boolean inSet = stream.isMarkInSet();
+        boolean outSet = stream.isMarkOutSet();
+        if (inSet) {
+            markInPosition = convertToSlider(stream, marks.markIn);
+            putMark(markInPosition, markInLabel);
+        }
+        if (outSet) {
+            markOutPosition = convertToSlider(stream, marks.markOut);
+            putMark(markOutPosition, markOutLabel);
+        }
+        if (marks.otherMarks != null) {
+            for (long pos : marks.otherMarks) {
+                putMark(convertToSlider(stream, pos), markerLabel);
+            }
+        }
+        refreshSliderMarkPaint();
+    }
+
+    private void applyMarkToggled(PropertyChangeEvent evt, AEFileInputStreamInterface src) {
+        Object oldLocation = evt != null ? evt.getOldValue() : null;
+        Object newLocation = evt != null ? evt.getNewValue() : null;
+        boolean added = newLocation != null;
+        Object loc = added ? newLocation : oldLocation;
+        Integer sliderPos = loc instanceof Number n ? convertToSlider(src, n.longValue()) : null;
+        if (sliderPos == null) {
+            log.fine("toggle marker: no slider position (stream or mapping unavailable)");
+        } else if (added) {
+            putMark(sliderPos, markerLabel);
+        } else {
+            marksTable.remove(sliderPos);
+        }
+        refreshSliderMarkPaint();
+    }
+
+    private void putMark(Integer sliderPos, JLabel label) {
+        if (sliderPos == null || label == null) {
+            return;
+        }
+        marksTable.put(sliderPos, label);
+    }
+
+    private AEFileInputStreamInterface streamFrom(PropertyChangeEvent evt) {
+        if (evt != null && evt.getSource() instanceof AEFileInputStreamInterface s) {
+            return s;
+        }
+        return playbackStream();
+    }
+
+    /** Viewer's file player stream — not {@link net.sf.jaer.SyncPlayer#getAEInputStream()} (always null). */
+    private AEFileInputStreamInterface playbackStream() {
+        if (aeViewer != null && aeViewer.aePlayer != null) {
+            AEFileInputStreamInterface s = aeViewer.aePlayer.getAEInputStream();
+            if (s != null) {
+                return s;
+            }
+        }
+        return aePlayer != null ? aePlayer.getAEInputStream() : null;
+    }
+
+    private Integer sliderPosFromEvent(PropertyChangeEvent evt, AEFileInputStreamInterface stream) {
+        Object nv = evt != null ? evt.getNewValue() : null;
+        if (nv instanceof Number n) {
+            return convertToSlider(stream, n.longValue());
+        }
+        return null;
+    }
+
+    private void reapplyMarksFromStream(AEFileInputStreamInterface stream) {
+        if (stream == null) {
+            stream = playbackStream();
+        }
+        if (stream == null) {
+            refreshSliderMarkPaint();
+            return;
+        }
+        Marks m = new Marks();
+        m.markIn = stream.getMarkInPosition();
+        m.markOut = stream.getMarkOutPosition();
+        if (stream instanceof AEFileInputStream a2) {
+            m = a2.getMarks();
+        } else if (stream instanceof Aedat4FileInputStream a4) {
+            m = a4.getPlaybackMarks();
+        }
+        setMarks(m, stream);
+    }
+
+    private void refreshSliderMarkPaint() {
+        List<Integer> others = new ArrayList<>();
+        for (var e : marksTable.entrySet()) {
+            if (e.getValue() == markerLabel && e.getKey() != null) {
+                others.add(e.getKey());
+            }
+        }
+        playerSlider.setPlaybackMarks(markInPosition, markOutPosition, others);
+        playerSlider.setLabelTable(marksTable);
+        playerSlider.setPaintLabels(false);
+        playerSlider.repaint();
+    }
+
+    /**
+     * Toggle the jump marker under the slider right-click. A marker within
+     * {@link #JUMP_MARKER_HIT_PX} is removed, including every other marker that
+     * paints as the same tick. Otherwise one is added at the click.
+     *
+     * @return true when a marker was added
+     */
+    public boolean toggleJumpMarkerAtPopup() {
+        AEFileInputStreamInterface stream = playbackStream();
+        if (stream == null || playerSlider == null || popupClickX < 0) {
+            return aePlayer.toggleMarker();
+        }
+        List<Long> positions = new ArrayList<>();
+        int[] markerX = markerPixels(stream, positions, popupClickX);
+        int[] hit = jumpMarkerTickAt(popupClickX, markerX, JUMP_MARKER_HIT_PX, JUMP_MARKER_SAME_TICK_PX);
+        if (hit.length > 0) {
+            for (int i : hit) {
+                stream.removeMarkerAt(positions.get(i));
+            }
+            return false;
+        }
+        int max = Math.max(1, playerSlider.getMaximum());
+        float groupFrac = playerSlider.valueAtX(popupClickX) / (float) max;
+        float streamFrac = groupFrac;
+        SyncPlayer sync = syncedPlayer();
+        if (sync != null) {
+            float start = sync.streamStartFraction(stream);
+            float end = sync.streamEndFraction(stream);
+            float span = end - start;
+            if (span > 0f) {
+                streamFrac = (groupFrac - start) / span;
+            }
+        }
+        long index;
+        if (stream instanceof Aedat4FileInputStream a4) {
+            index = a4.eventIndexForSliderFraction(streamFrac);
+        } else {
+            long n = stream.size();
+            index = (long) (Math.max(0f, Math.min(1f, streamFrac)) * n);
+        }
+        return stream.toggleMarkerAt(index);
+    }
+
+    /**
+     * Screen x of each jump marker. A marker in the same slider bin as
+     * {@code clickX} is reported at {@code clickX} so a long recording's
+     * quantized tick still counts as the mark under the pointer.
+     */
+    private int[] markerPixels(AEFileInputStreamInterface stream, List<Long> positions, int clickX) {
+        int clickValue = playerSlider.valueAtX(clickX);
+        List<Integer> xs = new ArrayList<>();
+        for (Long pos : jumpMarkerPositions(stream)) {
+            Integer sv = convertToSlider(stream, pos);
+            if (sv == null || pos == null) {
+                continue;
+            }
+            int x = playerSlider.xAtValue(sv);
+            if (sv.intValue() == clickValue) {
+                x = clickX;
+            }
+            positions.add(pos);
+            xs.add(x);
+        }
+        int[] markerX = new int[xs.size()];
+        for (int i = 0; i < xs.size(); i++) {
+            markerX[i] = xs.get(i);
+        }
+        return markerX;
+    }
+
+    /**
+     * Indices into {@code markerX} of the tick under {@code clickX}.
+     * Empty when the nearest marker is farther than {@code hitPx}.
+     * Markers within {@code sameTickPx} of that nearest line are the same tick.
+     */
+    static int[] jumpMarkerTickAt(int clickX, int[] markerX, int hitPx, int sameTickPx) {
+        if (markerX == null || markerX.length == 0) {
+            return new int[0];
+        }
+        int bestI = -1;
+        int best = Integer.MAX_VALUE;
+        for (int i = 0; i < markerX.length; i++) {
+            int d = Math.abs(markerX[i] - clickX);
+            if (d < best) {
+                best = d;
+                bestI = i;
+            }
+        }
+        if (bestI < 0 || best > hitPx) {
+            return new int[0];
+        }
+        int anchor = markerX[bestI];
+        int n = 0;
+        for (int x : markerX) {
+            if (Math.abs(x - anchor) <= sameTickPx) {
+                n++;
+            }
+        }
+        int[] hit = new int[n];
+        int k = 0;
+        for (int i = 0; i < markerX.length; i++) {
+            if (Math.abs(markerX[i] - anchor) <= sameTickPx) {
+                hit[k++] = i;
+            }
+        }
+        return hit;
+    }
+
+    private List<Long> jumpMarkerPositions(AEFileInputStreamInterface stream) {
+        if (stream instanceof Aedat4FileInputStream a4) {
+            Marks marks = a4.getPlaybackMarks();
+            return marks.otherMarks == null ? List.of() : new ArrayList<>(marks.otherMarks);
+        }
+        if (stream instanceof AEFileInputStream a2) {
+            Marks marks = a2.getMarks();
+            return marks.otherMarks == null ? List.of() : new ArrayList<>(marks.otherMarks);
+        }
+        return List.of();
     }
 
     private Integer convertToSlider(long pos) {
-        return Math.round((float) pos / aePlayer.getAEInputStream().size() * playerSlider.getMaximum());
+        return convertToSlider(playbackStream(), pos);
+    }
+
+    private Integer convertToSlider(AEFileInputStreamInterface stream, long pos) {
+        if (stream == null) {
+            stream = playbackStream();
+        }
+        if (stream == null || playerSlider == null) {
+            return null;
+        }
+        int local = stream.eventPositionToSliderValue(pos, playerSlider.getMaximum());
+        SyncPlayer sync = syncedPlayer();
+        if (sync == null || playerSlider.getMaximum() <= 0) {
+            return local;
+        }
+        float streamFrac = local / (float) playerSlider.getMaximum();
+        float start = sync.streamStartFraction(stream);
+        float end = sync.streamEndFraction(stream);
+        float groupFrac = start + streamFrac * (end - start);
+        if (groupFrac < 0f) {
+            groupFrac = 0f;
+        } else if (groupFrac > 1f) {
+            groupFrac = 1f;
+        }
+        return Math.round(groupFrac * playerSlider.getMaximum());
     }
 
     /**
@@ -334,7 +1033,7 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         buttonGroup1 = new javax.swing.ButtonGroup();
         controlsPanel = new javax.swing.JPanel();
         sliderPanel = new javax.swing.JPanel();
-        playerSlider = new javax.swing.JSlider();
+        playerSlider = new PlaybackPositionSlider();
         showMoreControlsButton = new javax.swing.JButton();
         moreControlsPanel = new javax.swing.JPanel();
         playerControlPanel = new javax.swing.JPanel();
@@ -362,11 +1061,18 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         playbackModePanel = new javax.swing.JPanel();
         fixedTimeSliceButton = new javax.swing.JRadioButton();
         fixedPacketSizeButton = new javax.swing.JRadioButton();
+        areaEventCountButton = new javax.swing.JRadioButton();
         realtimeButton = new javax.swing.JRadioButton();
         timesliceSpinner = new javax.swing.JSpinner();
         msLabel = new javax.swing.JLabel();
         packetSizeSpinner = new javax.swing.JSpinner();
         eventsLabel = new javax.swing.JLabel();
+        numAreasSpinner = new javax.swing.JSpinner();
+        areasLabel = new javax.swing.JLabel();
+        minExposureField = new javax.swing.JTextField();
+        minExposureLabel = new javax.swing.JLabel();
+        maxExposureField = new javax.swing.JTextField();
+        maxExposureLabel = new javax.swing.JLabel();
         syncPanel = new javax.swing.JPanel();
         syncPlaybackCheckBox = new javax.swing.JCheckBox();
 
@@ -589,7 +1295,7 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         moreControlsPanel.add(playerStatusPanel);
 
         playbackModePanel.setAlignmentX(0.0F);
-        playbackModePanel.setPreferredSize(new java.awt.Dimension(600, 60));
+        playbackModePanel.setPreferredSize(new java.awt.Dimension(700, 95));
 
         buttonGroup1.add(fixedTimeSliceButton);
         fixedTimeSliceButton.setText("Fixed time slice");
@@ -606,6 +1312,15 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         fixedPacketSizeButton.addActionListener(new java.awt.event.ActionListener() {
             public void actionPerformed(java.awt.event.ActionEvent evt) {
                 fixedPacketSizeButtonActionPerformed(evt);
+            }
+        });
+
+        buttonGroup1.add(areaEventCountButton);
+        areaEventCountButton.setText("Area event count");
+        areaEventCountButton.setToolTipText("Accumulate until any spatial area reaches N events (f/s changes N). # areas is the grid size.");
+        areaEventCountButton.addActionListener(new java.awt.event.ActionListener() {
+            public void actionPerformed(java.awt.event.ActionEvent evt) {
+                areaEventCountButtonActionPerformed(evt);
             }
         });
 
@@ -629,7 +1344,7 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         msLabel.setText("us");
 
         packetSizeSpinner.setModel(new OctaveSpinnerNumberModel(256, 1, 1000000, 128));
-        packetSizeSpinner.setToolTipText("The event slice number of events");
+        packetSizeSpinner.setToolTipText("ConstantCount events per slice. Default is nearest power of two of (pixels/64): 256 for DVS128, 16k for EVK4.");
         packetSizeSpinner.addChangeListener(new javax.swing.event.ChangeListener() {
             public void stateChanged(javax.swing.event.ChangeEvent evt) {
                 packetSizeSpinnerStateChanged(evt);
@@ -637,6 +1352,52 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         });
 
         eventsLabel.setText("events");
+
+        numAreasSpinner.setModel(new SpinnerNumberModel(AreaEventCountExposer.NUM_AREAS_DEFAULT, 1, 1024, 1));
+        numAreasSpinner.setToolTipText("AreaEventCount: target number of spatial cells covering the chip.");
+        numAreasSpinner.addChangeListener(new javax.swing.event.ChangeListener() {
+            public void stateChanged(javax.swing.event.ChangeEvent evt) {
+                if (aePlayer != null) {
+                    aePlayer.setNumAreas(((Number) numAreasSpinner.getValue()).intValue());
+                }
+            }
+        });
+        areasLabel.setText("areas");
+
+        minExposureField.setColumns(6);
+        minExposureField.setToolTipText("Count methods: do not end a slice until this much event time has passed (0 = no minimum). Default 1 ms.");
+        minExposureField.addActionListener(new java.awt.event.ActionListener() {
+            public void actionPerformed(java.awt.event.ActionEvent evt) {
+                commitMinimumExposureField();
+            }
+        });
+        minExposureField.addFocusListener(new java.awt.event.FocusAdapter() {
+            public void focusLost(java.awt.event.FocusEvent evt) {
+                commitMinimumExposureField();
+            }
+        });
+        minExposureLabel.setText("s min");
+
+        maxExposureField.setColumns(6);
+        maxExposureField.setToolTipText("Count methods: end the slice after this much event time even if the count is not reached (0 = no maximum).");
+        maxExposureField.addActionListener(new java.awt.event.ActionListener() {
+            public void actionPerformed(java.awt.event.ActionEvent evt) {
+                commitMaximumExposureField();
+            }
+        });
+        maxExposureField.addFocusListener(new java.awt.event.FocusAdapter() {
+            public void focusLost(java.awt.event.FocusEvent evt) {
+                commitMaximumExposureField();
+            }
+        });
+        maxExposureLabel.setText("s max");
+
+        installSpinnerMouseWheel(timesliceSpinner);
+        installSpinnerMouseWheel(packetSizeSpinner);
+        installSpinnerMouseWheel(numAreasSpinner);
+        installExposureFieldMouseWheel(minExposureField, true);
+        installExposureFieldMouseWheel(maxExposureField, false);
+        rightAlignNumericFields();
 
         javax.swing.GroupLayout playbackModePanelLayout = new javax.swing.GroupLayout(playbackModePanel);
         playbackModePanel.setLayout(playbackModePanelLayout);
@@ -646,23 +1407,35 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
                 .addContainerGap()
                 .addGroup(playbackModePanelLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
                     .addGroup(playbackModePanelLayout.createSequentialGroup()
+                        .addComponent(fixedTimeSliceButton)
+                        .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
+                        .addComponent(fixedPacketSizeButton)
+                        .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
+                        .addComponent(areaEventCountButton)
+                        .addGap(2, 2, 2)
+                        .addComponent(realtimeButton))
+                    .addGroup(playbackModePanelLayout.createSequentialGroup()
                         .addComponent(timesliceSpinner, javax.swing.GroupLayout.PREFERRED_SIZE, 114, javax.swing.GroupLayout.PREFERRED_SIZE)
                         .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
                         .addComponent(msLabel)
                         .addGap(18, 18, 18)
-                        .addComponent(packetSizeSpinner, javax.swing.GroupLayout.PREFERRED_SIZE, 95, javax.swing.GroupLayout.PREFERRED_SIZE))
-                    .addGroup(playbackModePanelLayout.createSequentialGroup()
-                        .addComponent(fixedTimeSliceButton)
+                        .addComponent(packetSizeSpinner, javax.swing.GroupLayout.PREFERRED_SIZE, 95, javax.swing.GroupLayout.PREFERRED_SIZE)
                         .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                        .addComponent(fixedPacketSizeButton)))
-                .addGroup(playbackModePanelLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-                    .addGroup(playbackModePanelLayout.createSequentialGroup()
-                        .addGap(2, 2, 2)
-                        .addComponent(realtimeButton))
-                    .addGroup(playbackModePanelLayout.createSequentialGroup()
+                        .addComponent(eventsLabel)
+                        .addGap(18, 18, 18)
+                        .addComponent(numAreasSpinner, javax.swing.GroupLayout.PREFERRED_SIZE, 70, javax.swing.GroupLayout.PREFERRED_SIZE)
                         .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                        .addComponent(eventsLabel)))
-                .addContainerGap(180, Short.MAX_VALUE))
+                        .addComponent(areasLabel))
+                    .addGroup(playbackModePanelLayout.createSequentialGroup()
+                        .addGap(138, 138, 138)
+                        .addComponent(minExposureField, javax.swing.GroupLayout.PREFERRED_SIZE, 95, javax.swing.GroupLayout.PREFERRED_SIZE)
+                        .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
+                        .addComponent(minExposureLabel)
+                        .addGap(18, 18, 18)
+                        .addComponent(maxExposureField, javax.swing.GroupLayout.PREFERRED_SIZE, 95, javax.swing.GroupLayout.PREFERRED_SIZE)
+                        .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
+                        .addComponent(maxExposureLabel)))
+                .addContainerGap(20, Short.MAX_VALUE))
         );
         playbackModePanelLayout.setVerticalGroup(
             playbackModePanelLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
@@ -671,13 +1444,22 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
                 .addGroup(playbackModePanelLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.BASELINE)
                     .addComponent(fixedTimeSliceButton)
                     .addComponent(fixedPacketSizeButton)
+                    .addComponent(areaEventCountButton)
                     .addComponent(realtimeButton))
                 .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
                 .addGroup(playbackModePanelLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.BASELINE)
                     .addComponent(timesliceSpinner, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
                     .addComponent(msLabel)
                     .addComponent(packetSizeSpinner, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
-                    .addComponent(eventsLabel))
+                    .addComponent(eventsLabel)
+                    .addComponent(numAreasSpinner, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
+                    .addComponent(areasLabel))
+                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
+                .addGroup(playbackModePanelLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.BASELINE)
+                    .addComponent(minExposureField, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
+                    .addComponent(minExposureLabel)
+                    .addComponent(maxExposureField, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
+                    .addComponent(maxExposureLabel))
                 .addContainerGap(javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE))
         );
 
@@ -699,14 +1481,39 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     private void fixedTimeSliceButtonActionPerformed (java.awt.event.ActionEvent evt) {//GEN-FIRST:event_fixedTimeSliceButtonActionPerformed
         aePlayer.setPlaybackMode(PlaybackMode.FixedTimeSlice);
         timesliceSpinner.setValue(aePlayer.getTimesliceUs());
+        updateCountModeControlEnablement();
 }//GEN-LAST:event_fixedTimeSliceButtonActionPerformed
 
     private void fixedPacketSizeButtonActionPerformed (java.awt.event.ActionEvent evt) {//GEN-FIRST:event_fixedPacketSizeButtonActionPerformed
+        if (aeViewer != null && aeViewer.synchronizedPlaybackRequiresCountDuration()) {
+            JOptionPane.showMessageDialog(this,
+                    "Synchronized playback uses CountDuration so all viewers show the same time slices.");
+            aePlayer.setPlaybackMode(PlaybackMode.FixedTimeSlice);
+            updateCountModeControlEnablement();
+            return;
+        }
         aePlayer.setPlaybackMode(PlaybackMode.FixedPacketSize);
+        updateCountModeControlEnablement();
 }//GEN-LAST:event_fixedPacketSizeButtonActionPerformed
+
+    private void areaEventCountButtonActionPerformed(java.awt.event.ActionEvent evt) {
+        if (aeViewer != null && aeViewer.synchronizedPlaybackRequiresCountDuration()) {
+            JOptionPane.showMessageDialog(this,
+                    "Synchronized playback uses CountDuration so all viewers show the same time slices.");
+            aePlayer.setPlaybackMode(PlaybackMode.FixedTimeSlice);
+            updateCountModeControlEnablement();
+            return;
+        }
+        aePlayer.setPlaybackMode(PlaybackMode.AreaEventCount);
+        if (aePlayer.getAreaEventCountExposer() != null) {
+            packetSizeSpinner.setValue(aePlayer.getAreaEventCountExposer().getEventCount());
+        }
+        updateCountModeControlEnablement();
+    }
 
     private void realtimeButtonActionPerformed (java.awt.event.ActionEvent evt) {//GEN-FIRST:event_realtimeButtonActionPerformed
         aePlayer.setPlaybackMode(PlaybackMode.RealTime);
+        updateCountModeControlEnablement();
 }//GEN-LAST:event_realtimeButtonActionPerformed
 
     private void timesliceSpinnerStateChanged (javax.swing.event.ChangeEvent evt) {//GEN-FIRST:event_timesliceSpinnerStateChanged
@@ -719,28 +1526,67 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
 
     private void packetSizeSpinnerStateChanged (javax.swing.event.ChangeEvent evt) {//GEN-FIRST:event_packetSizeSpinnerStateChanged
         try {
+            if (aePlayer.isAreaEventCountEnabled() && aePlayer.getAreaEventCountExposer() != null) {
+                aePlayer.getAreaEventCountExposer().setEventCount((Integer) packetSizeSpinner.getValue());
+                return;
+            }
             aePlayer.setPacketSizeEvents((Integer) (packetSizeSpinner.getValue()));
         } catch (Exception e) {
             log.warning(e.toString());
         }
 }//GEN-LAST:event_packetSizeSpinnerStateChanged
+    /** Pause state at mouse-down, before seek/single-step. */
     private boolean playerSliderWasPaused = false;
+    /** True between left-button press and matching resume on release. */
+    private boolean playerSliderGestureActive = false;
+
+    /**
+     * Remember play/pause before TrackListener or stateChanged pause for a preview frame.
+     */
+    private void beginSliderSeekGesture() {
+        if (playerSliderGestureActive) {
+            return;
+        }
+        playerSliderGestureActive = true;
+        playerSliderWasPaused = aeViewer.isPaused();
+    }
+
+    /**
+     * Restore the pause state from mouse-down. ViewLoop may already be parked in
+     * the pause wait from {@code doSingleStep}; {@code setPaused(false)} notifies
+     * that wait. Do not interrupt: interrupt closes the playback FileChannel and
+     * breaks the sync barrier.
+     */
+    private void endSliderSeekGesture() {
+        if (!playerSliderGestureActive) {
+            return;
+        }
+        playerSliderGestureActive = false;
+        JAERViewer jv = aeViewer.getJaerViewer();
+        if (jv != null) {
+            for (AEViewer v : jv.getViewers()) {
+                v.setDoSingleStepEnabled(false);
+            }
+        } else {
+            aeViewer.setDoSingleStepEnabled(false);
+        }
+        aeViewer.setPaused(playerSliderWasPaused);
+    }
 
     private void playerSliderMousePressed (java.awt.event.MouseEvent evt) {//GEN-FIRST:event_playerSliderMousePressed
-        //        playerSliderMousePressed=true;
-        playerSliderWasPaused = aePlayer.isPaused();
-        //        log.info("playerSliderWasPaused="+playerSliderWasPaused);
+        if (evt.isPopupTrigger()) {
+            popupClickX = evt.getX();
+        }
+        if (evt.getButton() == MouseEvent.BUTTON1) {
+            beginSliderSeekGesture();
+        }
 }//GEN-LAST:event_playerSliderMousePressed
 
     private void playerSliderMouseReleased (java.awt.event.MouseEvent evt) {//GEN-FIRST:event_playerSliderMouseReleased
-        //        playerSliderMousePressed=false;
-        //        log.info("playerSliderWasPaused="+playerSliderWasPaused);
-        if (!playerSliderWasPaused) {
-            synchronized (aePlayer) {
-                aePlayer.setDoSingleStepEnabled(false);
-                aePlayer.resume(); // might be in middle of single step in viewLoop, which will just pause again
-            }
+        if (evt.isPopupTrigger()) {
+            popupClickX = evt.getX();
         }
+        endSliderSeekGesture();
 }//GEN-LAST:event_playerSliderMouseReleased
 
     private void playerSliderStateChanged (javax.swing.event.ChangeEvent evt) {//GEN-FIRST:event_playerSliderStateChanged
@@ -751,57 +1597,53 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         }
 
         float fracPos = (float) playerSlider.getValue() / (playerSlider.getMaximum());
+        if (aeViewer.offerLiveTimeshiftSlider(fracPos)) {
+            return;
+        }
 
         if (aeViewer.aePlayer.getAEInputStream() == null) {
             return;
         }
 
         synchronized (aePlayer) {
+            JAERViewer jv = aeViewer.getJaerViewer();
             try {
-                int oldtime = aeViewer.aePlayer.getAEInputStream().getMostRecentTimestamp();
-                aeViewer.aePlayer.setFractionalPosition(fracPos); // sets position in events
-                int time = aeViewer.aePlayer.getAEInputStream().getMostRecentTimestamp();
-                aeViewer.aePlayer.getAEInputStream().setCurrentStartTimestamp(time); // tobi commented out to support RosbagFileInputStream
-                String s = String.format("%8.3f s, %10d position", time * 1e-6f, aeViewer.aePlayer.getAEInputStream().position());
-                aeViewer.setStatusMessage(s);
-//                log.info("slider position "+s);
-                //                log.info(this+" slider set time to "+time);
-                if (aeViewer.getJaerViewer().getViewers().size() > 1) {
-                    if (time < oldtime) {
-                        // we need to set position in all viewers so that we catch up to present desired time
-                        AbstractAEPlayer p;
-                        AEFileInputStreamInterface is;
-
-                        try {
-                            for (AEViewer v : aeViewer.getJaerViewer().getViewers()) {
-                                if (true) {
-                                    p = v.aePlayer; // we want local play here!
-                                    is = p.getAEInputStream();
-                                    if (is != null) {
-                                        is.rewind();
-                                    } else {
-                                        log.warning("null ae input stream on reposition");
-                                    }
-
-                                }
-                            }
-                            aeViewer.getJaerViewer().getSyncPlayer().setTime(time);
-                        } catch (Exception e) {
-                            e.printStackTrace();
-                        }
-
-                    }
+                AEFileInputStreamInterface stream = aeViewer.aePlayer.getAEInputStream();
+                SyncPlayer sync = syncedPlayer();
+                long timeUs;
+                if (sync != null) {
+                    // Fraction of the shared axis, not of this camera's own duration.
+                    // Set the playhead before seeking so both thumbs read the same fraction.
+                    timeUs = sync.timestampForSliderFraction(fracPos);
+                    boolean resetFilters = !playerSlider.getValueIsAdjusting();
+                    sync.seekAllToTimestamp(timeUs, aeViewer);
+                    aeViewer.aePlayer.seekToTimestampUs(timeUs, resetFilters);
+                } else {
+                    aeViewer.aePlayer.setPlaybackSliderFraction(fracPos);
+                    timeUs = stream.getPositionTimestampUs();
+                    stream.setCurrentStartTimestamp((int) timeUs);
                 }
+                String s = String.format("%8.3f s, %10d position",
+                        timeUs * 1e-6, stream.position());
+                aeViewer.setStatusMessage(s);
             } catch (IllegalArgumentException e) {
                 e.printStackTrace();
             }
-            boolean wasPaused = aeViewer.getJaerViewer().getSyncPlayer().isPaused();
-            aeViewer.getJaerViewer().getSyncPlayer().doSingleStep();
-            aeViewer.getJaerViewer().getSyncPlayer().setPaused(wasPaused);
-            // inform all listeners on the players that they have been repositioned
-            for (AEViewer v : aeViewer.getJaerViewer().getViewers()) {
-                if (v.getAePlayer() != null && v.getAePlayer().getAEInputStream() != null) {
-                    v.getAePlayer().getSupport().firePropertyChange(AEInputStream.EVENT_REPOSITIONED, null, v.getAePlayer().getAEInputStream().position());
+            // Preview the new packet. doSingleStep always pauses; restore on mouse up.
+            // After a click, mouseClicked can fire after we already restored play — do not pause again.
+            if (playerSliderGestureActive || aeViewer.isPaused()) {
+                if (jv != null && jv.getSyncPlayer() != null) {
+                    jv.getSyncPlayer().refreshPausedFrame();
+                } else {
+                    aeViewer.doSingleStep();
+                }
+            }
+            if (jv != null) {
+                for (AEViewer v : jv.getViewers()) {
+                    AEPlayer local = v.getLocalAePlayer();
+                    if (local != null && local.getAEInputStream() != null) {
+                        local.getSupport().firePropertyChange(AEInputStream.EVENT_REPOSITIONED, null, local.getAEInputStream().position());
+                    }
                 }
             }
         }
@@ -852,6 +1694,13 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     private javax.swing.JTextField eventField;
     private javax.swing.JLabel eventFieldLabel;
     private javax.swing.JLabel eventsLabel;
+    private javax.swing.JSpinner numAreasSpinner;
+    private javax.swing.JLabel areasLabel;
+    private javax.swing.JTextField minExposureField;
+    private javax.swing.JLabel minExposureLabel;
+    private javax.swing.JTextField maxExposureField;
+    private javax.swing.JLabel maxExposureLabel;
+    private javax.swing.JRadioButton areaEventCountButton;
     private javax.swing.JRadioButton fixedPacketSizeButton;
     private javax.swing.JRadioButton fixedTimeSliceButton;
     private javax.swing.JPanel jPanel2;
@@ -866,7 +1715,7 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     private javax.swing.JButton playSlowerButton;
     private javax.swing.JPanel playbackModePanel;
     private javax.swing.JPanel playerControlPanel;
-    private javax.swing.JSlider playerSlider;
+    private PlaybackPositionSlider playerSlider;
     private javax.swing.JPanel playerStatusPanel;
     private javax.swing.JRadioButton realtimeButton;
     private javax.swing.JToggleButton repeatPlaybackButton;

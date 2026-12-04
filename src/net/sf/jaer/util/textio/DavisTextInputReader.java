@@ -39,6 +39,7 @@ import javax.swing.SwingWorker;
 import javax.swing.filechooser.FileFilter;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.ApsDvsEventPacket;
@@ -49,7 +50,9 @@ import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.event.PolarityEvent.Polarity;
 import static net.sf.jaer.eventprocessing.EventFilter.log;
 import net.sf.jaer.eventprocessing.FilterFrame;
+import net.sf.jaer.eventprocessing.filter.AreaEventCountExposer;
 import net.sf.jaer.graphics.AEViewer;
+import net.sf.jaer.graphics.AbstractAEPlayer;
 import static net.sf.jaer.graphics.AbstractAEPlayer.EVENT_FILEOPEN;
 import net.sf.jaer.graphics.FrameAnnotater;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
@@ -65,6 +68,28 @@ import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
         + "<p>Input format is compatible with <a href=\"http://rpg.ifi.uzh.ch/davis_data.html\">rpg.ifi.uzh.ch/davis_data.html</a>"
         + "i.e. one DVS event per line,  <i>(timestamp x y polarity)</i>, timestamp is float seconds, x, y, polarity are ints. polarity is 0 for off, 1 for on"
         + "<p> DavisTextInputReader uses the current time slice duration or event count depending on FlexTime setting in View/Flextime enabled menu")
+@Help("""
+<html>
+<body>
+<h2>DavisTextInputReader</h2>
+<p>Plays a <b>text</b> DVS file as if it were an AEDAT recording. Format matches
+<a href="http://rpg.ifi.uzh.ch/davis_data.html">RPG DAVIS text</a>: one event per line
+<code>timestamp x y polarity</code>, timestamp in seconds (float), polarity 0=OFF, 1=ON.
+Packet size follows the AEViewer time slice or FlexTime event count.</p>
+<hr>
+<h3>How to use</h3>
+<ol>
+<li>Enable the filter. Click <code>openFile</code> and choose the <code>.txt</code>.</li>
+<li><code>rewind</code> reopens from the start; <code>closeFile</code> stops.</li>
+<li><code>flipPolarity</code> swaps ON/OFF if the file uses the opposite convention.</li>
+<li><code>checkNonMonotonicTimestamps</code> warns if time goes backwards.</li>
+<li><code>openFileAndRecordAedat</code> converts the text file to <code>.aedat2</code>
+with the same base name.</li>
+</ol>
+<p>To export text from jAER, use <code>DavisTextOutputWriter</code>.</p>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class DavisTextInputReader extends AbstractDavisTextIo implements PropertyChangeListener, FrameAnnotater {
 
@@ -72,6 +97,7 @@ public class DavisTextInputReader extends AbstractDavisTextIo implements Propert
     // for logging concole messages
     private BufferedReader dvsReader = null;
     private int lastTimestampRead = 0, lastPacketLastTimestamp = 0;
+    private short lastParsedX = -1, lastParsedY = -1;
     private boolean noEventsReadYet = true; // set false when new file is opened
     private int numEventsThisPacket = 0, numEventsInFile = 0;
     private ApsDvsEventPacket outputPacket = null;
@@ -177,7 +203,7 @@ public class DavisTextInputReader extends AbstractDavisTextIo implements Propert
     }
 
     synchronized public void doOpenFileAndRecordAedat() {
-        getChip().getAeViewer().startLogging();
+        getChip().getAeViewer().startRecording();
         openFileAndRecordAedat = true;
         doOpenFile();
     }
@@ -363,9 +389,17 @@ public class DavisTextInputReader extends AbstractDavisTextIo implements Propert
         if (dvsReader == null) {
             return outputPacket;
         }
-        boolean flextime = getChip().getAeViewer().getAePlayer().isFlexTimeEnabled();
-        int durationUs = getChip().getAeViewer().getAePlayer().getTimesliceUs(); // TODO handle flex time (constant count)
-        int eventCount = getChip().getAeViewer().getAePlayer().getPacketSizeEvents();
+        AbstractAEPlayer player = getChip().getAeViewer().getAePlayer();
+        boolean area = player.isAreaEventCountEnabled();
+        boolean flextime = !area && player.isFlexTimeEnabled();
+        int durationUs = player.getTimesliceUs();
+        int eventCount = player.getPacketSizeEvents();
+        int minExposureUs = player.getMinimumExposureTimeUs();
+        int maxExposureUs = player.getMaximumExposureTimeUs();
+        AreaEventCountExposer exposer = area ? player.getAreaEventCountExposer() : null;
+        if (exposer != null) {
+            exposer.resetAccumulation();
+        }
         OutputEventIterator outItr = outputPacket.outputIterator();
 //        lastTimestampRead = lastPacketLastTimestamp;
         String line = null;
@@ -373,15 +407,23 @@ public class DavisTextInputReader extends AbstractDavisTextIo implements Propert
         maxY = chip.getSizeY();
         boolean noEventsInThisPacket = true;
         numEventsThisPacket = 0;
+        int packetStartTimestamp = lastTimestampRead;
+        boolean havePacketStart = false;
         while (dvsReader != null && (noEventsReadYet || noEventsInThisPacket)
-                || (!flextime && lastTimestampRead < lastPacketLastTimestamp + durationUs)
-                || (flextime && numEventsThisPacket < eventCount)) {
+                || (area && exposer != null && !exposer.isExposed())
+                || (!area && !flextime && lastTimestampRead < lastPacketLastTimestamp + durationUs)
+                || (!area && flextime
+                        && !(havePacketStart && maxExposureUs > 0
+                                && lastTimestampRead - packetStartTimestamp >= maxExposureUs)
+                        && (numEventsThisPacket < eventCount
+                                || (havePacketStart && minExposureUs > 0
+                                        && lastTimestampRead - packetStartTimestamp < minExposureUs)))) {
             try {
                 line = dvsReader.readLine();
                 if (line == null) {
                     log.info(String.format("reached end of file after %,d lines and %,d events; rewinding", lastLineNumber, getEventsProcessed()));
                     if (openFileAndRecordAedat) {
-                        getChip().getAeViewer().stopLogging(true);
+                        getChip().getAeViewer().stopRecording(true);
                         openFileAndRecordAedat = false;
                         doCloseFile();
                         break;
@@ -394,6 +436,13 @@ public class DavisTextInputReader extends AbstractDavisTextIo implements Propert
                 parseEvent(line, outItr);
                 noEventsInThisPacket = false;
                 numEventsThisPacket++;
+                if (!havePacketStart) {
+                    packetStartTimestamp = lastTimestampRead;
+                    havePacketStart = true;
+                }
+                if (exposer != null && lastParsedX >= 0) {
+                    exposer.addEvent(lastParsedX, lastParsedY, lastTimestampRead);
+                }
             } catch (EOFException eof) {
                 log.info("EOF (end of file)");
                 doCloseFile();
@@ -455,6 +504,8 @@ public class DavisTextInputReader extends AbstractDavisTextIo implements Propert
             previousTimestamp = lastTimestampRead;
             short x = Short.parseShort(split[ix]);
             short y = Short.parseShort(split[iy]);
+            lastParsedX = x;
+            lastParsedY = y;
             byte pol = Byte.parseByte(split[ip]);
 
             if (x < 0 || x >= maxX || y < 0 || y >= maxY) {

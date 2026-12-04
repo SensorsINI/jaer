@@ -27,19 +27,18 @@ import java.io.PrintWriter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.Iterator;
 import javax.swing.JFileChooser;
 import javax.swing.JOptionPane;
 import javax.swing.filechooser.FileFilter;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.chip.AEChip;
-import net.sf.jaer.event.ApsDvsEvent;
-import net.sf.jaer.event.ApsDvsEventPacket;
 import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.EventPacket;
+import net.sf.jaer.event.ImuPacket;
+import net.sf.jaer.event.PacketType;
 import net.sf.jaer.event.PolarityEvent;
-import net.sf.jaer.event.PolarityEvent.Polarity;
 import net.sf.jaer.eventio.AEInputStream;
 import static net.sf.jaer.eventprocessing.EventFilter.log;
 import net.sf.jaer.graphics.AEViewer;
@@ -54,6 +53,32 @@ import net.sf.jaer.graphics.AEViewer;
 @Description("<html>Writes out text CSV (comma separated values or space separate values) format files with DVS and IMU data from DAVIS and DVS cameras."
         + " <p>Previous filtering affects the output. "
         + "<p>Output format is compatible with <a href=\"http://rpg.ifi.uzh.ch/davis_data.html \">rpg.ifi.uzh.ch/davis_data.html</a>")
+@Help("""
+<html>
+<body>
+<h2>DavisTextOutputWriter</h2>
+<p>Python dataloaders and File → Save As (CSV / HDF5 / AEDAT-4):
+<a href="https://github.com/SensorsINI/jaer/blob/master/docs/README-DNN-OpenCV-ROS.md">docs/README-DNN-OpenCV-ROS.md</a>.</p>
+<p>Writes DVS (and optionally IMU) to a <b>text / CSV</b> file in
+<a href="http://rpg.ifi.uzh.ch/davis_data.html">RPG DAVIS text</a> style.
+<b>Upstream filters affect what is written.</b></p>
+<hr>
+<h3>How to use</h3>
+<ol>
+<li>Put this filter last in the chain. Enable it.</li>
+<li>Choose <code>dvsEvents</code> and/or <code>imuSamples</code>.</li>
+<li><code>startRecordingAndSaveAs</code>, play the stream, then <code>closeFiles</code>.</li>
+<li><code>rewindBeforeRecording</code> / <code>closeOnRewind</code> for unattended file conversion.</li>
+<li><code>maxEvents</code> auto-closes after that many events (0 = unlimited).</li>
+</ol>
+<p>DVS line: <code>timestamp(&micro;s) x y polarity</code> (0=OFF, 1=ON; see
+<code>useUsTimestamps</code> / <code>useSignedPolarity</code> on the text-IO base class).
+IMU line: timestamp plus accel (g) and gyro (deg/s).
+<code>writeOnlyWhenMousePressed</code> / <code>writeEnabled</code> gate output.
+<code>showFolderInDesktop</code> opens the last folder.</p>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class DavisTextOutputWriter extends AbstractDavisTextIo implements PropertyChangeListener {
 
@@ -95,89 +120,82 @@ public class DavisTextOutputWriter extends AbstractDavisTextIo implements Proper
     }
 
     /**
-     * Processes packet to write output
+     * Processes packet to write output (legacy / polarity-only path).
      *
      * @param in input packet
      * @return input packet
      */
     @Override
     synchronized public EventPacket<? extends BasicEvent> filterPacket(EventPacket<? extends BasicEvent> in) {
-//        if (!chipPropertyChangeListenerAdded) {
-//            if (chip.getAeViewer() != null) {
-//                chip.getAeViewer().getSupport().addPropertyChangeListener(AEInputStream.EVENT_REWOUND, this);
-//                chipPropertyChangeListenerAdded = true;
-//            }
-//        }
-        if (!isWriteEnabled() || (!dvsEvents && !imuSamples /*&& !apsFrames*/)) {
+        return processPolarity(in);
+    }
+
+    @Override
+    public boolean accepts(PacketType type) {
+        return type == PacketType.POLARITY || (type != null && type.isImu());
+    }
+
+    @Override
+    synchronized public EventPacket<? extends BasicEvent> processPolarity(EventPacket<? extends BasicEvent> in) {
+        if (!isWriteEnabled() || !dvsEvents || dvsWriter == null) {
             return in;
         }
-        boolean davis = false;
-//        try {
-        Iterator itr = null;
-        if (in instanceof ApsDvsEventPacket) {
-            itr = ((ApsDvsEventPacket) in).fullIterator();
-            davis = true;
-        } else {
-            itr = in.inputIterator();
-            davis = false;
-        }
-        while (itr.hasNext()) { // skips events that have been filtered out
-            BasicEvent be = (BasicEvent) itr.next();
-            // we get all events, including IMU, DVS, and APS samples
-
-            if (!davis) { // pure DVS
-                PolarityEvent ae = (PolarityEvent) be;
-                if (dvsEvents && dvsWriter != null) {
-                    writeDvsEvent(ae);
-                }
-            } else { // davis type
-                ApsDvsEvent ae = (ApsDvsEvent) be;
-                if (dvsEvents && dvsWriter != null && ae.isDVSEvent()) {
-                    writeDvsEvent(ae);
-                } else if (imuSamples && imuWriter != null && ae.isImuSample()) {
-                    IMUSample i = ae.getImuSample();
-                    imuWriter.println(String.format("%d %f %f %f %f %f %f", ae.timestamp,
-                            i.getAccelX(), i.getAccelY(), i.getAccelZ(),
-                            i.getGyroTiltX(), i.getGyroYawY(), i.getGyroRollZ()));
-                    incrementCountAndMaybeCloseOutput(be);
-                }
+        for (BasicEvent be : in) {
+            if (be == null || be.isFilteredOut() || !(be instanceof PolarityEvent)) {
+                continue;
             }
-
+            writeDvsEvent((PolarityEvent) be);
         }
+        checkWritersForError();
+        return in;
+    }
+
+    @Override
+    synchronized public ImuPacket processImu(ImuPacket in) {
+        if (!isWriteEnabled() || !imuSamples || imuWriter == null || in == null) {
+            return in;
+        }
+        for (int i = 0; i < in.getSize(); i++) {
+            IMUSample sample = in.get(i);
+            if (sample == null) {
+                continue;
+            }
+            if (rewindPending) {
+                continue;
+            }
+            imuWriter.println(String.format("%d %f %f %f %f %f %f", sample.getTimestampUs(),
+                    sample.getAccelX(), sample.getAccelY(), sample.getAccelZ(),
+                    sample.getGyroTiltX(), sample.getGyroYawY(), sample.getGyroRollZ()));
+            // reuse timestamp check via a synthetic BasicEvent-like call
+            if (sample.getTimestampUs() < lastTimestampWritten) {
+                log.warning(String.format("nonmontonic IMU timestamp written (previous %d, this %d)",
+                        lastTimestampWritten, sample.getTimestampUs()));
+            }
+            lastTimestampWritten = sample.getTimestampUs();
+            setEventsProcessed(getEventsProcessed() + 1);
+            if (maxEvents > 0 && eventsProcessed >= maxEvents && isFilesOpen()) {
+                log.info("wrote maxEvents=" + maxEvents + " events; closing files");
+                doCloseFiles();
+                break;
+            }
+        }
+        checkWritersForError();
+        return in;
+    }
+
+    private void checkWritersForError() {
         for (PrintWriter p : writers) {
             if (p.checkError()) {
                 log.warning("Eror occured writing to file, closing all files");
                 showWarningDialogInSwingThread("Eror occured writing to file, closing all files", "Error writing");
                 doCloseFiles();
+                break;
             }
         }
-        return in;
     }
 
-    private int polValue(Polarity p) {
-        if (useSignedPolarity) {
-            return p == Polarity.Off ? -1 : 1;
-        } else {
-            return p == Polarity.Off ? 0 : 1;
-        }
-    }
-    
-    private String formatEvent(PolarityEvent ae){
-        char sep=useCSV?',':' ';
-        String tsString=useUsTimestamps?Integer.toString(ae.timestamp): Float.toString(1e-6f * ae.timestamp);
-        StringBuilder sb=new StringBuilder();
-        sb.append(tsString);
-        sb.append(sep);
-        sb.append(Integer.toString(ae.x));
-        sb.append(sep);
-        sb.append(Integer.toString(ae.y));
-        sb.append(sep);
-        sb.append(Integer.toString(polValue(ae.polarity)));
-        if(isSpecialEvents()){
-            sb.append(sep);
-            sb.append(ae.isSpecial()?"1":"0");
-        }
-        return sb.toString();
+    private String formatEvent(PolarityEvent ae) {
+        return DavisTextEventFormatter.from(this).format(ae);
     }
 
     private void writeDvsEvent(PolarityEvent ae) {
@@ -320,14 +338,8 @@ public class DavisTextOutputWriter extends AbstractDavisTextIo implements Proper
                 String fn = basename + "-events.txt";
                 if (checkFileExists(fn)) {
                     dvsWriter = openWriter(new File(fn));
-                    String tsStr = useUsTimestamps ? "timestamp(int32 us)" : "timestamp(float s)";
-                    String polStr = useSignedPolarity ? "polarity(off/on=-1/+1)" : "polarity(off/on=0/1)";
-                    if(!isSpecialEvents()){
-                        dvsWriter.println(String.format("# dvs-events: One event per line:  %s x y %s", tsStr, polStr));
-                    }else{
-                        String specStr = "Special event (1=special, 0=normal)";
-                        dvsWriter.println(String.format("# dvs-events: One event per line:  %s x y %s, %s", tsStr, polStr, specStr));
-                    }
+                    dvsWriter.println("# dvs-events: One event per line:  "
+                            + DavisTextEventFormatter.from(this).columnLegend());
                 }
             }
             if (imuSamples) {

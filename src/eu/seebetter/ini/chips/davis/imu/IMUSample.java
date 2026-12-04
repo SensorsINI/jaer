@@ -13,9 +13,17 @@ import net.sf.jaer.util.filter.LowpassFilter;
 import eu.seebetter.ini.chips.DavisChip;
 
 /**
- * Encapsulates data sent from device Invensense Inertial Measurement Unit (IMU)
- * MPU-6150. (acceleration x/y/z, temperature, gyro x/y/z => 7 x 2 bytes = 14
- * bytes) plus the sample timestamp.
+ * Encapsulates one IMU sample (the IMU event): accel x/y/z, temperature, gyro
+ * x/y/z, plus timestamp. Used on DAVIS (MPU-6150) and DVXplorer (BMI160) after
+ * axis remapping into this camera frame.
+ * <p>
+ * Gyro signs are <em>camera</em> motion from the camera viewpoint (looking
+ * through the lens / at the display). Image motion is the opposite:
+ * <ul>
+ * <li>{@link #getGyroYawY() pan}: positive = camera pans right, image shifts left</li>
+ * <li>{@link #getGyroTiltX() tilt}: positive = camera tilts up, image shifts down</li>
+ * <li>{@link #getGyroRollZ() roll}: positive = camera rolls clockwise, image rolls CCW</li>
+ * </ul>
  *
  */
 public class IMUSample {
@@ -191,6 +199,11 @@ public class IMUSample {
             this.nextCode = nextCode;
         }
 
+        /** Next {@link IMUSampleType#code} to fill when the sample spans AE packets. */
+        public int getNextCode() {
+            return nextCode;
+        }
+
         @Override
         public String toString() {
             return String.format("IncompleteIMUSampleException holding %s completed up to sampleType.code=%d",
@@ -287,17 +300,56 @@ public class IMUSample {
         return code;
     }
 
+    /** True when {@code addr} is a DAVIS IMU word (any of the 7 sample types). */
+    public static boolean isImuAddress(final int addr) {
+        return (DavisChip.ADDRESS_TYPE_IMU & addr) == DavisChip.ADDRESS_TYPE_IMU;
+    }
+
     /**
-     * Creates a new IMUSample collection from the short buffer of 7
-     * measurements
+     * Start a sample on type code 0, or resume a partial sample on the next IMU
+     * word (Save As / {@code readPacketByNumber} often splits the 7-word block).
+     */
+    public static boolean shouldDecodeImu(final int addr, final IncompleteIMUSampleException incomplete) {
+        if (!isImuAddress(addr)) {
+            return false;
+        }
+        if (incomplete != null) {
+            return true;
+        }
+        return extractSampleTypeCode(addr) == 0;
+    }
+
+    /**
+     * Raw-index increment after a completed sample, besides the extract loop's
+     * {@code i++}. Uses the incomplete state from <em>before</em> construct.
+     */
+    public static int advanceAfterCompleteSample(final IncompleteIMUSampleException incompleteBefore) {
+        final int startCode = incompleteBefore == null ? 0 : incompleteBefore.getNextCode();
+        return IMUSample.SIZE_EVENTS - startCode - 1;
+    }
+
+    /**
+     * Creates a new IMUSample from the short buffer of 7 IMU measurements
+     * (USB / rosbag decode). Also computes {@link #getDeltaTimeUs()}.
      *
      * @param ts timestamp
      * @param buf short array with 7 measurements from IMU Sensor
-     *
      */
     public IMUSample(final int ts, final short[] buf) {
         this();
         setFromShortArrayBuf(ts, buf);
+        updateStatistics(ts);
+    }
+
+    /**
+     * Like {@link #IMUSample(int, short[])} but does not update the static
+     * sample-interval stats. Use when encoding into {@link AEPacketRaw} so
+     * {@link #constructFromAEPacketRaw} is the sole stats update.
+     */
+    public static IMUSample fromRawUntracked(final int ts, final short[] buf) {
+        final IMUSample sample = new IMUSample();
+        sample.setFromShortArrayBuf(ts, buf);
+        return sample;
     }
 
     private void setFromShortArrayBuf(final int ts, final short[] buf) {
@@ -363,7 +415,8 @@ public class IMUSample {
     }
 
     /**
-     * Returns rotation in deg/sec. Positive is rotating clockwise.
+     * Roll rate in deg/s. Positive: camera rolls clockwise from the camera
+     * viewpoint; the image therefore rolls counterclockwise.
      *
      * @return the rotational velocity in deg/s
      */
@@ -372,7 +425,8 @@ public class IMUSample {
     }
 
     /**
-     * Returns rotation in deg/sec. Positive is tilt up.
+     * Tilt rate in deg/s. Positive: camera tilts up from the camera viewpoint;
+     * the image therefore shifts down.
      *
      * @return the rotational velocity in deg/s
      */
@@ -381,7 +435,8 @@ public class IMUSample {
     }
 
     /**
-     * Returns rotation in deg/sec. Positive is yaw right.
+     * Pan (yaw) rate in deg/s. Positive: camera pans right from the camera
+     * viewpoint; the image therefore shifts left.
      *
      * @return the rotational velocity in deg/s
      */
@@ -414,6 +469,28 @@ public class IMUSample {
      */
     public void setTimestampUs(final int timestamp) {
         timestampUs = timestamp;
+    }
+
+    /**
+     * Fills this sample from physical units as written to AEDAT-4 / DV IMU
+     * packets (same units and camera-viewpoint signs as {@link #getAccelX()},
+     * {@link #getGyroTiltX()}, {@link #getGyroYawY()}, {@link #getGyroRollZ()},
+     * {@link #getTemperature()}, etc.).
+     */
+    public void setFromPhysicalUnits(final int timestampUs,
+            final float accelXg, final float accelYg, final float accelZg,
+            final float gyroTiltXdps, final float gyroYawYdps, final float gyroRollZdps,
+            final float temperatureC) {
+        this.timestampUs = timestampUs;
+        data[IMUSampleType.ax.code] = (short) Math.round(-accelXg / accelSensitivityScaleFactorGPerLsb);
+        data[IMUSampleType.ay.code] = (short) Math.round(accelYg / accelSensitivityScaleFactorGPerLsb);
+        data[IMUSampleType.az.code] = (short) Math.round(accelZg / accelSensitivityScaleFactorGPerLsb);
+        data[IMUSampleType.gx.code] = (short) Math.round(-gyroTiltXdps / gyroSensitivityScaleFactorDegPerSecPerLsb);
+        data[IMUSampleType.gy.code] = (short) Math.round(gyroYawYdps / gyroSensitivityScaleFactorDegPerSecPerLsb);
+        data[IMUSampleType.gz.code] = (short) Math.round(-gyroRollZdps / gyroSensitivityScaleFactorDegPerSecPerLsb);
+        data[IMUSampleType.temp.code] = (short) Math.round(
+                (temperatureC - temperatureOffsetDegC) / temperatureScaleFactorDegCPerLsb);
+        updateStatistics(timestampUs);
     }
 
     /**

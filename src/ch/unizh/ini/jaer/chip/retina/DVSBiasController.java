@@ -6,70 +6,121 @@
  */
 package ch.unizh.ini.jaer.chip.retina;
 
+import java.awt.Color;
+import java.beans.PropertyChangeEvent;
+import java.util.ArrayList;
+import java.util.logging.Level;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import javax.swing.SwingUtilities;
+
 import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
 import com.jogamp.opengl.GLAutoDrawable;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.chip.AEChip;
+import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.EventPacket;
+import net.sf.jaer.event.PacketType;
 import net.sf.jaer.eventprocessing.EventFilter2D;
 import net.sf.jaer.eventprocessing.FilterChain;
+import net.sf.jaer.eventprocessing.FilterFrame;
 import net.sf.jaer.eventprocessing.filter.EventRateEstimator;
-import net.sf.jaer.graphics.FrameAnnotater;
-import net.sf.jaer.util.EngineeringFormat;
-
-import com.jogamp.opengl.util.gl2.GLUT;
-import gnu.io.NRSerialPort;
-import java.beans.PropertyChangeEvent;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.util.Set;
-import java.util.logging.Level;
-import java.util.logging.Logger;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
-import net.sf.jaer.DevelopmentStatus;
-import static net.sf.jaer.eventprocessing.EventFilter.log;
 import net.sf.jaer.eventprocessing.filter.SpatioTemporalCorrelationFilter;
 import net.sf.jaer.graphics.AEViewer;
+import net.sf.jaer.graphics.FrameAnnotater;
+import net.sf.jaer.util.DrawGL;
+import net.sf.jaer.util.EngineeringFormat;
 import net.sf.jaer.util.TobiLogger;
 
 /**
  * Controls the rate of events from the retina by controlling retina biases. The
  * event threshold is increased if rate exceeds eventRateHighHz until rate drops
  * below eventRateHighHz. The threshold is decreased if rate is lower than
- * eventRateLowHz. Hysterisis limits crossing noise. A lowpass filter smooths
+ * eventRateLowHz. Hysteresis limits crossing noise. A lowpass filter smooths
  * the rate measurements.
  *
  * @author tobi
  */
 @Description("Adaptively controls biases on DVS sensors (that implement DVSTweaks on their bias generator) to control event rate")
+@Help("""
+<html>
+<body>
+<h2>DVSBiasController</h2>
+<p>Closed-loop <b>DVSTweaks</b> on chips that support them: raises threshold / refractory
+when the rate is too high, lowers them when too low, or targets SNR / noise limits.
+A low-pass rate estimate and hysteresis avoid chatter.</p>
+<p>Also on the Biasgen <b>DVS Auto Controller</b> tab for DVS128, DAVIS, Prophesee, and NRV.
+That path auto-installs this filter <b>disabled</b> and with <code>outputRawInput=true</code>
+so enabling auto-control does not denoise the live stream. Experts can still open the
+same instance from the Filter menu.</p>
+<hr>
+<h3>How to use</h3>
+<ol>
+<li>Open a live DVS/DAVIS (or playback; rates are measured either way, but biases
+are sent only when hardware is present).</li>
+<li>Enable this filter (or the Biasgen tab Enable checkbox).</li>
+<li>Set <code>goal</code>: BoundEventRate (threshold), LimitEventRate (refractory),
+TargetSNR / LimitNoise (bandwidth), or None.</li>
+<li>For rate bounds: <code>eventRateLowHz</code> / <code>eventRateHighHz</code>
+and <code>eventRateBoundsHysteresisFactor</code>.</li>
+<li><code>tweakStepAmount</code> / <code>minCommandIntervalMs</code> /
+<code>ignoreEventsAfterBiasChangeMs</code> limit how fast biases move (bias changes cause noise).</li>
+<li><code>revertAllTweaks</code> returns threshold/bandwidth/refractory tweaks to 0.</li>
+</ol>
+<p>Enclosed <code>SpatioTemporalCorrelationFilter</code> runs only for
+<code>TargetSNR</code> / <code>LimitNoise</code> (or when
+<code>outputRawInput</code> is unselected). <code>correlationTimeS</code> sets
+its window. With <code>outputRawInput</code> (default), the live packet is
+passed through. <code>showAnnotation</code> overlays a short active label;
+<code>showDetailedInformation</code> (default) adds the active goal, relevant rates or SNR,
+and only the tweak bar that goal controls. Optional
+CSV logging from FilterFrame Options.</p>
+<h3>Reference</h3>
+<p>T. Delbruck, R. Graca, and M. Paluch, “<a href="https://doi.org/10.1109/CVPRW53098.2021.00146">Feedback control of event cameras</a>,” IEEE, Jun. 2021. doi: 10.1109/cvprw53098.2021.00146</p>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
+
+    public static final String EVENT_INPUT_RATE = "inputEventRate";
+    public static final String EVENT_SIGNAL_RATE = "signalEventRate";
+    public static final String EVENT_NOISE_RATE = "noiseEventRate";
+    public static final String EVENT_SNR = "snr";
+    public static final String EVENT_GOAL = "goal";
+    public static final String EVENT_RATE_STATE = "eventRateState";
+    public static final String EVENT_NOISE_STATE = "noiseEventRateState";
+    public static final String EVENT_SNR_STATE = "snrState";
+    public static final String EVENT_THRESHOLD_TWEAK = "thresholdTweak";
+    public static final String EVENT_BANDWIDTH_TWEAK = "bandwidthTweak";
+    public static final String EVENT_MAX_FIRING_RATE_TWEAK = "maxFiringRateTweak";
+    public static final String EVENT_CONTROL_STATE = "controlState";
 
     public enum Goal {
         None, BoundEventRate, TargetSNR, LimitNoise, LimitEventRate
     }
+
     private Goal goal = Goal.None;
 
     private float eventRateHighHz = getFloat("eventRateHighHz", 1e6f);
-    private float eventRateLowHz = getFloat("rateLowKeps", 100e3f);
+    private float eventRateLowHz = getFloat("eventRateLowHz", 100e3f);
     private float eventRateBoundsHysteresisFactor = getFloat("eventRateBoundsHysteresisFactor", 1.3f);
     protected float snrHysteresis = getFloat("snrHysteresis", .2f);
     private int minCommandIntervalMs = getInt("minCommandIntervalMs", 300);
     protected int ignoreEventsAfterBiasChangeMs = getInt("ignoreEventsAfterBiasChangeMs", 100);
-    private long lastBiasChangeTimeMs = 0; // limits use of status messages that control biases
+    private long lastBiasChangeTimeMs = 0;
+    private boolean ignoringBiasChangeEvents = false;
     private float tweakStepAmount = getFloat("tweakStepAmount", .01f);
-//    private boolean changeDvsEventThresholds = getBoolean("changeDvsEventThresholds", true);
-//    private boolean changeDvsRefractoryPeriod = getBoolean("changeDvsRefractoryPeriod", true);
-//    private boolean changeDvsPixelBandwidth = getBoolean("changeDvsPixelBandwidth", true);
     private boolean showAnnotation = getBoolean("showAnnotation", true);
-    protected boolean outputRawInput = getBoolean("outputRawInput", false);
+    private boolean showDetailedInformation = getBoolean("showDetailedInformation", true);
+    protected boolean outputRawInput = getBoolean("outputRawInput", true);
     private EventRateEstimator denoisedRateEstimator, inputRateEstimator;
     private SpatioTemporalCorrelationFilter noiseFilter;
-    final GLUT glut = new GLUT();
     TobiLogger tobiLogger;
     private boolean writeLogEnabled = false;
     long timeNowMs = 0;
@@ -79,15 +130,8 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
     private float snr = Float.NaN;
     protected float targetSNR = getFloat("targetSNR", 0);
     protected float noiseLimitHzPerPixel = getFloat("noiseLimitHzPerPixel", .2f);
-
-    NRSerialPort serialPort = null;
-    private int serialBaudRate = getInt("serialBaudRate", 115200); // note firmware is programmed for max 2Mbaud
-    private String serialPortName = getString("serialPortName", "COM3");
-    private DataOutputStream serialPortOutputStream = null;
-    private DataInputStream serialPortInputStream = null;
     private DVSTweaks dvsTweaks = null;
-
-    protected int motorSpeed = 0;
+    private long lastUiFireMs;
 
     enum EventRateState {
 
@@ -102,6 +146,7 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
             timeChanged = t;
         }
 
+        @Override
         public String toString() {
             switch (this) {
                 case HIGH_RATE:
@@ -132,6 +177,7 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
             timeChanged = t;
         }
 
+        @Override
         public String toString() {
             switch (this) {
                 case BELOW_TARGET:
@@ -146,59 +192,101 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
 
     SNRState snrState = SNRState.INITIAL;
 
-    /**
-     * Creates a new instance of DVS128BiasController
-     */
     public DVSBiasController(AEChip chip) {
         super(chip);
 
         try {
             goal = Goal.valueOf(getString("goal", Goal.BoundEventRate.toString()));
         } catch (Exception e) {
-            goal = Goal.None; // might happen after rename
+            goal = Goal.None;
         }
         inputRateEstimator = new EventRateEstimator(chip);
         noiseFilter = new SpatioTemporalCorrelationFilter(chip);
-        noiseFilter.setLetFirstEventThrough(false); // makes sure evenr rate closely reflects input
+        noiseFilter.setLetFirstEventThrough(false);
         denoisedRateEstimator = new EventRateEstimator(chip);
         FilterChain chain = new FilterChain(chip);
         chain.add(inputRateEstimator);
         chain.add(noiseFilter);
         chain.add(denoisedRateEstimator);
         setEnclosedFilterChain(chain);
-        final String tw = "0. Tweaks", type = "1. Type of control", rates = "2. Control Event rates, SNR", policy = "3. Bang-bang policy", display = "4. Display", options = "5. Options", expt = "6. Experiments";
+        final String tw = "0. Tweaks", type = "1. Type of control", rates = "2. Control Event rates, SNR",
+                policy = "3. Bang-bang policy", display = "4. Display", options = "5. Options";
 
         setPropertyTooltip(tw, "maxFiringRateTweak", "refractory tweak");
         setPropertyTooltip(tw, "thresholdTweak", "threshold tweak");
         setPropertyTooltip(tw, "bandwidthTweak", "bandwidth tweak");
         setPropertyTooltip(options, "revertAllTweaks", "revert all bias tweaks to zero");
-        setPropertyTooltip(options, "outputRawInput", "output un-denoised input. If unselected, output has been denoised.");
-        setPropertyTooltip(rates, "eventRateLowHz", "event rate in keps for LOW state, where event threshold or refractory period are reduced");
-        setPropertyTooltip(rates, "eventRateHighHz", "event rate in keps for HIGH state, where event threshold or refractory period are increased");
+        setPropertyTooltip(options, "outputRawInput",
+                "Pass the live stream through (clears filteredOut). Unselected outputs the denoised packet.");
+        setPropertyTooltip(rates, "eventRateLowHz", "event rate in Hz for LOW state, where event threshold or refractory period are reduced");
+        setPropertyTooltip(rates, "eventRateHighHz", "event rate in Hz for HIGH state, where event threshold or refractory period are increased");
         setPropertyTooltip(rates, "targetSNR", "For goal TargetSNR: minimum SNR to target by bandwidth control");
         setPropertyTooltip(rates, "noiseLimitHzPerPixel", "For goal LimitNoise, target noise rate per pixel");
         setPropertyTooltip(rates, "eventRateTauMs", "Time windows over which to measure event rates");
-        setPropertyTooltip(policy, "snrHysteresis", "hysteresis for SNR for bandwidth change; after state entry, state exited only when SNR changes by this much in opposite direction");
+        setPropertyTooltip(policy, "snrHysteresis",
+                "hysteresis for SNR; after state entry, state exited only when SNR crosses target by this much");
         setPropertyTooltip(policy, "eventRateBoundsHysteresisFactor", "hysteresis for state change; after state entry, state exited only when avg rate changes by this factor from threshold");
         setPropertyTooltip(policy, "tweakStepAmount", "fraction by which to tweak bias by each step, e.g. 0.1 means tweak bias current by 10% for each step");
         setPropertyTooltip(policy, "minCommandIntervalMs", "minimum time in ms between changing biases; avoids noise from changing biases too frequently");
         setPropertyTooltip(policy, "ignoreEventsAfterBiasChangeMs", "time interval in ms to ignore events after bias change (which causes noise events)");
+        setPropertyTooltip(type, "filterEnabled",
+                "Enable closed-loop DVS bias control (same instance as Filter → DVSBiasController)");
         setPropertyTooltip(type, "goal", "<html>Overall goal of bias control"
                 + "<ul> "
-                + "<li> <b>LimitEventRate</b>: prevents too high event rate"
-                + "<li> <b>TargetSNR</b>: attempt to control biases to target a specific SNR"
-                + "<li> <b>BoundEventRate</b>: bound event rate between two limits"
+                + "<li> <b>BoundEventRate</b>: bound event rate between two limits (threshold)</li>"
+                + "<li> <b>LimitEventRate</b>: prevents too high event rate (refractory)</li>"
+                + "<li> <b>TargetSNR</b>: control bandwidth to target a specific SNR</li>"
+                + "<li> <b>LimitNoise</b>: control bandwidth to a per-pixel noise limit</li>"
                 + "</ul>");
-//        setPropertyTooltip(type, "changeDvsRefractoryPeriod", "enables changing DVS refractory period (time after each event that pixel is reset)");
-//        setPropertyTooltip(type, "changeDvsEventThresholds", "enables changing DVS refractory period (time after each event that pixel is reset)");
-//        setPropertyTooltip(type, "changeDvsPixelBandwidth", "enables changing DVS photoreceptor/source follower analog bandwidth");
-        setPropertyTooltip(display, "showAnnotation", "enables showing controller state and actions on viewer");
+        setPropertyTooltip(display, "showAnnotation", "overlay a short 'DVSBiasController active' label (or full state if showDetailedInformation is selected)");
+        setPropertyTooltip(display, "showDetailedInformation", "overlay goal, the rates/SNR for that goal, and only the controlled tweak (Thr, BW, or Refr); unselected shows only 'DVSBiasController active'");
         setPropertyTooltip(options, "writeLogEnabled", "writes a log file called DVSBiasController-xxx.txt to the startup folder (root of jaer) to allow analyzing controller dynamics");
         setPropertyTooltip(options, "correlationTimeS", "sets correlation time for noise filter");
-        setPropertyTooltip(expt, "serialPortName", "Name of serial port to send Arduino Nano commands to");
-        setPropertyTooltip(expt, "serialBaudRate", "Baud rate (default 115200), upper limit 12000000");
-        setPropertyTooltip(expt, "motorSpeed", "Sent to serial port for controlling stimulus speed, logged to CSV file");
-        setPropertyTooltip(expt, "motorSpeed", "Sent to serial port for controlling stimulus speed, logged to CSV file");
+        applyNoiseFilterEnablement();
+    }
+
+    public static DVSBiasController find(AEChip chip) {
+        if (chip == null || chip.getFilterChain() == null) {
+            return null;
+        }
+        return (DVSBiasController) chip.getFilterChain().findFilter(DVSBiasController.class);
+    }
+
+    /**
+     * Find or append this filter on the chip chain, start disabled, pass events
+     * through, persist preferred filters, and rebuild FilterFrame if it exists.
+     */
+    public static void ensurePresent(AEChip chip) {
+        if (chip == null) {
+            return;
+        }
+        FilterChain chain = chip.getFilterChain();
+        if (chain == null || find(chip) != null) {
+            return;
+        }
+        try {
+            DVSBiasController f = new DVSBiasController(chip);
+            chain.add(f);
+            f.initFilter();
+            f.setOutputRawInput(true);
+            f.setFilterEnabled(false);
+            ArrayList<String> names = new ArrayList<>();
+            for (EventFilter2D x : chain) {
+                names.add(x.getClass().getName());
+            }
+            chain.storePreferredFiltersForChip(names);
+            FilterFrame ff = chip.getFilterFrame();
+            if (ff != null) {
+                if (SwingUtilities.isEventDispatchThread()) {
+                    ff.rebuildContents();
+                } else {
+                    SwingUtilities.invokeLater(ff::rebuildContents);
+                }
+            }
+            log.info("Appended DVSBiasController to filter chain for " + chip.getClass().getSimpleName());
+        } catch (Exception e) {
+            log.log(Level.WARNING, "Could not add DVSBiasController: " + e, e);
+        }
     }
 
     public Object getFilterState() {
@@ -207,25 +295,12 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
 
     @Override
     synchronized public void resetFilter() {
-        if (chip.getHardwareInterface() == null) {
-            return;  // avoid sending hardware commands unless the hardware is there and we are active
-        }
-        if (chip.getBiasgen() == null) {
-            setFilterEnabled(false);
-            log.warning("null biasgen object to operate on, disabled filter");
-            return;
-        }
-        if (!(chip.getBiasgen() instanceof DVSTweaks)) {
-            setFilterEnabled(false);
-            log.warning("Wrong type of biasgen object; should be DvsTweaks but is " + chip.getBiasgen() + "; disabled filter");
-            return;
-        }
-        if (dvsTweaks == null) {
-            return;
-        }
         eventRateState = EventRateState.INITIAL;
         noiseEventRateState = EventRateState.INITIAL;
         snrState = SNRState.INITIAL;
+        if (chip.getBiasgen() != null && !(chip.getBiasgen() instanceof DVSTweaks)) {
+            log.warning("Wrong type of biasgen object; should be DVSTweaks but is " + chip.getBiasgen());
+        }
     }
 
     public float getEventRateHighHz() {
@@ -233,8 +308,10 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
     }
 
     synchronized public void setEventRateHighHz(float eventRateHighHz) {
+        float old = this.eventRateHighHz;
         this.eventRateHighHz = eventRateHighHz;
         putFloat("eventRateHighHz", eventRateHighHz);
+        getSupport().firePropertyChange("eventRateHighHz", old, eventRateHighHz);
     }
 
     public float getEventRateLowHz() {
@@ -242,38 +319,54 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
     }
 
     synchronized public void setEventRateLowHz(float eventRateLowHz) {
+        float old = this.eventRateLowHz;
         this.eventRateLowHz = eventRateLowHz;
         putFloat("eventRateLowHz", eventRateLowHz);
+        getSupport().firePropertyChange("eventRateLowHz", old, eventRateLowHz);
     }
 
     @Override
-    synchronized public EventPacket filterPacket(EventPacket in) {
-        // TODO reenable check for LIVE mode here
-        //        if (chip.getAeViewer().getPlayMode() != AEViewer.PlayMode.LIVE) {
-        //            return in;  // don't servo on recorded data!
-        //        }
+    public boolean accepts(PacketType type) {
+        return type == PacketType.POLARITY;
+    }
 
-        long dtMs = System.currentTimeMillis() - lastBiasChangeTimeMs;
-        if (dtMs < ignoreEventsAfterBiasChangeMs) {
-            inputRateEstimator.resetFilter();
-            denoisedRateEstimator.resetFilter();
-            noiseFilter.resetFilter();
+    @Override
+    synchronized public EventPacket<? extends BasicEvent> filterPacket(EventPacket<? extends BasicEvent> in) {
+        return processPolarity(in);
+    }
+
+    @Override
+    synchronized public EventPacket<? extends BasicEvent> processPolarity(EventPacket<? extends BasicEvent> in) {
+        if (in == null) {
             return in;
         }
-        EventPacket out = getEnclosedFilterChain().filterPacket(in); // filters out noise
-
-//        System.out.println(String.format("in: %.1f, filtered: %.1f, noise: %.1f, snr: %.3f",
-//                1e-3f * inputEventRate, 1e-3f * eventRate, 1e-3f * noiseRate, snr));
+        long dtMs = System.currentTimeMillis() - lastBiasChangeTimeMs;
+        if (dtMs < ignoreEventsAfterBiasChangeMs) {
+            // Hold the last rate; resetFilter() would NaN it (overlay showed "0") and
+            // HIGH_RATE would stick because NaN comparisons never succeed.
+            if (!ignoringBiasChangeEvents) {
+                ignoringBiasChangeEvents = true;
+                inputRateEstimator.resyncTime();
+                if (needsNoiseEstimate()) {
+                    denoisedRateEstimator.resyncTime();
+                }
+            }
+            return in;
+        }
+        ignoringBiasChangeEvents = false;
+        applyNoiseFilterEnablement();
+        EventPacket<? extends BasicEvent> out = getEnclosedFilterChain().filterPacket(in);
         setEventRateStates();
-        setSNRState();
+        if (needsNoiseEstimate()) {
+            setSNRState();
+        }
         if (dtMs >= minCommandIntervalMs) {
             setBiases();
         }
+        fireControlState();
         if (writeLogEnabled && dvsTweaks != null) {
             try {
-//           tobiLogger.setColumnHeaderLine("timestamp(us),eventRate(Hz),snr,lowRate(Hz),highRate(Hz),targetSNR,state,thresholdTweak,bandwidthTweak,maxFiringRateTweak");
-
-                tobiLogger.log(String.format("%d,%f,%f,%f,%f,%f,%f,%f,%f,%d,%d,%d,%d,%f,%f,%f,%d",
+                tobiLogger.log(String.format("%d,%f,%f,%f,%f,%f,%f,%f,%f,%d,%d,%d,%d,%f,%f,%f",
                         in.getLastTimestamp(),
                         inputEventRate,
                         signalEventRate,
@@ -289,27 +382,80 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
                         snrState.ordinal(),
                         dvsTweaks.getThresholdTweak(),
                         dvsTweaks.getBandwidthTweak(),
-                        dvsTweaks.getMaxFiringRateTweak(),
-                        getMotorSpeed()
+                        dvsTweaks.getMaxFiringRateTweak()
                 ));
             } catch (Exception e) {
-                e.printStackTrace();
+                log.log(Level.WARNING, e.toString(), e);
             }
         }
-        return outputRawInput ? in : out;
+        if (outputRawInput) {
+            for (BasicEvent e : in) {
+                e.setFilteredOut(false);
+            }
+            return in;
+        }
+        return out;
+    }
+
+    /**
+     * Denoising is only needed to estimate SNR / per-pixel noise, or when the
+     * live output is the denoised packet.
+     */
+    private boolean needsNoiseEstimate() {
+        return !outputRawInput || goal == Goal.TargetSNR || goal == Goal.LimitNoise;
+    }
+
+    private void applyNoiseFilterEnablement() {
+        boolean denoise = isFilterEnabled() && needsNoiseEstimate();
+        if (noiseFilter != null && noiseFilter.isFilterEnabled() != denoise) {
+            noiseFilter.setFilterEnabled(denoise);
+            if (!denoise) {
+                noiseFilter.resetFilter();
+            }
+        }
+        if (denoisedRateEstimator != null && denoisedRateEstimator.isFilterEnabled() != denoise) {
+            denoisedRateEstimator.setFilterEnabled(denoise);
+            if (!denoise) {
+                denoisedRateEstimator.resetFilter();
+            }
+        }
+        if (!denoise) {
+            signalEventRate = Float.NaN;
+            noiseEventRate = Float.NaN;
+            snr = Float.NaN;
+        }
+    }
+
+    @Override
+    synchronized public void setFilterEnabled(boolean enabled) {
+        super.setFilterEnabled(enabled);
+        applyNoiseFilterEnablement();
     }
 
     private void setEventRateStates() {
-        inputEventRate = inputRateEstimator.getFilteredEventRate();
-        signalEventRate = denoisedRateEstimator.getFilteredEventRate();
-        float newNoiseRate = inputEventRate - signalEventRate;
-        if (newNoiseRate >= 0) {
-            noiseEventRate = newNoiseRate;
+        float measured = inputRateEstimator.getFilteredEventRate();
+        if (Float.isFinite(measured)) {
+            inputEventRate = measured;
+        }
+        if (needsNoiseEstimate()) {
+            float sig = denoisedRateEstimator.getFilteredEventRate();
+            if (Float.isFinite(sig)) {
+                signalEventRate = sig;
+            }
+            float newNoiseRate = inputEventRate - signalEventRate;
+            if (Float.isFinite(newNoiseRate) && newNoiseRate >= 0) {
+                noiseEventRate = newNoiseRate;
+            }
         } else {
-            noiseEventRate = noiseEventRate;
+            signalEventRate = Float.NaN;
+            noiseEventRate = Float.NaN;
+            snr = Float.NaN;
         }
         lastEventRateState = eventRateState;
         float r = inputEventRate;
+        if (!Float.isFinite(r)) {
+            return;
+        }
         switch (eventRateState) {
             case LOW_RATE:
                 if (r > (eventRateLowHz * eventRateBoundsHysteresisFactor)) {
@@ -331,10 +477,13 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
             default:
                 eventRateState = EventRateState.MEDIUM_RATE;
         }
-        float nr = noiseEventRate / chip.getNumPixels();
+        if (!needsNoiseEstimate()) {
+            return;
+        }
+        float nr = noiseEventRate / Math.max(1, chip.getNumPixels());
         switch (noiseEventRateState) {
             case LOW_RATE:
-                if (nr > (noiseLimitHzPerPixel)) {;
+                if (nr > noiseLimitHzPerPixel) {
                     noiseEventRateState = EventRateState.MEDIUM_RATE;
                 }
                 break;
@@ -346,7 +495,7 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
                 }
                 break;
             case HIGH_RATE:
-                if (nr < (noiseLimitHzPerPixel)) {
+                if (nr < noiseLimitHzPerPixel) {
                     noiseEventRateState = EventRateState.MEDIUM_RATE;
                 }
                 break;
@@ -359,10 +508,21 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         snr = (signalEventRate - noiseEventRate) / Math.max(signalEventRate, noiseEventRate);
         if (Float.isNaN(snr)) {
             snrState = SNRState.INITIAL;
-        } else if (snr > targetSNR) {
-            snrState = SNRState.ABOVE_TARGET;
-        } else {
-            snrState = SNRState.BELOW_TARGET;
+            return;
+        }
+        switch (snrState) {
+            case ABOVE_TARGET:
+                if (snr < targetSNR - snrHysteresis) {
+                    snrState = SNRState.BELOW_TARGET;
+                }
+                break;
+            case BELOW_TARGET:
+                if (snr > targetSNR + snrHysteresis) {
+                    snrState = SNRState.ABOVE_TARGET;
+                }
+                break;
+            default:
+                snrState = snr > targetSNR ? SNRState.ABOVE_TARGET : SNRState.BELOW_TARGET;
         }
     }
 
@@ -370,14 +530,16 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         timeNowMs = System.currentTimeMillis();
         long dt = timeNowMs - lastBiasChangeTimeMs;
         if ((dt > 0) && (dt < getMinCommandIntervalMs())) {
-            return; // don't saturate setup packet bandwidth and stall on blocking USB writes
-        }
-
-        if (dvsTweaks == null) {
-            log.warning("null biasgen, not doing anything");
             return;
         }
-        float thr = dvsTweaks.getThresholdTweak(), refr = dvsTweaks.getMaxFiringRateTweak(), bw = dvsTweaks.getBandwidthTweak();
+        if (chip.getHardwareInterface() == null) {
+            return;
+        }
+        if (dvsTweaks == null) {
+            return;
+        }
+        float thr = dvsTweaks.getThresholdTweak(), refr = dvsTweaks.getMaxFiringRateTweak(),
+                bw = dvsTweaks.getBandwidthTweak();
         switch (goal) {
             case BoundEventRate:
                 switch (eventRateState) {
@@ -393,7 +555,9 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
                             lastBiasChangeTimeMs = timeNowMs;
                         }
                         break;
+                    default:
                 }
+                break;
             case LimitEventRate:
                 switch (eventRateState) {
                     case HIGH_RATE:
@@ -408,6 +572,8 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
                             dvsTweaks.setMaxFiringRateTweak(refr + getTweakStepAmount());
                             lastBiasChangeTimeMs = timeNowMs;
                         }
+                        break;
+                    default:
                 }
                 break;
             case TargetSNR:
@@ -434,6 +600,8 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
                             dvsTweaks.setBandwidthTweak(bw + getTweakStepAmount());
                             lastBiasChangeTimeMs = timeNowMs;
                         }
+                        break;
+                    default:
                 }
                 break;
             case None:
@@ -445,15 +613,17 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
             return;
         }
         dvsTweaks.setThresholdTweak(0);
+        dvsTweaks.setOnOffBalanceTweak(0);
         dvsTweaks.setBandwidthTweak(0);
         dvsTweaks.setMaxFiringRateTweak(0);
         lastBiasChangeTimeMs = System.currentTimeMillis();
+        fireControlState();
     }
 
     @Override
     public void initFilter() {
         setDvsTweaksInstance();
-        setEventRateTauMs(getEventRateTauMs()); // set both estimators
+        setEventRateTauMs(getEventRateTauMs());
         if (chip.getAeViewer() != null) {
             chip.getAeViewer().getSupport().addPropertyChangeListener(AEViewer.EVENT_CHIP, this);
         }
@@ -463,8 +633,14 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         if (!(chip.getBiasgen() instanceof DVSTweaks)) {
             log.warning("Biasgen is not DVSTweaks, cannot control. Disabling filter");
             setFilterEnabled(false);
+            dvsTweaks = null;
+            return;
         }
         dvsTweaks = (DVSTweaks) chip.getBiasgen();
+    }
+
+    public DVSTweaks getDvsTweaks() {
+        return dvsTweaks;
     }
 
     public float getEventRateBoundsHysteresisFactor() {
@@ -477,188 +653,299 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         } else if (h > 5) {
             h = 5;
         }
+        float old = eventRateBoundsHysteresisFactor;
         eventRateBoundsHysteresisFactor = h;
         putFloat("eventRateBoundsHysteresisFactor", eventRateBoundsHysteresisFactor);
+        getSupport().firePropertyChange("eventRateBoundsHysteresisFactor", old, eventRateBoundsHysteresisFactor);
     }
 
-    /**
-     * @return the tweakStepAmount
-     */
     public float getTweakStepAmount() {
         return tweakStepAmount;
     }
 
-    /**
-     * @param tweakStepAmount the tweakStepAmount to set
-     */
     public void setTweakStepAmount(float tweakStepAmount) {
+        float old = this.tweakStepAmount;
         this.tweakStepAmount = tweakStepAmount;
         putFloat("tweakStepAmount", tweakStepAmount);
+        getSupport().firePropertyChange("tweakStepAmount", old, tweakStepAmount);
     }
 
     EngineeringFormat fmt = new EngineeringFormat();
+
+    /** Target overlay height in screen pixels; converted to chip pixels via canvas scale. */
+    private static final float OVERLAY_TARGET_SCREEN_PX = 12f / 1.3f;
+    private static final float OVERLAY_LINE_SPACING = 1.3f;
+    /** EngineeringFormat field width so rate/tweak labels do not change length as values change. */
+    private static final int ENG_FIELD_WIDTH = 8;
+
+    /**
+     * Chip-pixel font size that stays about {@link #OVERLAY_TARGET_SCREEN_PX} on
+     * screen, from DVS128 to HD, independent of zoom.
+     */
+    private int overlayFontSize() {
+        float scale = 1f;
+        if (chip.getCanvas() != null) {
+            scale = chip.getCanvas().getScale();
+        }
+        if (scale < 0.2f) {
+            scale = 0.2f;
+        }
+        return Math.max(6, Math.min(36, Math.round(OVERLAY_TARGET_SCREEN_PX / scale)));
+    }
 
     @Override
     public void annotate(GLAutoDrawable drawable) {
         if (!showAnnotation) {
             return;
         }
-        if (dvsTweaks == null) {
-            log.warning("null biasgen, not doing anything");
+        final int sx = chip.getSizeX();
+        if (sx <= 0 || chip.getSizeY() <= 0) {
             return;
         }
         GL2 gl = drawable.getGL().getGL2();
+        float fs = overlayFontSize();
+        final float x0 = Math.max(2f, sx * 0.006f);
+        final float lineH = DrawGL.lineHeight(fs);
 
-        gl.glPushMatrix();
-        int ypos = (int) (chip.getSizeY() * .2); // start at bottom, move up line by line
-        int ystep = 8;
-        gl.glColor3f(1, 1, 1); // must set color before raster position (raster position is like glVertex)
-        gl.glRasterPos3f(0, ypos, 0);
-        glut.glutBitmapString(GLUT.BITMAP_HELVETICA_12, String.format("goal=%s, eventRateState=%s noiseState=%s snrState=%s", goal.toString(), eventRateState.toString(), noiseEventRateState.toString(), snrState.toString()));
-        gl.glPopMatrix();
-        final int xmin = 120, xmax = chip.getSizeX(), xwid = xmax - xmin, xmid = xmin + xwid / 2;
-
-        {
-            // draw noise rate with limit
-            ypos += ystep;
-            gl.glPushMatrix();
-            gl.glColor3f(1, 1, 1);
-            gl.glRasterPos3f(0, ypos, 0);
-            float logRate = (float) Math.log10(inputEventRate);
-            float logRateLow = (float) Math.log10(eventRateLowHz);
-            float logRateHigh = (float) Math.log10(eventRateHighHz);
-            float logRateMin = logRateLow - 1, logRateMax = logRateHigh + 1;
-            float logRangeTotal = logRateMax - logRateMin;
-            glut.glutBitmapString(GLUT.BITMAP_HELVETICA_18,
-                    String.format("Inp/Sig/Noise Hz: %6s/%6s/%6sHz",
-                            fmt.format(inputEventRate),
-                            fmt.format(signalEventRate),
-                            fmt.format(inputEventRate - signalEventRate)
-                    ));
-            gl.glLineWidth(2);
-            float x;
-            gl.glBegin(GL.GL_LINES);
-            x = xmin + xwid * (logRateLow - logRateMin) / logRangeTotal;
-            gl.glVertex2f(x, ypos - 3);
-            gl.glVertex2f(x, ypos + 3);
-            x = xmin + xwid * (logRateHigh - logRateMin) / logRangeTotal;
-            gl.glVertex2f(x, ypos - 3);
-            gl.glVertex2f(x, ypos + 3);
-            gl.glEnd();
-            x = xmin + xwid * (logRate - logRateMin) / logRangeTotal;
-            switch (eventRateState) {
-                case LOW_RATE:
-                    gl.glColor3f(0, 0, 1);
-                    break;
-                case HIGH_RATE:
-                    gl.glColor3f(1, 0, 0);
-                    break;
-                case MEDIUM_RATE:
-                    gl.glColor3f(0, 1, 0);
-                    break;
-                default:
-                    gl.glColor3f(.5f, .5f, 0);
-            }
-            gl.glLineWidth(4);
-            gl.glBegin(GL.GL_LINES);
-            gl.glVertex2f(xmin, ypos);
-            gl.glVertex2f(x, ypos);
-            gl.glEnd();
-            gl.glPopMatrix();
+        if (!showDetailedInformation) {
+            DrawGL.drawStringDropShadow(fs, x0, lineH * 0.35f, 0, Color.WHITE, "DVSBiasController active");
+            return;
         }
-        {           // draw event rate with bounds
-            ypos += ystep;
-            gl.glPushMatrix();
-            gl.glColor3f(1, 1, 1);
-            gl.glRasterPos3f(0, ypos, 0);
-            glut.glutBitmapString(GLUT.BITMAP_HELVETICA_18,
-                    String.format("Noise/Limit Hz/pix: %6sHz/%6sHz",
-                            fmt.format(noiseEventRate / chip.getNumPixels()),
-                            fmt.format(noiseLimitHzPerPixel)
-                    ));
-            gl.glLineWidth(2);
-            float rate = (float) (noiseEventRate / chip.getNumPixels());
-            float rateLimit = (float) (noiseLimitHzPerPixel);
-            float rateMax = noiseLimitHzPerPixel * 5;
-            float x;
-            gl.glBegin(GL.GL_LINES);
-            x = xmin + xwid * noiseLimitHzPerPixel / rateMax;
-            gl.glVertex2f(x, ypos - 3);
-            gl.glVertex2f(x, ypos + 3);
-            gl.glEnd();
-            x = xmin + xwid * (rate) / rateMax;
-            switch (noiseEventRateState) {
-                case LOW_RATE:
-                    gl.glColor3f(0, 0, 1);
-                    break;
-                case HIGH_RATE:
-                    gl.glColor3f(1, 0, 0);
-                    break;
-                case MEDIUM_RATE:
-                    gl.glColor3f(0, 1, 0);
-                    break;
-                default:
-                    gl.glColor3f(.5f, .5f, 0);
-            }
-            gl.glLineWidth(4);
-            gl.glBegin(GL.GL_LINES);
-            gl.glVertex2f(xmin, ypos);
-            gl.glVertex2f(x, ypos);
-            gl.glEnd();
-            gl.glPopMatrix();
-        }
-        {
-            // draw SNR bar
-            ypos += ystep;
-            gl.glPushMatrix();
-            gl.glColor3f(1, 1, 1);
-            gl.glRasterPos3f(0, ypos, 0);
-            float snrDB = 20 * (float) Math.log10(snr);
-            glut.glutBitmapString(GLUT.BITMAP_HELVETICA_18, String.format("SNR=%10s(%sdB)", fmt.format(snr), fmt.format(snrDB)));
-            // draw tick at targetSNR
-            gl.glLineWidth(2);
-            gl.glBegin(GL.GL_LINES);
-            gl.glVertex2f(xmid, ypos - 3);
-            gl.glVertex2f(xmid, ypos + 3);
-            gl.glEnd();
-            if (snr < targetSNR) {
-                gl.glColor3f(1, 0, 0);
-            } else {
-                gl.glColor3f(0, 1, 0);
-            }
-            float x = xmid + xwid / 2 * (snr - targetSNR);
-            gl.glLineWidth(4);
-            gl.glBegin(GL.GL_LINES);
-            gl.glVertex2f(xmid, ypos);
-            gl.glVertex2f(x, ypos);
-            gl.glEnd();
-            gl.glPopMatrix();
 
-            // draw tweaks
-            ypos += ystep;
-            drawTweak(gl, ypos, dvsTweaks.getThresholdTweak(), "Thr");
-            ypos += ystep;
-            drawTweak(gl, ypos, dvsTweaks.getBandwidthTweak(), "BW");
-            ypos += ystep;
-            drawTweak(gl, ypos, dvsTweaks.getMaxFiringRateTweak(), "Refr");
+        final boolean showRate = goal == Goal.BoundEventRate || goal == Goal.LimitEventRate;
+        final boolean showNoise = goal == Goal.LimitNoise;
+        final boolean showSnr = goal == Goal.TargetSNR;
+        final String tweakName = controlledTweakName();
+        final boolean showTweak = tweakName != null && dvsTweaks != null;
+
+        ArrayList<String> lines = new ArrayList<>(6);
+        String goalLine = String.format("goal=%s", goal);
+        String stateLine = overlayStateLine();
+        lines.add(goalLine);
+        if (stateLine != null) {
+            lines.add(stateLine);
+        }
+        String rateLine = null, noiseLine = null, snrLine = null, tweakLine = null;
+        if (showRate) {
+            rateLine = String.format("Input Hz: %s  [%s–%s]",
+                    engFixed(inputEventRate), engFixed(eventRateLowHz), engFixed(eventRateHighHz));
+            lines.add(rateLine);
+        }
+        if (showNoise) {
+            noiseLine = String.format("Noise/Limit Hz/pix: %s/%s",
+                    engFixed(noiseEventRate / Math.max(1, chip.getNumPixels())),
+                    engFixed(noiseLimitHzPerPixel));
+            lines.add(noiseLine);
+        }
+        if (showSnr) {
+            float snrDB = 20f * (float) Math.log10(snr);
+            snrLine = String.format("SNR=%s (%sdB)  target=%s",
+                    engFixed(snr), engFixed(snrDB), engFixed(targetSNR));
+            lines.add(snrLine);
+        }
+        if (showTweak) {
+            tweakLine = String.format("%s: %s", tweakName, engFixed(controlledTweakValue()));
+            lines.add(tweakLine);
+        }
+
+        fs = DrawGL.fontSizeToFitWidth(fs, lines.toArray(new String[0]), sx * 0.96f - x0);
+        final float adv = DrawGL.lineAdvance(fs, OVERLAY_LINE_SPACING);
+        final float lh = DrawGL.lineHeight(fs);
+        final float y0 = lh * 0.35f;
+        final float panelTop = y0 + (lines.size() - 1) * adv + lh;
+
+        gl.glEnable(GL.GL_BLEND);
+        gl.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA);
+        gl.glColor4f(0, 0, 0, 0.5f);
+        gl.glRectf(0, 0, sx, panelTop + lh * 0.35f);
+
+        float y = y0;
+        y = drawOverlayLine(gl, fs, x0, y, adv, lh, sx, goalLine, null);
+        if (stateLine != null) {
+            y = drawOverlayLine(gl, fs, x0, y, adv, lh, sx, stateLine, null);
+        }
+        if (rateLine != null) {
+            y = drawOverlayLine(gl, fs, x0, y, adv, lh, sx, rateLine, OverlayBar.LOG_RATE);
+        }
+        if (noiseLine != null) {
+            y = drawOverlayLine(gl, fs, x0, y, adv, lh, sx, noiseLine, OverlayBar.NOISE);
+        }
+        if (snrLine != null) {
+            y = drawOverlayLine(gl, fs, x0, y, adv, lh, sx, snrLine, OverlayBar.SNR);
+        }
+        if (tweakLine != null) {
+            y = drawOverlayLine(gl, fs, x0, y, adv, lh, sx, tweakLine, OverlayBar.TWEAK);
         }
     }
 
-    private void drawTweak(GL2 gl, float ypos, float tweak, String name) {
-        gl.glPushMatrix();
+    private enum OverlayBar {
+        LOG_RATE, NOISE, SNR, TWEAK
+    }
+
+    /** State text for the active goal only (avoids a wrap-around megastring). */
+    private String overlayStateLine() {
+        switch (goal) {
+            case BoundEventRate:
+            case LimitEventRate:
+                return "eventRateState=" + eventRateState;
+            case LimitNoise:
+                return "noiseState=" + noiseEventRateState;
+            case TargetSNR:
+                return "snrState=" + snrState;
+            default:
+                return null;
+        }
+    }
+
+    private String controlledTweakName() {
+        switch (goal) {
+            case BoundEventRate:
+                return "Thr";
+            case LimitEventRate:
+                return "Refr";
+            case TargetSNR:
+            case LimitNoise:
+                return "BW";
+            default:
+                return null;
+        }
+    }
+
+    private float controlledTweakValue() {
+        if (dvsTweaks == null) {
+            return Float.NaN;
+        }
+        switch (goal) {
+            case BoundEventRate:
+                return dvsTweaks.getThresholdTweak();
+            case LimitEventRate:
+                return dvsTweaks.getMaxFiringRateTweak();
+            case TargetSNR:
+            case LimitNoise:
+                return dvsTweaks.getBandwidthTweak();
+            default:
+                return Float.NaN;
+        }
+    }
+
+    /** Pad an engineering-format number to {@link #ENG_FIELD_WIDTH} characters. */
+    private String engFixed(float v) {
+        return String.format("%" + ENG_FIELD_WIDTH + "s", fmt.format(v).trim());
+    }
+
+    private float drawOverlayLine(GL2 gl, float fs, float x0, float y, float adv, float lh, int sx,
+            String text, OverlayBar bar) {
+        if (bar == null) {
+            DrawGL.drawStringDropShadow(fs, x0, y, 0, Color.WHITE, text);
+            return y + adv;
+        }
+        float gap = Math.max(6f, sx * 0.012f);
+        float barRight = sx * 0.98f;
+        // Right-hand bar column is independent of live digit widths (SansSerif is proportional).
+        float barW = Math.max(sx * 0.30f, lh * 8f);
+        float barLeft = barRight - barW;
+        float textW = DrawGL.measureStringWidth(fs, text);
+        boolean overlap = barLeft < x0 + textW + gap;
+        if (overlap) {
+            drawOverlayBar(gl, bar, x0, sx * 0.96f, y, lh);
+            DrawGL.drawStringDropShadow(fs, x0, y, 0, Color.WHITE, text);
+        } else {
+            DrawGL.drawStringDropShadow(fs, x0, y, 0, Color.WHITE, text);
+            drawOverlayBar(gl, bar, barLeft, barRight, y, lh);
+        }
+        return y + adv;
+    }
+
+    private void drawOverlayBar(GL2 gl, OverlayBar bar, float x0, float x1, float y, float lh) {
+        switch (bar) {
+            case LOG_RATE: {
+                float inR = Math.max(1e-3f, inputEventRate);
+                float lo = Math.max(1e-3f, eventRateLowHz);
+                float hi = Math.max(lo * 1.01f, eventRateHighHz);
+                float logMin = (float) Math.log10(lo) - 1f;
+                float logMax = (float) Math.log10(hi) + 1f;
+                float range = Math.max(1e-6f, logMax - logMin);
+                float v = (((float) Math.log10(inR)) - logMin) / range;
+                float tLo = (((float) Math.log10(lo)) - logMin) / range;
+                float tHi = (((float) Math.log10(hi)) - logMin) / range;
+                drawUnipolarBar(gl, x0, x1, y, lh, v, eventRateStateColor(), tLo, tHi);
+                break;
+            }
+            case NOISE: {
+                float rate = noiseEventRate / Math.max(1, chip.getNumPixels());
+                float rateMax = Math.max(noiseLimitHzPerPixel * 5f, 1e-6f);
+                float tick = noiseLimitHzPerPixel / rateMax;
+                drawUnipolarBar(gl, x0, x1, y, lh, rate / rateMax, eventRateStateColor(noiseEventRateState), tick);
+                break;
+            }
+            case SNR: {
+                Color c = snr < targetSNR ? Color.RED : Color.GREEN;
+                drawBipolarBar(gl, x0, x1, y, lh, snr - targetSNR, c);
+                break;
+            }
+            case TWEAK:
+                drawBipolarBar(gl, x0, x1, y, lh, controlledTweakValue(), Color.CYAN);
+                break;
+            default:
+        }
+    }
+
+    private Color eventRateStateColor() {
+        return eventRateStateColor(eventRateState);
+    }
+
+    private Color eventRateStateColor(EventRateState s) {
+        switch (s) {
+            case LOW_RATE:
+                return Color.BLUE;
+            case HIGH_RATE:
+                return Color.RED;
+            case MEDIUM_RATE:
+                return Color.GREEN;
+            default:
+                return Color.YELLOW;
+        }
+    }
+
+    private void drawUnipolarBar(GL2 gl, float x0, float x1, float y, float lh, float frac, Color color, float... ticks) {
+        float half = lh * 0.38f;
         gl.glColor3f(1, 1, 1);
-        gl.glRasterPos3f(0, ypos, 0);
-        glut.glutBitmapString(GLUT.BITMAP_HELVETICA_18, String.format("%s: %10s", name, fmt.format(tweak)));
         gl.glLineWidth(2);
-        int xmid = chip.getSizeX() / 2;
         gl.glBegin(GL.GL_LINES);
-        gl.glVertex2f(xmid, ypos - 3);
-        gl.glVertex2f(xmid, ypos + 3);
+        for (float t : ticks) {
+            float xt = lerpX(x0, x1, t);
+            gl.glVertex2f(xt, y - half);
+            gl.glVertex2f(xt, y + half);
+        }
         gl.glEnd();
-        gl.glColor3f(0, 0, 1);
-        float xpt = xmid + chip.getSizeX() * tweak / 2;
-        gl.glRectf(xpt, ypos - 1, xmid, ypos + 1);
-        gl.glPopMatrix();
+        gl.glColor3f(color.getRed() / 255f, color.getGreen() / 255f, color.getBlue() / 255f);
+        float xv = lerpX(x0, x1, frac);
+        gl.glRectf(x0, y - half * 0.45f, xv, y + half * 0.45f);
+    }
+
+    private void drawBipolarBar(GL2 gl, float x0, float x1, float y, float lh, float signed, Color color) {
+        float half = lh * 0.38f;
+        float mid = (x0 + x1) * 0.5f;
+        gl.glColor3f(1, 1, 1);
+        gl.glLineWidth(2);
+        gl.glBegin(GL.GL_LINES);
+        gl.glVertex2f(mid, y - half);
+        gl.glVertex2f(mid, y + half);
+        gl.glEnd();
+        gl.glColor3f(color.getRed() / 255f, color.getGreen() / 255f, color.getBlue() / 255f);
+        float xpt = mid + (x1 - x0) * 0.5f * clamp(signed, -1f, 1f);
+        gl.glRectf(xpt, y - half * 0.45f, mid, y + half * 0.45f);
+    }
+
+    private static float lerpX(float x0, float x1, float frac) {
+        return x0 + (x1 - x0) * clamp(frac, 0f, 1f);
+    }
+
+    private static float clamp(float v, float lo, float hi) {
+        if (!Float.isFinite(v)) {
+            return lo;
+        }
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 
     synchronized public boolean isWriteLogEnabled() {
@@ -679,7 +966,7 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
                     map(SNRState::name).
                     collect(Collectors.joining(", "));
 
-            tobiLogger.setColumnHeaderLine("timestamp(us),inputEventRate(Hz),signalEventRate(Hz),noiseEventRate(Hz),snr,lowRate(Hz),highRate(Hz),targetSNR,noiseLimitHzPerPixel,goal,eventRateState,noiseEventRateState,snrState,thresholdTweak,bandwidthTweak,maxFiringRateTweak,motorSpeed");
+            tobiLogger.setColumnHeaderLine("timestamp(us),inputEventRate(Hz),signalEventRate(Hz),noiseEventRate(Hz),snr,lowRate(Hz),highRate(Hz),targetSNR,noiseLimitHzPerPixel,goal,eventRateState,noiseEventRateState,snrState,thresholdTweak,bandwidthTweak,maxFiringRateTweak");
             tobiLogger.setFileCommentString("Recording of DVS bias control\n"
                     + "goal: " + gs + "\n"
                     + "eventRateState: " + erss + "\n"
@@ -692,101 +979,86 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         }
     }
 
-    /**
-     * @return the minCommandIntervalMs
-     */
     public int getMinCommandIntervalMs() {
         return minCommandIntervalMs;
     }
 
-    /**
-     * @param minCommandIntervalMs the minCommandIntervalMs to set
-     */
     public void setMinCommandIntervalMs(int minCommandIntervalMs) {
+        int old = this.minCommandIntervalMs;
         this.minCommandIntervalMs = minCommandIntervalMs;
         putInt("minCommandIntervalMs", minCommandIntervalMs);
+        getSupport().firePropertyChange("minCommandIntervalMs", old, minCommandIntervalMs);
     }
 
-    /**
-     * @return the showAnnotation
-     */
     public boolean isShowAnnotation() {
         return showAnnotation;
     }
 
-    /**
-     * @param showAnnotation the showAnnotation to set
-     */
     public void setShowAnnotation(boolean showAnnotation) {
         this.showAnnotation = showAnnotation;
         putBoolean("showAnnotation", showAnnotation);
     }
 
-    /**
-     * @return the goal
-     */
+    public boolean isShowDetailedInformation() {
+        return showDetailedInformation;
+    }
+
+    public void setShowDetailedInformation(boolean showDetailedInformation) {
+        this.showDetailedInformation = showDetailedInformation;
+        putBoolean("showDetailedInformation", showDetailedInformation);
+    }
+
     public Goal getGoal() {
         return goal;
     }
 
-    /**
-     * @param goal the goal to set
-     */
     public void setGoal(Goal goal) {
+        Goal old = this.goal;
         this.goal = goal;
         putString("goal", goal.toString());
+        applyNoiseFilterEnablement();
+        getSupport().firePropertyChange(EVENT_GOAL, old, goal);
     }
 
-    /**
-     * @return the targetSNR
-     */
     public float getTargetSNR() {
         return targetSNR;
     }
 
-    /**
-     * @param targetSNR the targetSNR to set
-     */
     public void setTargetSNR(float targetSNR) {
         if (targetSNR > 1) {
             targetSNR = 1;
         } else if (targetSNR < -1) {
             targetSNR = -1;
         }
+        float old = this.targetSNR;
         this.targetSNR = targetSNR;
         putFloat("targetSNR", targetSNR);
+        getSupport().firePropertyChange("targetSNR", old, targetSNR);
     }
 
-    /**
-     * @return the snrHysteresis
-     */
     public float getSnrHysteresis() {
         return snrHysteresis;
     }
 
-    /**
-     * @param snrHysteresis the snrHysteresis to set
-     */
     public void setSnrHysteresis(float snrHysteresis) {
+        float old = this.snrHysteresis;
         this.snrHysteresis = snrHysteresis;
         putFloat("snrHysteresis", snrHysteresis);
+        getSupport().firePropertyChange("snrHysteresis", old, snrHysteresis);
     }
 
-    // since denoising marks events filtered out, cannot just return denoised packet without touching it again
-//    /** 
-//     * @return the outputRawInput
-//     */
-//    public boolean isOutputRawInput() {
-//        return outputRawInput;
-//    }
-//
-//    /**
-//     * @param outputRawInput the outputRawInput to set
-//     */
-//    public void setOutputRawInput(boolean outputRawInput) {
-//        this.outputRawInput = outputRawInput;
-//        putBoolean("outputRawInput", outputRawInput);
-//    }
+    public boolean isOutputRawInput() {
+        return outputRawInput;
+    }
+
+    public void setOutputRawInput(boolean outputRawInput) {
+        boolean old = this.outputRawInput;
+        this.outputRawInput = outputRawInput;
+        putBoolean("outputRawInput", outputRawInput);
+        applyNoiseFilterEnablement();
+        getSupport().firePropertyChange("outputRawInput", old, outputRawInput);
+    }
+
     public void setCorrelationTimeS(float dtS) {
         noiseFilter.setCorrelationTimeS(dtS);
     }
@@ -795,173 +1067,26 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         return noiseFilter.getCorrelationTimeS();
     }
 
-    /**
-     * @return the ignoreEventsAfterBiasChangeMs
-     */
     public int getIgnoreEventsAfterBiasChangeMs() {
         return ignoreEventsAfterBiasChangeMs;
     }
 
-    /**
-     * @param ignoreEventsAfterBiasChangeMs the ignoreEventsAfterBiasChangeMs to
-     * set
-     */
     public void setIgnoreEventsAfterBiasChangeMs(int ignoreEventsAfterBiasChangeMs) {
+        int old = this.ignoreEventsAfterBiasChangeMs;
         this.ignoreEventsAfterBiasChangeMs = ignoreEventsAfterBiasChangeMs;
         putInt("ignoreEventsAfterBiasChangeMs", ignoreEventsAfterBiasChangeMs);
+        getSupport().firePropertyChange("ignoreEventsAfterBiasChangeMs", old, ignoreEventsAfterBiasChangeMs);
     }
 
-    private void sendByte(int cmd) {
-        if (serialPortOutputStream != null) {
-            try {
-                serialPortOutputStream.write((byte) cmd);
-            } catch (IOException ex) {
-                log.warning(ex.toString());
-            }
-        }
-    }
-
-    private void openSerial() throws IOException {
-        if (serialPort != null) {
-            closeSerial();
-        }
-        StringBuilder sb = new StringBuilder("List of all available serial ports: ");
-        final Set<String> availableSerialPorts = NRSerialPort.getAvailableSerialPorts();
-        if (availableSerialPorts.isEmpty()) {
-            sb.append("\nNo ports found, sorry.  If you are on linux, serial port support may suffer");
-        } else {
-            for (String s : availableSerialPorts) {
-                sb.append(s).append(" ");
-            }
-        }
-        log.info(sb.toString());
-        if (!availableSerialPorts.contains(serialPortName)) {
-            final String warningString = serialPortName + " is not in avaiable " + sb.toString();
-            log.warning(warningString);
-            showWarningDialogInSwingThread(warningString, "Serial port not available");
-            return;
-        }
-
-        serialPort = new NRSerialPort(serialPortName, serialBaudRate);
-        if (serialPort == null) {
-            final String warningString = "null serial port returned when trying to open " + serialPortName + "; available " + sb.toString();
-            log.warning(warningString);
-            showWarningDialogInSwingThread(warningString, "Serial port not available");
-            return;
-        }
-        serialPort.connect();
-        serialPortOutputStream = new DataOutputStream(serialPort.getOutputStream());
-        serialPortInputStream = new DataInputStream(serialPort.getInputStream());
-        log.info("opened serial port " + serialPortName + " with baud rate=" + serialBaudRate);
-        // drain serial port chars from Arduino startup
-        try {
-            sendByte('p'); // stimulute a pong response, should result in at least a p return
-            log.info("Draining startup serial port output from Arduino:");
-            long start = System.currentTimeMillis();
-            while (!Thread.interrupted() && System.currentTimeMillis() - start < 900L) {
-                while (serialPortInputStream.available() > 0) {
-                    int c = serialPortInputStream.read();
-                    System.out.print((char) c);
-                }
-                try {
-                    Thread.sleep(5);
-                } catch (InterruptedException e) {
-                }
-            }
-        } catch (IOException ex) {
-            log.warning(ex.toString());
-        }
-
-    }
-
-    private void closeSerial() {
-        if (serialPortOutputStream != null) {
-            try {
-                serialPortOutputStream.close();
-            } catch (IOException ex) {
-                log.warning(ex.toString());
-            }
-            serialPortOutputStream = null;
-        }
-        if ((serialPort != null) && serialPort.isConnected()) {
-            serialPort.disconnect();
-            serialPort = null;
-        }
-//        log.info("closed serial port");
-    }
-
-    /**
-     * @return the serialBaudRate
-     */
-    public int getSerialBaudRate() {
-        return serialBaudRate;
-    }
-
-    /**
-     * @param serialBaudRate the serialBaudRate to set
-     */
-    public void setSerialBaudRate(int serialBaudRate) {
-        try {
-            this.serialBaudRate = serialBaudRate;
-            putInt("serialBaudRate", serialBaudRate);
-            openSerial();
-        } catch (IOException ex) {
-            log.warning(ex.toString());
-        }
-    }
-
-    /**
-     * @return the serialPortName
-     */
-    public String getSerialPortName() {
-        return serialPortName;
-    }
-
-    /**
-     * @param serialPortName the serialPortName to set
-     */
-    public void setSerialPortName(String serialPortName) {
-        try {
-            this.serialPortName = serialPortName;
-            putString("serialPortName", serialPortName);
-            openSerial();
-        } catch (IOException ex) {
-            log.warning(ex.toString());
-        }
-    }
-
-    /**
-     * @return the motorSpeed
-     */
-    public int getMotorSpeed() {
-        return motorSpeed;
-    }
-
-    /**
-     * @param motorSpeed the motorSpeed to set
-     */
-    public void setMotorSpeed(int motorSpeed) {
-        if (serialPort == null) {
-            log.warning("serial port not open");
-            return;
-        }
-        this.motorSpeed = motorSpeed;
-        sendByte('0' + motorSpeed);
-    }
-
-    /**
-     * @return the noiseLimitHzPerPixel
-     */
     public float getNoiseLimitHzPerPixel() {
         return noiseLimitHzPerPixel;
     }
 
-    /**
-     * @param noiseLimitHzPerPixel the noiseLimitHzPerPixel to set
-     */
     public void setNoiseLimitHzPerPixel(float noiseLimitHzPerPixel) {
+        float old = this.noiseLimitHzPerPixel;
         this.noiseLimitHzPerPixel = noiseLimitHzPerPixel;
         putFloat("noiseLimitHzPerPixel", noiseLimitHzPerPixel);
+        getSupport().firePropertyChange("noiseLimitHzPerPixel", old, noiseLimitHzPerPixel);
     }
 
     public float getEventRateTauMs() {
@@ -969,14 +1094,44 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
     }
 
     public void setEventRateTauMs(float eventRateTauMs) {
+        float old = inputRateEstimator.getEventRateTauMs();
         inputRateEstimator.setEventRateTauMs(eventRateTauMs);
         denoisedRateEstimator.setEventRateTauMs(eventRateTauMs);
+        getSupport().firePropertyChange("eventRateTauMs", old, eventRateTauMs);
+    }
+
+    public float getInputEventRate() {
+        return inputEventRate;
+    }
+
+    public float getSignalEventRate() {
+        return signalEventRate;
+    }
+
+    public float getNoiseEventRate() {
+        return noiseEventRate;
+    }
+
+    public float getSnr() {
+        return snr;
+    }
+
+    public String getEventRateStateText() {
+        return eventRateState.toString();
+    }
+
+    public String getNoiseEventRateStateText() {
+        return noiseEventRateState.toString();
+    }
+
+    public String getSnrStateText() {
+        return snrState.toString();
     }
 
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
         super.propertyChange(evt);
-        if (evt.getPropertyName() == AEViewer.EVENT_CHIP) {
+        if (AEViewer.EVENT_CHIP.equals(evt.getPropertyName())) {
             setDvsTweaksInstance();
         }
     }
@@ -985,7 +1140,9 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         if (dvsTweaks == null) {
             return;
         }
+        float old = dvsTweaks.getBandwidthTweak();
         dvsTweaks.setBandwidthTweak(val);
+        getSupport().firePropertyChange(EVENT_BANDWIDTH_TWEAK, old, dvsTweaks.getBandwidthTweak());
     }
 
     public float getBandwidthTweak() {
@@ -999,7 +1156,9 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         if (dvsTweaks == null) {
             return;
         }
+        float old = dvsTweaks.getMaxFiringRateTweak();
         dvsTweaks.setMaxFiringRateTweak(val);
+        getSupport().firePropertyChange(EVENT_MAX_FIRING_RATE_TWEAK, old, dvsTweaks.getMaxFiringRateTweak());
     }
 
     public float getMaxFiringRateTweak() {
@@ -1013,7 +1172,9 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
         if (dvsTweaks == null) {
             return;
         }
+        float old = dvsTweaks.getThresholdTweak();
         dvsTweaks.setThresholdTweak(val);
+        getSupport().firePropertyChange(EVENT_THRESHOLD_TWEAK, old, dvsTweaks.getThresholdTweak());
     }
 
     public float getThresholdTweak() {
@@ -1021,6 +1182,17 @@ public class DVSBiasController extends EventFilter2D implements FrameAnnotater {
             return Float.NaN;
         }
         return dvsTweaks.getThresholdTweak();
+    }
+
+    private void fireControlState() {
+        long now = System.currentTimeMillis();
+        if (now - lastUiFireMs < 333) { // ~3 Hz for Biasgen live panel / other UI
+            return;
+        }
+        lastUiFireMs = now;
+        // Biasgen live panel listens to this; do not fire read-only rates here —
+        // FilterPanel would look for setters that do not exist.
+        getSupport().firePropertyChange(EVENT_CONTROL_STATE, null, this);
     }
 
 }

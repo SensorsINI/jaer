@@ -33,6 +33,7 @@ import javax.swing.JOptionPane;
 import javax.swing.filechooser.FileFilter;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.Preferred;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.BasicEvent;
@@ -49,13 +50,50 @@ import net.sf.jaer.graphics.FrameAnnotater;
  * @author Tobi
  */
 @Description("Base class for EventFilters that write out video (AVI, AnimatedGIF, image sequences) files from jAER")
+@Help("""
+<html>
+<body>
+<h2>AbstractAviWriter</h2>
+<p>Shared recording controls for filters that write <b>AVI</b>, animated GIF, or a folder of
+image frames from jAER. You normally use a subclass:
+<code>JaerAviWriter</code> (AEViewer OpenGL), <code>DvsSliceAviWriter</code> (DVS slices),
+<code>DavisFrameAviWriter</code> (DAVIS APS frames).</p>
+<hr>
+<h3>How to record</h3>
+<ol>
+<li>Add the subclass to the filter chain and enable it.</li>
+<li>Click <code>startRecordingAndSaveAs</code> and choose a file (or folder if
+<code>saveFramesAsIndividualImageFiles</code>).</li>
+<li>Play the stream. Click <code>finishRecording</code> (or let <code>closeOnRewind</code>
+close at file rewind).</li>
+</ol>
+<h3>Shared controls</h3>
+<ul>
+<li><code>format</code> / <code>outputContainer</code> &mdash; RAW/JPG/PNG/GIF, etc.
+Use JPG if Adobe Premiere must read the AVI. RLE is not valid for OpenGL frames.</li>
+<li><code>frameRate</code> &mdash; <i>playback</i> FPS of the file.
+<code>matchViewerFrameRate</code> copies the AEViewer render rate when recording starts.</li>
+<li><code>compressionQuality</code> &mdash; PNG/JPG quality (0&ndash;1, default 0.9).</li>
+<li><code>writeTimecodeFile</code> &mdash; sidecar mapping AVI frame &rarr; AER timestamp.</li>
+<li><code>rewindBeforeRecording</code> / <code>maxFrames</code> (0 = unlimited).</li>
+<li><code>writeOnlyWhenMousePressed</code> / <code>writeEnabled</code> &mdash; gate frames.</li>
+<li><code>showFolderInDesktop</code> opens the last output folder.</li>
+</ul>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements FrameAnnotater, PropertyChangeListener {
+
+    /** Property fired with Boolean new value when recording starts (true) or finishes (false). */
+    public static final String EVENT_RECORDING_ACTIVE = "recordingActive";
 
     protected final int LOG_EVERY_THIS_MANY_FRAMES = 100; // for logging concole messages
 
     // writers, both express our VideoFrameWriterInterface for handling
     private VideoFrameWriterInterface videoOutputStream = null;
+    /** When false, close-on-rewind does not show its own JOptionPane (e.g. File/Export handles UI). */
+    protected boolean showCloseOnRewindDialog = true;
     @Preferred protected AVIOutputStream.VideoFormat format = AVIOutputStream.VideoFormat.valueOf(getString("format", AVIOutputStream.VideoFormat.RAW.toString()));
     protected File frameSequenceOutputFolder = null;
 
@@ -63,7 +101,7 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
     protected String lastFileName = getString("lastFileName", DEFAULT_FILENAME);
     protected File lastFile = null;
     protected int framesWritten = 0;
-    protected boolean writeTimecodeFile = getBoolean("writeTimecodeFile", true);
+    protected boolean writeTimecodeFile = getBoolean("writeTimecodeFile", false);
     protected static final String TIMECODE_SUFFIX = "-timecode.txt";
     protected File timecodeFile = null;
     protected FileWriter timecodeWriter = null;
@@ -77,6 +115,17 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
     @Preferred private int frameRate = getInt("frameRate", 30);
     private boolean writeOnlyWhenMousePressed = getBoolean("writeOnlyWhenMousePressed", false);
     protected volatile boolean writeEnabled = true;
+    /**
+     * When true (default), AVI playback FPS is taken from {@link AEViewer#getDesiredFrameRate()}
+     * at recording start so exported video plays at the target rendering rate.
+     */
+    @Preferred private boolean matchViewerFrameRate = getBoolean("matchViewerFrameRate", true);
+    /** Lock for ViewLoop ↔ annotate handshake during synchronized frame capture. */
+    private final Object frameCaptureLock = new Object();
+    /** ViewLoop requested a capture of the next painted OpenGL frame. */
+    private volatile boolean frameCaptureRequested = false;
+    /** Annotate finished writing the requested frame (or capture was cancelled). */
+    private volatile boolean frameCaptureCompleted = false;
 
     public enum OutputContainer {
         AVI, AnimatedGIF, ImageSequence
@@ -99,8 +148,10 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
         setPropertyTooltip("framesWritten", "READONLY, shows number of frames written");
         setPropertyTooltip("compressionQuality", "In PNG or JPG format, sets compression quality; 0 is lowest quality and 1 is highest, 0.9 is default value");
         setPropertyTooltip("showFolderInDesktop", "Opens the folder containging the last-written AVI file");
-        setPropertyTooltip("frameRate", "<html>Specifies the <b>playback</b> frame rate of AVI file (different than jAER rendering rate)."
-                + "<p>For real time playback, match frameRate to the frame slice duration (View/Increase|Decrease playback speed)");
+        setPropertyTooltip("frameRate", "<html>Specifies the <b>playback</b> frame rate of the AVI file."
+                + "<p>With matchViewerFrameRate, this is set automatically from AEViewer target rendering rate at recording start."
+                + "<p>Recording waits for each rendered frame (may run slower than real time) so playback is smooth at this rate.");
+        setPropertyTooltip("matchViewerFrameRate", "If selected, AVI playback FPS is set from AEViewer target rendering rate when recording starts");
         setPropertyTooltip("saveFramesAsIndividualImageFiles", "If selected, then the frames are saved as individual image files in the selected folder");
         setPropertyTooltip("writeOnlyWhenMousePressed", "If selected, then the frames are are saved only when the mouse is pressed in the AEViewer window");
         setPropertyTooltip("writeEnabled", "Selects if writing frames is enabled. Use this to temporarily disable output, or in conjunction with writeOnlyWhenMousePressed");
@@ -113,6 +164,7 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
         if (!chipPropertyChangeListenerAdded) {
             if (chip.getAeViewer() != null) {
                 chip.getAeViewer().getSupport().addPropertyChangeListener(AEInputStream.EVENT_REWOUND, this);
+                chip.getAeViewer().getSupport().addPropertyChangeListener(AEInputStream.EVENT_EOF, this);
                 chipPropertyChangeListenerAdded = true;
             }
         }
@@ -303,17 +355,84 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
                     return;
                 }
             }
-            setVideoOutputStream(openVideoOutputStream(selectedFile, additionalComments));
-            if (rewindBeforeRecording) {
-                ignoreRewinwdEventFlag = true;
-                chip.getAeViewer().getAePlayer().rewind();
+            if (!startRecording(selectedFile)) {
+                return;
             }
+            return; // startRecording already enabled writing / rewind
         }
         setWriteEnabled(true); // make sure write is enabled if user started a recording
         setFramesWritten(0);
     }
 
+    /**
+     * Opens the AVI (or current outputContainer) file and starts recording without a file chooser.
+     * Used by File/Export and by {@link #doStartRecordingAndSaveAs()} after the user picks a path.
+     *
+     * @param file output file (e.g. .avi); must not be null
+     * @return true if recording started
+     */
+    synchronized public boolean startRecording(File file) {
+        if (file == null) {
+            log.warning("startRecording: file is null");
+            return false;
+        }
+        if (getVideoOutputStream() != null) {
+            log.warning("video output stream is already opened");
+            return false;
+        }
+        if (outputContainer == OutputContainer.ImageSequence) {
+            log.warning("startRecording(File) does not support ImageSequence; use doStartRecordingAndSaveAs()");
+            return false;
+        }
+        if (outputContainer == OutputContainer.AVI && !file.getName().toLowerCase().endsWith(".avi")) {
+            file = new File(file.toString() + ".avi");
+        } else if (outputContainer == OutputContainer.AnimatedGIF && !file.getName().toLowerCase().endsWith(".gif")) {
+            file = new File(file.toString() + ".gif");
+        }
+        applyViewerFrameRateIfEnabled();
+        lastFileName = file.toString();
+        lastFile = file;
+        putString("lastFileName", lastFileName);
+        resetFrameCaptureHandshake();
+        // Rewind to IN / file start before the AVI is armed so the first captured
+        // frame is not from the current mid-file position.
+        if (rewindBeforeRecording && chip.getAeViewer() != null && chip.getAeViewer().getAePlayer() != null) {
+            ignoreRewinwdEventFlag = true;
+            chip.getAeViewer().getAePlayer().rewind();
+        }
+        setVideoOutputStream(openVideoOutputStream(file, additionalComments));
+        if (getVideoOutputStream() == null) {
+            return false;
+        }
+        setWriteEnabled(true);
+        setFramesWritten(0);
+        getSupport().firePropertyChange(EVENT_RECORDING_ACTIVE, false, true);
+        return true;
+    }
+
+    /**
+     * Sets {@link #frameRate} from the AEViewer target rendering rate when
+     * {@link #isMatchViewerFrameRate()} is true.
+     */
+    protected void applyViewerFrameRateIfEnabled() {
+        if (!isMatchViewerFrameRate()) {
+            return;
+        }
+        AEViewer v = chip.getAeViewer();
+        if (v == null) {
+            return;
+        }
+        int fps = v.getDesiredFrameRate();
+        if (fps < 1) {
+            fps = 1;
+        }
+        setFrameRate(fps);
+        log.info("AVI playback frame rate set to AEViewer target rendering rate " + fps + " Hz");
+    }
+
     synchronized public void doFinishRecording() {
+        boolean wasRecording = getVideoOutputStream() != null || frameSequenceOutputFolder != null;
+        cancelPendingFrameCapture(); // unblock ViewLoop waiters
         if (getVideoOutputStream() != null) {
             try {
                 getVideoOutputStream().close();
@@ -335,7 +454,99 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
             log.info("Finished recording frames to " + frameSequenceOutputFolder + " in format " + format + " with " + framesWritten + " frames");
             frameSequenceOutputFolder = null;
         }
+        if (wasRecording) {
+            getSupport().firePropertyChange(EVENT_RECORDING_ACTIVE, true, false);
+        }
+    }
 
+    /**
+     * ViewLoop calls this immediately before {@code paintFrame()} so annotate
+     * will capture exactly that rendered frame. Blocks later via
+     * {@link #awaitFrameCapture(long)} until the frame is written (or cancelled).
+     */
+    public void requestFrameCapture() {
+        synchronized (frameCaptureLock) {
+            frameCaptureRequested = true;
+            frameCaptureCompleted = false;
+            frameCaptureLock.notifyAll();
+        }
+    }
+
+    /**
+     * True when a capture was requested and not yet completed/cancelled.
+     */
+    public boolean isFrameCapturePending() {
+        return frameCaptureRequested && !frameCaptureCompleted;
+    }
+
+    /**
+     * Called from annotate after a requested frame has been written to the AVI.
+     */
+    protected void signalFrameCaptureComplete() {
+        synchronized (frameCaptureLock) {
+            frameCaptureRequested = false;
+            frameCaptureCompleted = true;
+            frameCaptureLock.notifyAll();
+        }
+    }
+
+    /**
+     * Cancels a pending capture (e.g. paint was skipped for a blank packet) so
+     * the ViewLoop does not wait forever.
+     */
+    public void cancelPendingFrameCapture() {
+        synchronized (frameCaptureLock) {
+            frameCaptureRequested = false;
+            frameCaptureCompleted = true;
+            frameCaptureLock.notifyAll();
+        }
+    }
+
+    private void resetFrameCaptureHandshake() {
+        synchronized (frameCaptureLock) {
+            frameCaptureRequested = false;
+            frameCaptureCompleted = false;
+        }
+    }
+
+    /**
+     * Waits until the requested OpenGL frame has been written (or cancelled).
+     * Safe to call after {@code paintFrame()} when capture runs synchronously in
+     * annotate; still required when encode is slow or runs across threads.
+     *
+     * @param timeoutMs maximum wait; &lt;=0 waits indefinitely
+     * @return true if capture completed or was cancelled; false on timeout
+     */
+    public boolean awaitFrameCapture(long timeoutMs) {
+        synchronized (frameCaptureLock) {
+            if (frameCaptureCompleted || !frameCaptureRequested) {
+                return true;
+            }
+            try {
+                if (timeoutMs <= 0) {
+                    while (frameCaptureRequested && !frameCaptureCompleted) {
+                        frameCaptureLock.wait();
+                    }
+                    return true;
+                }
+                long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+                while (frameCaptureRequested && !frameCaptureCompleted) {
+                    long remainingNs = deadline - System.nanoTime();
+                    if (remainingNs <= 0) {
+                        log.warning("Timed out waiting for video frame capture after " + timeoutMs + " ms");
+                        frameCaptureRequested = false;
+                        return false;
+                    }
+                    long waitMs = remainingNs / 1_000_000L;
+                    int waitNs = (int) (remainingNs % 1_000_000L);
+                    frameCaptureLock.wait(waitMs, waitNs);
+                }
+                return true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return frameCaptureCompleted;
+            }
+        }
     }
 
     /**
@@ -447,12 +658,11 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
      */
     public void setRewindBeforeRecording(boolean rewindBeforeRecording) {
         this.rewindBeforeRecording = rewindBeforeRecording;
-        putBoolean("rewindBeforeRecording", closeOnRewind);
+        putBoolean("rewindBeforeRecording", rewindBeforeRecording);
     }
 
-    @Override
     public void annotate(GLAutoDrawable drawable) {
-
+        // empty; subclasses such as JaerAviWriter override to capture frames
     }
 
     /**
@@ -460,7 +670,7 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
      *
      * @return true if active
      */
-    protected boolean isRecordingActive() {
+    public boolean isRecordingActive() {
         return getVideoOutputStream() != null || frameSequenceOutputFolder != null;
     }
 
@@ -514,7 +724,11 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
     }
 
     /**
-     * Turns gl to BufferedImage with fixed format
+     * Turns gl to BufferedImage with fixed format.
+     * <p>
+     * Reads the <b>back</b> buffer: {@code annotate()} runs inside
+     * {@code GLEventListener.display()} before the buffers are swapped, so
+     * {@code GL_FRONT} would capture the previous frame (causing jerky export).
      *
      * @param gl
      * @param w
@@ -523,7 +737,8 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
      */
     protected BufferedImage toImage(GL2 gl, int w, int h) {
 
-        gl.glReadBuffer(GL.GL_FRONT); // or GL.GL_BACK
+        gl.glFinish(); // ensure draw commands for this frame have completed
+        gl.glReadBuffer(GL.GL_BACK);
         ByteBuffer glBB = Buffers.newDirectByteBuffer(4 * w * h);
         gl.glReadPixels(0, 0, w, h, GL2.GL_BGRA, GL.GL_BYTE, glBB);
 
@@ -639,13 +854,33 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
      */
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
-        if (evt.getPropertyName() == AEInputStream.EVENT_REWOUND) {
-            if (!ignoreRewinwdEventFlag && closeOnRewind && getVideoOutputStream() != null) {
-                doFinishRecording();
-                JOptionPane.showMessageDialog(chip.getAeViewer(), "Closed file" + lastFileName + " on Rewind event after " + framesWritten + " frames were written");
+        String name = evt.getPropertyName();
+        if (AEInputStream.EVENT_REWOUND.equals(name) || AEInputStream.EVENT_EOF.equals(name)) {
+            boolean rewind = AEInputStream.EVENT_REWOUND.equals(name);
+            if (rewind && ignoreRewinwdEventFlag) {
+                ignoreRewinwdEventFlag = false;
+                return;
             }
-            ignoreRewinwdEventFlag = false;
+            if (closeOnRewind && getVideoOutputStream() != null) {
+                doFinishRecording();
+                if (showCloseOnRewindDialog && chip.getAeViewer() != null) {
+                    JOptionPane.showMessageDialog(chip.getAeViewer(), "Closed file " + lastFileName
+                            + (rewind ? " on Rewind" : " at end of file")
+                            + " after " + framesWritten + " frames were written");
+                }
+            }
+            if (rewind) {
+                ignoreRewinwdEventFlag = false;
+            }
         }
+    }
+
+    public boolean isShowCloseOnRewindDialog() {
+        return showCloseOnRewindDialog;
+    }
+
+    public void setShowCloseOnRewindDialog(boolean showCloseOnRewindDialog) {
+        this.showCloseOnRewindDialog = showCloseOnRewindDialog;
     }
 
     /**
@@ -677,7 +912,10 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
      * @return the File written
      */
     public File getFile() {
-        return lastFile;
+        if (lastFile != null) {
+            return lastFile;
+        }
+        return lastFileName != null ? new File(lastFileName) : null;
     }
 
     /**
@@ -689,6 +927,15 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
         }
         this.frameRate = frameRate;
         putInt("frameRate", frameRate);
+    }
+
+    public boolean isMatchViewerFrameRate() {
+        return matchViewerFrameRate;
+    }
+
+    public void setMatchViewerFrameRate(boolean matchViewerFrameRate) {
+        this.matchViewerFrameRate = matchViewerFrameRate;
+        putBoolean("matchViewerFrameRate", matchViewerFrameRate);
     }
 
 //    /**

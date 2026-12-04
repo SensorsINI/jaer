@@ -219,7 +219,6 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
         this.eventPacket = new ApsDvsEventPacket<>(ApsDvsEvent.class);
         setFile(f);
         this.chip = chip;
-        log.setLevel(Level.FINE);
 
         log.info("reading rosbag file " + f + " for chip " + chip);
         bagFile = BagReader.readFile(file);
@@ -356,7 +355,7 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
     }
 
     private MessageWithIndex getNextMsg() throws BagReaderException, EOFException {
-        if (nextMessageNumber >= numMessages) {
+        if (nextMessageNumber < 0 || nextMessageNumber >= numMessages) {
             throw new EOFException(String.format("tried to read message %,d past end of file", nextMessageNumber));
         }
         MessageWithIndex rtn = getMsg(nextMessageNumber);
@@ -393,11 +392,11 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
                         break;
                     case "Imu":
                         hasImu.setTrue();
-                        firstImuTimestampROS = m.messageIndex.timestamp;
+                        firstImuTimestampROS = stampFromHeaderOrBag(m.messageType, m.messageIndex.timestamp);
                         break;
                     case "Image":
                         hasAps.setTrue();
-                        firstApsTimestampROS = m.messageIndex.timestamp;
+                        firstApsTimestampROS = stampFromHeaderOrBag(m.messageType, m.messageIndex.timestamp);
                         break;
                     default:
                         log.info("got unexpected type " + m);
@@ -556,6 +555,25 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
         }
         mostRecentTimestamp = ts;
         return ts;
+    }
+
+    /**
+     * IMU and APS {@code header.stamp} (sensor time). Falls back to bag receive
+     * time when the header is missing.
+     */
+    private static Timestamp stampFromHeaderOrBag(MessageType messageType, Timestamp bagTimestamp) {
+        if (messageType != null) {
+            try {
+                MessageType header = messageType.getField("header");
+                Timestamp stamp = header.<TimeType>getField("stamp").getValue();
+                if (stamp != null) {
+                    return stamp;
+                }
+            } catch (Exception e) {
+                // use bag time
+            }
+        }
+        return bagTimestamp;
     }
 
     /**
@@ -771,14 +789,7 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
                             case "Imu": { // http://docs.ros.org/api/sensor_msgs/html/index-msg.html
                                 hasImu.setTrue();
                                 MessageType messageType = message.messageType;
-//                                List<String> fieldNames = messageType.getFieldNames();
-//                                for(String s:fieldNames){
-//                                    System.out.println("fieldName: "+s);
-//                                }
-//                                List<String> fieldNames = messageType.getFieldNames();
-//                                MessageType header = messageType.getField("header"); // http://docs.ros.org/api/std_msgs/html/msg/Header.html
-//                                Timestamp timestamp = header.<TimeType>getField("stamp").getValue();
-                                Timestamp timestamp = message.messageIndex.timestamp;
+                                Timestamp timestamp = stampFromHeaderOrBag(messageType, message.messageIndex.timestamp);
 
                                 int ts = getTimestampUsRelative(timestamp, true, forwards); // do update largest timestamp with IMU time
                                 MessageType angular_velocity = messageType.getField("angular_velocity");
@@ -810,7 +821,7 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
                                 buf[IMUSampleType.gz.code] = (short) encodeImuGyro(zrot);
 //                                ApsDvsEvent e = null;
 //                                e = outItr.nextOutput();
-                                IMUSample imuSample = new IMUSample(ts, buf);
+                                IMUSample imuSample = IMUSample.fromRawUntracked(ts, buf);
                                 e.setImuSample(imuSample);
                                 e.setTimestamp(ts);
                                 log.finest(imuSample.toString());
@@ -1306,7 +1317,7 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
 
     @Override
     public long size() {
-        return 0;
+        return numMessages;
     }
 
     @Override
@@ -1419,7 +1430,18 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
     @Override
     synchronized public void setCurrentStartTimestamp(int currentStartTimestamp) {
         this.currentStartTimestamp = currentStartTimestamp;
-        nextMessageNumber = (int) (numMessages * ((float) currentStartTimestamp) / getDurationUs()); // TODO only very approximate
+        int durationUs = getDurationUs();
+        if (durationUs <= 0 || numMessages <= 0) {
+            aePacketRawBuffered.clear();
+            return;
+        }
+        long n = (long) (numMessages * ((double) currentStartTimestamp) / durationUs);
+        if (n < 0) {
+            n = 0;
+        } else if (n >= numMessages) {
+            n = numMessages - 1;
+        }
+        nextMessageNumber = (int) n;
         aePacketRawBuffered.clear();
     }
 
@@ -1453,6 +1475,11 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
     @Override
     public String toString() {
         return super.toString() + Character.LINE_SEPARATOR + rosbagInfoString;
+    }
+
+    @Override
+    public String getFileInfo() {
+        return rosbagInfoString != null ? rosbagInfoString : toString();
     }
 
     public void addPropertyChangeListener(PropertyChangeListener listener) {
@@ -1545,7 +1572,7 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
 
     synchronized private boolean maybeLoadCachedMsgIndexes(ProgressMonitor progressMonitor) {
         try {
-            File file = new File(messageIndexesCacheFileName());
+            File file = resolveMessageIndexesCacheFile();
             if (!file.exists() || !file.canRead() || !file.isFile()) {
                 log.info("cached indexes " + file + " for file " + getFile() + " does not exist");
                 return false;
@@ -1585,7 +1612,12 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
     }
 
     private String messageIndexesCacheFileName() {
-        return System.getProperty("java.io.tmpdir") + File.separator + getFile().getName() + ".rosbagidx";
+        return net.sf.jaer.util.JaerTmpdir.aeidxFile(getFile().getName() + ".rosbagidx").getAbsolutePath();
+    }
+
+    /** Prefer {@code jaer/aeidx}; then {@code jaer/}; then the system-temp root. */
+    private File resolveMessageIndexesCacheFile() {
+        return net.sf.jaer.util.JaerTmpdir.resolveAeidx(getFile().getName() + ".rosbagidx");
     }
 
     private int lastAeFifoTimestampPopped = Integer.MIN_VALUE; // to check for nonmonotonic in popping events

@@ -8,6 +8,7 @@ import eu.seebetter.ini.chips.DavisChip;
 import java.beans.PropertyChangeEvent;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.aemonitor.AEConstants;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.chip.Chip;
@@ -26,6 +27,28 @@ import net.sf.jaer.graphics.AEViewer;
  * href="http://en.wikipedia.org/wiki/GNU_Lesser_General_Public_License">http://en.wikipedia.org/wiki/GNU_Lesser_General_Public_License</a>.
  */
 @Description("Estimates event rate from the input event packets")
+@Help("""
+<html>
+<body>
+<h2>EventRateEstimator</h2>
+<p>Low-pass filters the incoming event rate (events per second). It does not drop events;
+downstream filters and the <code>Info</code> overlay can read the estimate. Fires a property-change
+when the rate is updated.</p>
+<hr>
+<h3>How to use</h3>
+<ol>
+<li>Enable this filter (or use it enclosed, e.g. inside <code>Info</code> or
+<code>DVSBiasController</code>).</li>
+<li><code>eventRateTauMs</code> &mdash; smoother (larger) vs faster response (smaller).</li>
+<li><code>maxRate</code> &mdash; cap used when inter-packet ISI is zero (burst).</li>
+<li><code>biasChangePauseS</code> &mdash; freeze the estimate after a bias change
+(0 disables). Avoids counting bias-switch noise as rate.</li>
+</ol>
+<p>For separate ON/OFF rates see subclass <code>TypedEventRateEstimator</code>
+(<code>measureIndividualTypesEnabled</code>).</p>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class EventRateEstimator extends EventFilter2D {
 
@@ -60,24 +83,38 @@ public class EventRateEstimator extends EventFilter2D {
 
     @Override
     synchronized public EventPacket<? extends BasicEvent> filterPacket(EventPacket<? extends BasicEvent> in) {
+        if (!prepareForPacket(in)) {
+            return in; // empty packet, or measurement paused after bias change
+        }
+        for (BasicEvent e : in) {
+            addEvent(e, in);
+        }
+        return in;
+    }
+
+    /**
+     * Call before routing events into this estimator via {@link #addEvent} for a
+     * new packet (used by TypedEventRateEstimator to avoid copying events into
+     * temporary per-type packets).
+     *
+     * @param in the incoming packet (for timestamps / empty check)
+     * @return false if the packet should be skipped (null/empty or bias-change pause)
+     */
+    protected boolean prepareForPacket(EventPacket<? extends BasicEvent> in) {
         if (in == null || in.getSize() == 0) {
-            return in; // if there are no events, don't touch values since we don't have a new update time
+            return false; // if there are no events, don't touch values since we don't have a new update time
         }
         if (biasChanged && this.biasChangePauseS > 0) {
             final long timeSinceBiasChangeMs = System.currentTimeMillis() - biasChangedTimeMs;
             if (timeSinceBiasChangeMs < 1000 * this.biasChangePauseS) {
                 lastComputeTimestamp = in.getLastTimestamp();
-//                System.out.println(String.format("timeSinceBiasChangeMs=%d < %.0f",timeSinceBiasChangeMs,1000*this.biasChangePauseS));
-                return in;
+                return false;
             } else {
                 biasChanged = false;
             }
         }
         numEventsInLastPacket = 0;
-        for (BasicEvent e : in) {
-            addEvent(e, in);
-        }
-        return in;
+        return true;
     }
 
     /**
@@ -119,6 +156,16 @@ public class EventRateEstimator extends EventFilter2D {
             getSupport().firePropertyChange(EVENT_RATE_UPDATE, null, msg);
         }
         return true;
+    }
+
+    /**
+     * Start a new measurement window without clearing
+     * {@link #getFilteredEventRate()}. Use after a gap (e.g. ignoring
+     * bias-change noise) so the gap is not counted as a near-zero rate.
+     */
+    public synchronized void resyncTime() {
+        initialized = false;
+        numEventsSinceLastUpdate = 0;
     }
 
     @Override

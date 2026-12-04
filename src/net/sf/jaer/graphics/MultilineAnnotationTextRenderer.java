@@ -30,10 +30,10 @@ public class MultilineAnnotationTextRenderer {
     private static TextRenderer renderer;
     private static float yshift = 0;
     private static float xposition = 1;
-    private static float lineShiftMultiplier = 1.15f;
+    private static float lineShiftMultiplier = DrawGL.DEFAULT_LINE_SPACING;
     private static final Logger log = Logger.getLogger("net.sf.jaer");
     private static Color color = Color.WHITE;
-    private static int fontSize = 5; // OK for Davis346
+    private static float fontSize = 5; // OK for Davis346
     private static boolean rebuildRenderer = true;
 
     /**
@@ -87,7 +87,7 @@ public class MultilineAnnotationTextRenderer {
                     continue;
                 }
                 r = DrawGL.drawString(fontSize, xposition, yshift, 0, color, l);
-                yshift -= r.getHeight() * lineShiftMultiplier;
+                yshift -= DrawGL.lineAdvance(fontSize, lineShiftMultiplier);
                 l = "  " + l;
             }
         } catch (GLException e) {
@@ -115,22 +115,30 @@ public class MultilineAnnotationTextRenderer {
     }
 
     /**
-     * Returns overall text font size (24 by default)
+     * Returns overall text font size in chip pixels
      *
      * @return the font size
      */
-    public static int getFontSize() {
+    public static float getFontSize() {
         return fontSize;
     }
 
     /**
-     * Sets overall text Font size (24 by default)
+     * Sets overall text font size in chip pixels
      *
      * @param FontSize the font size to set
      */
-    public static void setFontSize(int aFontSize) {
+    public static void setFontSize(float aFontSize) {
         fontSize = aFontSize;
         rebuildRenderer = true;
+    }
+
+    /**
+     * @deprecated use {@link #setFontSize(float)}
+     */
+    @Deprecated
+    public static void setFontSize(int aFontSize) {
+        setFontSize((float) aFontSize);
     }
 
     public static void setDefaultScale() {

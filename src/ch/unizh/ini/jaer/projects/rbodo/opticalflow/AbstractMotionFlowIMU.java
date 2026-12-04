@@ -1,5 +1,6 @@
 package ch.unizh.ini.jaer.projects.rbodo.opticalflow;
 
+import ch.unizh.ini.jaer.chip.flyeye.FlyEye;
 import ch.unizh.ini.jaer.projects.davis.calibration.SingleCameraCalibration;
 import ch.unizh.ini.jaer.projects.minliu.PatchMatchFlow;
 import com.jmatio.io.MatFileReader;
@@ -42,10 +43,12 @@ import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.EventPacket;
+import net.sf.jaer.event.FlyEyeEvent;
 import net.sf.jaer.event.OutputEventIterator;
 import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.event.orientation.ApsDvsMotionOrientationEvent;
 import net.sf.jaer.event.orientation.DvsMotionOrientationEvent;
+import net.sf.jaer.event.orientation.DvsOrientationEvent;
 import net.sf.jaer.event.orientation.MotionOrientationEventInterface;
 import net.sf.jaer.eventio.AEInputStream;
 import net.sf.jaer.eventio.ros.RosbagFileInputStream;
@@ -117,6 +120,8 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
 
     // Display
     private boolean displayVectorsEnabled = getBoolean("displayVectorsEnabled", true);
+    /** Fraction of local motion vectors rendered (stride subsampling of the display loop). */
+    private float displayVectorsFraction = getFloat("displayVectorsFraction", 0.05f);
     private boolean displayVectorsAsUnitVectors = getBoolean("displayVectorsAsUnitVectors", false);
     private boolean displayVectorsAsColorDots = getBoolean("displayVectorsAsColorDots", false);
     private boolean displayZeroLengthVectorsEnabled = getBoolean("displayZeroLengthVectorsEnabled", true);
@@ -125,12 +130,35 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     private boolean randomScatterOnFlowVectorOrigins = getBoolean("randomScatterOnFlowVectorOrigins", true);
     private static final float RANDOM_SCATTER_PIXELS = 1;
     private Random random = new Random();
-    protected float motionVectorTransparencyAlpha = getFloat("motionVectorTransparencyAlpha", .7f);
+    /**
+     * Fading of local flow vector rendering: rendered as alpha so vectors
+     * blend into the background without losing their direction color.
+     * 1=opaque, 0=invisible. Replaces the former motionVectorTransparencyAlpha
+     * whose alpha never rendered because the blend function was broken
+     * (GL_SRC_ALPHA, GL_DST_COLOR); scaling HSB brightness instead just made
+     * the vectors black. Global/eye vectors are always drawn opaque.
+     */
+    protected float localFlowVectorBrightness = getFloat("localFlowVectorBrightness", 1f);
     protected boolean showFilterName = getBoolean("showFilterName", true);
     protected int timestampGapThresholdUs = getInt("timestampGapThresholdUs", 10000);
     protected int timestampGapToBeRemoved = 0;
+    /** Ignore lastTimesMap inversions smaller than this (USB / dual-camera jitter). */
+    protected int nonmonotonicSlackUs = getInt("nonmonotonicSlackUs", 1000);
+    private static final long NONMONOTONIC_WARN_INTERVAL_NS = 10_000_000_000L;
+    private long lastNonmonotonicWarnNs;
+    private int nonmonotonicSuppressed;
+    /** Camera tag of the event that set {@link #prevTs} ({@code 0} left, {@code 1} right, {@code -1} unknown). */
+    private int prevEventCamera = -1;
+    /** Timestamp immediately before the latest backward step, or {@link Integer#MIN_VALUE} if none. */
+    private int tsBeforeRewind = Integer.MIN_VALUE;
+    /** True after a backward step until timestamps catch up to {@link #tsBeforeRewind}. */
+    private boolean inRewindClimb;
+    private int backwardJumps;
+    private int backwardJumpsCrossEye;
+    private long lastBackwardJumpLogNs;
 
-    private float ppsScale = getFloat("ppsScale", 0.1f);
+    /** Renamed from ppsScale so it sorts next to the displayVectors* properties. */
+    private float displayVectorsPpsScale = getFloat("displayVectorsPpsScale", 0.1f);
     private boolean ppsScaleDisplayRelativeOFLength = getBoolean("ppsScaleDisplayRelativeOFLength", false);
 
     /**
@@ -145,9 +173,14 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     private boolean displayGlobalMotionAngleHistogram = getBoolean("displayGlobalMotionAngleHistogram", false);
     protected int statisticsWindowSize = getInt("statisticsWindowSize", 10000);
 
-    // global font size
+    // global font size (chip pixels). First use auto-fits to chip width like AbstractNoiseFilter.
     @Preferred
-    private int fontSize = getInt("fontSize", 6);
+    private float fontSize = getFloat("fontSize", defaultFontSize());
+    private boolean fontSizeChecked = false;
+    private boolean fontFitting = false;
+    private static final String PREF_FONT_AUTO = "fontSizeAuto";
+    private static final float FONT_CHAR_ADVANCE = 0.55f;
+    private static final int FONT_OVERLAY_CHARS = 42;
 
     protected EngineeringFormat engFmt = new EngineeringFormat();
 
@@ -226,9 +259,32 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     protected MotionField motionField = new MotionField();
 
     /**
-     * Relative scale of displayed global flow vector
+     * Extra length factor for the global rotation line and expansion circle only.
+     * Local and global translation arrows and the OF scale bar share
+     * {@link #flowVectorDrawScale()} so a labeled px/s matches the same length.
      */
-    protected static final float GLOBAL_MOTION_DRAWING_SCALE = 1;
+    protected static final float GLOBAL_MOTION_DRAWING_SCALE = 10;
+
+    /**
+     * Tooltip for {@code displayVectorsPpsScale}. Subclasses that re-register
+     * the property should use this so the text stays the same as the drawing.
+     */
+    protected static String displayVectorsPpsScaleTooltip() {
+        return "<html>Chip pixels of arrow length per px/s of flow.<br>"
+                + "Local arrows, the global translation arrow, and the OF scale bar all use this same scale.<br>"
+                + "When <i>ppsScaleDisplayRelativeOFLength</i> is selected and combined global motion is enabled, "
+                + "a flow equal to the mean global speed is drawn 100&times; this value long.</html>";
+    }
+
+    /** Line width of the global translation arrow relative to local vectors. */
+    protected static final float GLOBAL_MOTION_LINE_WIDTH_SCALE = 5;
+
+    /**
+     * Arrowhead tip length in chip pixels for all drawn flow vectors (local
+     * and global); DrawGL caps tips at 1/3 of the shaft. Local vectors used
+     * to draw tips of motionVectorLineWidthPixels*2, which dwarfed the shafts.
+     */
+    protected static final float VECTOR_HEAD_LENGTH_PIXELS = 3;
 
     /**
      * Used for logging motion vector events to a text log file
@@ -308,20 +364,20 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         setPropertyTooltip(measureTT, "loggingFolder", "directory to store logged data files");
         setPropertyTooltip(measureTT, "statisticsWindowSize", "Window in samples for measuring statistics of global flow, optical flow errors, and processing times");
 
-        setPropertyTooltip(dispTT, "fontSize", "font size for annotations");
-        setPropertyTooltip(dispTT, "ppsScale", "<html>When <i>ppsScaleDisplayRelativeOFLength=false</i>, then this is <br>scale of screen pixels per px/s flow to draw local motion vectors; <br>global vectors are scaled up by an additional factor of " + GLOBAL_MOTION_DRAWING_SCALE + "<p>"
-                + "When <i>ppsScaleDisplayRelativeOFLength=true</i>, then local motion vectors are scaled by average speed of flow");
-        setPropertyTooltip(dispTT, "ppsScaleDisplayRelativeOFLength", "<html>Display flow vector lengths relative to global average speed");
+        setPropertyTooltip(dispTT, "fontSize", "Font size for annotations (chip pixels, fractional). On first use it is chosen to fit the chip width; change this to stop auto-sizing.");
+        setPropertyTooltip(dispTT, "displayVectorsPpsScale", displayVectorsPpsScaleTooltip());
+        setPropertyTooltip(dispTT, "ppsScaleDisplayRelativeOFLength", "<html>Draw flow arrow lengths relative to the mean global speed (combined global motion must be enabled). A vector at that mean speed is 100&times;<i>displayVectorsPpsScale</i> chip pixels long.");
         setPropertyTooltip(dispTT, "displayVectorsEnabled", "shows local motion vector evemts as arrows");
+        setPropertyTooltip(dispTT, "displayVectorsFraction", "fraction of local motion vectors that are rendered (1=all); reduce to unclutter the display and cut rendering cost");
         setPropertyTooltip(dispTT, "displayVectorsAsColorDots", "shows local motion vector events as color dots, rather than arrows");
         setPropertyTooltip(dispTT, "displayVectorsAsUnitVectors", "shows local motion vector events with unit vector length");
         setPropertyTooltip(dispTT, "displayZeroLengthVectorsEnabled", "shows local motion vector evemts even if they indicate zero motion (stationary features)");
         setPropertyTooltip(dispTT, "displayColorWheelLegend", "Plots a color wheel to show flow direction colors.");
 
-        setPropertyTooltip(dispTT, "displayGlobalMotion", "shows global tranlational, rotational, and expansive motion. These vectors are scaled by ppsScale * " + GLOBAL_MOTION_DRAWING_SCALE + " pixels/second per chip pixel");
-        setPropertyTooltip(dispTT, "displayGlobalMotionAngleHistogram", "shows global motion histogram. These values are scaled by ppsScale * " + GLOBAL_MOTION_DRAWING_SCALE + " px/s per chip pixel");
+        setPropertyTooltip(dispTT, "displayGlobalMotion", "shows global translational, rotational, and expansive motion. The translation arrow uses the same chip-pixel scale as local flow (displayVectorsPpsScale). The rotation line and expansion circle are drawn with an extra factor of " + GLOBAL_MOTION_DRAWING_SCALE);
+        setPropertyTooltip(dispTT, "displayGlobalMotionAngleHistogram", "shows the global motion angle histogram. A bin with 100% of the counts has radius half the chip width");
 
-        setPropertyTooltip(dispTT, "displayRawInput", "shows the input events, instead of the motion types");
+        setPropertyTooltip(dispTT, "displayRawInput", "<html>If selected, render original DVS polarity events with motion vectors overlaid.<br>If not selected, color pixels by motion event type; vectors still overlaid (see color wheel).");
         setPropertyTooltip(dispTT, "showFilterName", "shows the class simple name on display, useful for generating videos");
         setPropertyTooltip(dispTT, "randomScatterOnFlowVectorOrigins", "scatters flow vectors a bit to show density better");
         setPropertyTooltip(dispTT, "xMin", "events with x-coordinate below this are filtered out.");
@@ -329,7 +385,7 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         setPropertyTooltip(dispTT, "yMin", "events with y-coordinate below this are filtered out.");
         setPropertyTooltip(dispTT, "yMax", "events with y-coordinate above this are filtered out.");
         setPropertyTooltip(dispTT, "motionVectorLineWidthPixels", "line width to draw motion vectors");
-        setPropertyTooltip(dispTT, "motionVectorTransparencyAlpha", "transparency alpha setting for motion vector rendering");
+        setPropertyTooltip(dispTT, "localFlowVectorBrightness", "fading (opacity) of local flow vectors; 1=opaque, lower fades them into the background while keeping their direction color. Global/eye vectors always draw opaque.");
         setPropertyTooltip(dispTT, "useColorForMotionVectors", "display the output motion vectors in color");
         setPropertyTooltip(smoothingTT, "subSampleShift", "shift subsampled timestamp map stores by this many bits");
         setPropertyTooltip(smoothingTT, "timestampGapThresholdUs", "<html>threshold in us for removing big gaps in timestamps;<br> to deal with recordings of fast motion with pauses for disk IO.<p>To disable, set to 0");
@@ -360,7 +416,8 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         setPropertyTooltip(motionFieldTT, "motionFieldDiffusionEnabled", "Enables an event-driven diffusive averaging of motion field values");
         setPropertyTooltip(motionFieldTT, "decayTowardsZeroPeridiclly", "Decays motion field values periodically (with update interval of the time constant) towards zero velocity, i.e. enforce zero flow prior");
 
-        setPropertyTooltip(miscTT, "warnNonmonotonicTimestamps", "Warn about nonmonotonic or other suspicious event timestamps");
+        setPropertyTooltip(miscTT, "warnNonmonotonicTimestamps", "Warn about nonmonotonic timestamps at most once per 10 s (0.1 Hz); inversions within nonmonotonicSlackUs still skip updating lastTimesMap");
+        setPropertyTooltip(miscTT, "nonmonotonicSlackUs", "Ignore lastTimesMap inversions smaller than this (us). USB jitter is typically a few us.");
         File lf = new File(loggingFolder);
         if (!lf.exists() || !lf.isDirectory()) {
             log.log(Level.WARNING, "loggingFolder {0} doesn't exist or isn't a directory, defaulting to {1}", new Object[]{lf, lf});
@@ -726,7 +783,7 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         setPpsScaleDisplayRelativeOFLength(false);
         setMotionVectorLineWidthPixels(2);
         setDisplayGlobalMotion(true);
-        setPpsScale(0.1F);
+        setDisplayVectorsPpsScale(0.1F);
         setDisplayGlobalMotion(true);
         setRefractoryPeriodUs(DEFAULT_REFRACTORY_PERIOD_US);
 
@@ -1066,12 +1123,31 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         exportedFlowToMatlab = false;
         motionField.reset();
         motionFlowStatistics.reset(subSizeX, subSizeY, statisticsWindowSize);
-        if ("DirectionSelectiveFlow".equals(filterClassName) && getEnclosedFilter() != null) {
+        if (this instanceof DirectionSelectiveFlow && getEnclosedFilter() != null) {
+            // covers subclasses too (FlyMotion); the former simple-name string
+            // compare skipped the enclosed orientation filter reset for them
             getEnclosedFilter().resetFilter();
         }
+        lastNonmonotonicWarnNs = 0;
+        nonmonotonicSuppressed = 0;
+        prevEventCamera = -1;
+        tsBeforeRewind = Integer.MIN_VALUE;
+        inRewindClimb = false;
+        backwardJumps = 0;
+        backwardJumpsCrossEye = 0;
+        lastBackwardJumpLogNs = 0;
         setXMax(chip.getSizeX());
         setYMax(chip.getSizeY());
         timestampGapToBeRemoved = 0;
+    }
+
+    /**
+     * Subclasses that compute their own global motion (e.g. FlyMotion's
+     * per-eye wide-field vectors) can return false to fully suppress the
+     * combined chip-wide GlobalMotion computation and its annotation.
+     */
+    protected boolean isCombinedGlobalMotionEnabled() {
+        return true;
     }
 
     @Override
@@ -1081,12 +1157,21 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         subSizeX = sizex >> subSampleShift;
         subSizeY = sizey >> subSampleShift;
         motionFlowStatistics = new MotionFlowStatistics(filterClassName, subSizeX, subSizeY, statisticsWindowSize);
+        motionFlowStatistics.setMeasureGlobalMotion(isCombinedGlobalMotionEnabled());
         if (chip.getAeViewer() != null) {
             chip.getAeViewer().getSupport().addPropertyChangeListener(this); // AEViewer refires these events for convenience
         }
 
+        if (!isPreferenceStored("fontSize")) {
+            fontSize = defaultFontSize();
+            fontSizeChecked = false;
+        } else {
+            fontSize = getFloat("fontSize", defaultFontSize());
+            fontSizeChecked = false;
+        }
+
         allocateMaps();
-        setMeasureAccuracy(getBoolean("measureAccuracy", true));
+        setMeasureAccuracy(getBoolean("measureAccuracy", false));
         setMeasureProcessingTime(getBoolean("measureProcessingTime", false));
         setDisplayGlobalMotion(getBoolean("displayGlobalMotion", true));// these setters set other flags, so call them to set these flags to default values
         resetFilter();
@@ -1101,13 +1186,13 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
                 }
                 break;
             case AEInputStream.EVENT_REWOUND:
-//            case AEInputStream.EVENT_NON_MONOTONIC_TIMESTAMP:
             case AEInputStream.EVENT_REPOSITIONED:
                 if (isFilterEnabled()) {
-                    log.info(evt.toString() + ": resetting filter after printing collected statistics if measurement enabled");
+                    log.info(evt.getPropertyName() + ": resetting optical flow state");
                     doToggleOffLogGlobalMotionFlows();
                     doToggleOffLogMotionVectorEvents();
                     doToggleOffLogAccuracyStatistics();
+                    resetFilter();
                 }
                 break;
             case AEViewer.EVENT_FILEOPEN:
@@ -1141,18 +1226,30 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         if (useColorForMotionVectors) {
             rgba = motionColor(vx, vy, 1, 1);
         } else {
-            rgba = new float[]{0, 0, 1, motionVectorTransparencyAlpha};
+            rgba = new float[]{0, 0, 1, localFlowVectorBrightness};
         }
 
         return drawMotionVector(gl, x, y, vx, vy, rgba, getMotionVectorLineWidthPixels());
     }
 
+    /**
+     * Chip pixels of arrow length per px/s. Local arrows, the global translation
+     * arrow, and the OF scale bar all use this.
+     */
+    protected float flowVectorDrawScale() {
+        float scale = displayVectorsPpsScale;
+        if (ppsScaleDisplayRelativeOFLength && displayGlobalMotion && isCombinedGlobalMotionEnabled()) {
+            float mean = motionFlowStatistics.getGlobalMotion().meanGlobalSpeed;
+            if (mean > 1e-3f) {
+                scale = 100f * displayVectorsPpsScale / mean;
+            }
+        }
+        return scale;
+    }
+
     protected float[] drawMotionVector(GL2 gl, int x, int y, float vx, float vy, float[] rgba, float lineWidthPixels) {
         gl.glColor4fv(rgba, 0);
-        float scale = ppsScale;
-        if (ppsScaleDisplayRelativeOFLength && displayGlobalMotion) {
-            scale = 100 * ppsScale / motionFlowStatistics.getGlobalMotion().meanGlobalSpeed;
-        }
+        float scale = flowVectorDrawScale();
         if (displayVectorsEnabled) {
             gl.glPushMatrix();
             gl.glLineWidth(lineWidthPixels);
@@ -1174,14 +1271,17 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
                 rx = RANDOM_SCATTER_PIXELS * (random.nextFloat() - .5f);
                 ry = RANDOM_SCATTER_PIXELS * (random.nextFloat() - .5f);
             }
-            DrawGL.drawVector(gl, x0 + rx, y0 + ry, dx, dy, motionVectorLineWidthPixels * 2, 1);
+            DrawGL.drawVector(gl, x0 + rx, y0 + ry, dx, dy, VECTOR_HEAD_LENGTH_PIXELS, 1);
             gl.glPopMatrix();
         }
         if (displayVectorsAsColorDots) {
+            // direction-colored dot at the event location (color set above from
+            // motionColor). Formerly drew at field e (last event the filter
+            // thread processed), piling all dots onto one stale location.
             gl.glPointSize(motionVectorLineWidthPixels * 5);
             gl.glEnable(GL2.GL_POINT_SMOOTH);
             gl.glBegin(GL.GL_POINTS);
-            gl.glVertex2f(e.getX(), e.getY());
+            gl.glVertex2f(x, y);
             gl.glEnd();
         }
         return rgba;
@@ -1226,7 +1326,10 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         int rgbValue = Color.HSBtoRGB(angle01, saturation, brightness);
         Color color = new Color(rgbValue);
         float[] c = color.getRGBComponents(null);
-        return new float[]{c[0], c[1], c[2], motionVectorTransparencyAlpha};
+        // alpha fades local vectors into the background under standard
+        // blending, preserving hue; callers drawing global/eye vectors pass
+        // their own alpha=1
+        return new float[]{c[0], c[1], c[2], localFlowVectorBrightness};
     }
 
     @Override
@@ -1240,13 +1343,24 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
             return;
         }
 
+        maybeFitFontToChipWidth();
+
         // Draw individual motion vectors
         if (dirPacket != null && (displayVectorsEnabled || displayVectorsAsColorDots)) {
             gl.glEnable(GL.GL_BLEND);
-            gl.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_DST_COLOR);
+            // standard transparency blend; the former (GL_SRC_ALPHA, GL_DST_COLOR)
+            // multiplied dst by src color and never rendered as transparency
+            gl.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA);
             gl.glBlendEquation(GL.GL_FUNC_ADD);
+            // render only every strideth vector when displayVectorsFraction<1
+            final int vectorStride = displayVectorsFraction >= 1 ? 1
+                    : Math.max(1, Math.round(1f / Math.max(0.01f, displayVectorsFraction)));
+            int vectorCount = 0;
             for (Object o : dirPacket) {
                 MotionOrientationEventInterface ei = (MotionOrientationEventInterface) o;
+                if ((vectorCount++ % vectorStride) != 0) {
+                    continue;
+                }
                 // If we passAllEvents then the check is needed to not annotate 
                 // the events without a real direction.
                 if (ei.isHasDirection()) {
@@ -1264,59 +1378,72 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
             }
             gl.glDisable(GL.GL_BLEND);
 
-            // draw scale bar vector at bottom
+            // Reference arrow. Drawn from its origin (not centered) and always at
+            // flowVectorDrawScale, so unit-vector mode and origin scatter cannot
+            // make the labeled px/s disagree with the shaft length.
             gl.glPushMatrix();
-            float speed = (chip.getSizeX() / 2);
-            if (displayGlobalMotion) {
+            float speed = (chip.getSizeX() / 2f);
+            if (displayGlobalMotion && isCombinedGlobalMotionEnabled()) {
                 speed = motionFlowStatistics.getGlobalMotion().meanGlobalSpeed;
             }
             final int px = 10, py = -13;
-
-            float[] rgba = drawMotionVector(gl, px, py, speed, 0);
-            gl.glRasterPos2f(px + 100 * ppsScale, py); // use same scaling
+            final float barScale = flowVectorDrawScale();
+            final float dx = speed * barScale;
+            final float[] rgba = motionColor(speed, 0, 1, 1);
+            gl.glColor4fv(rgba, 0);
+            gl.glLineWidth(getMotionVectorLineWidthPixels());
+            gl.glPushMatrix();
+            DrawGL.drawVector(gl, px, py, dx, 0, VECTOR_HEAD_LENGTH_PIXELS, 1);
+            gl.glPopMatrix();
             String s = null;
-            if (displayGlobalMotion) {
+            if (displayGlobalMotion && isCombinedGlobalMotionEnabled()) {
                 s = String.format("%.1f px/s avg. speed and OF vector scale", speed);
             } else {
                 s = String.format("%.1f px/s OF scale", speed);
             }
-//            gl.glColor3f(1, 1, 1);
-            DrawGL.drawString(fontSize, px + 4 + speed * ppsScale / 2, py, 0, new Color(rgba[0], rgba[1], rgba[2], rgba[3]), s);
+            DrawGL.drawString(fontSize, px + dx / 2, py, 0, new Color(rgba[0], rgba[1], rgba[2], rgba[3]), s);
 //            chip.getCanvas().getGlut().glutBitmapString(GLUT.BITMAP_HELVETICA_18, s);
 
             if (showFilterName) {
                 DrawGL.drawString(fontSize, 10, 10, 0, Color.white, getShortName());
             }
+            if (displayVectorsFraction < 1) {
+                final float smallFont = Math.max(DrawGL.MIN_FONT_SIZE, fontSize * .75f);
+                final float yPos = showFilterName ? 10 - DrawGL.lineAdvance(smallFont) : 10;
+                DrawGL.drawString(smallFont, 10, yPos, 0, Color.white,
+                        String.format("%.0f%% of local vectors displayed", displayVectorsFraction * 100));
+            }
             gl.glPopMatrix();
 
         }
 
-        if (displayGlobalMotion) {
-            gl.glLineWidth(motionVectorLineWidthPixels);
-            gl.glColor3f(1, 1, 1);
-
-            // Draw global translation vector
+        if (displayGlobalMotion && isCombinedGlobalMotionEnabled()) {
+            float gScale = flowVectorDrawScale();
+            float gVx = motionFlowStatistics.getGlobalMotion().meanGlobalVx;
+            float gVy = motionFlowStatistics.getGlobalMotion().meanGlobalVy;
+            gl.glLineWidth(motionVectorLineWidthPixels * GLOBAL_MOTION_LINE_WIDTH_SCALE);
+            // One-pixel drop shadow, then the arrow (local vectors are unchanged).
             gl.glPushMatrix();
-            DrawGL.drawVector(gl, sizex / 2, sizey / 2,
-                    motionFlowStatistics.getGlobalMotion().meanGlobalVx,
-                    motionFlowStatistics.getGlobalMotion().meanGlobalVy,
-                    4, ppsScale * GLOBAL_MOTION_DRAWING_SCALE);
+            gl.glColor3f(0, 0, 0);
+            DrawGL.drawVector(gl, sizex / 2 + 1, sizey / 2 - 1, gVx, gVy, 4, gScale);
+            gl.glPopMatrix();
+            gl.glPushMatrix();
+            gl.glColor3f(1, 1, 1);
+            DrawGL.drawVector(gl, sizex / 2, sizey / 2, gVx, gVy, 4, gScale);
+            gl.glPopMatrix();
             String flowMagPps = engFmt.format(motionFlowStatistics.getGlobalMotion().meanGlobalTrans);
             String globMotionString = String.format("mean=%s px/s (%s N=%,d)", flowMagPps, ppsScaleDisplayRelativeOFLength ? "rel." : "abs.", getStatisticsWindowSize());
-//            gl.glRasterPos2i(2, 10);
-//            chip.getCanvas().getGlut().glutBitmapString(GLUT.BITMAP_HELVETICA_18,globMotionString);
-            gl.glPopMatrix();
             DrawGL.drawString(fontSize, chip.getSizeX() / 2 + 1, chip.getSizeY() / 2 - 1, .5f, Color.black, globMotionString);
-            DrawGL.drawString(fontSize, chip.getSizeX() / 2, chip.getSizeY() / 2, .5f, Color.white, globMotionString); // drop shadow
-//            System.out.println(String.format("%5.3f\t%5.2f",ts*1e-6f, motionFlowStatistics.getGlobalMotion().meanGlobalTrans));  // debug
+            DrawGL.drawString(fontSize, chip.getSizeX() / 2, chip.getSizeY() / 2, .5f, Color.white, globMotionString);
 
-            // draw quartiles statistics ellipse
+            // SEM ellipse of the global mean (σ/√N), same scale as the arrow
+            gl.glLineWidth(motionVectorLineWidthPixels);
+            gl.glColor3f(1, 1, 1);
             gl.glPushMatrix();
-            gl.glTranslatef(sizex / 2 + motionFlowStatistics.getGlobalMotion().meanGlobalVx * ppsScale,
-                    sizey / 2 + motionFlowStatistics.getGlobalMotion().meanGlobalVy * ppsScale,
-                    0);
-            DrawGL.drawEllipse(gl, 0, 0, (float) motionFlowStatistics.getGlobalMotion().sdGlobalVx * ppsScale,
-                    (float) motionFlowStatistics.getGlobalMotion().sdGlobalVy * ppsScale,
+            gl.glTranslatef(sizex / 2 + gVx * gScale, sizey / 2 + gVy * gScale, 0);
+            DrawGL.drawEllipse(gl, 0, 0,
+                    motionFlowStatistics.getGlobalMotion().semGlobalVx * gScale,
+                    motionFlowStatistics.getGlobalMotion().semGlobalVy * gScale,
                     0, 16);
             gl.glPopMatrix();
 
@@ -1326,13 +1453,13 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
                     sizex / 2,
                     sizey * 3 / 4,
                     (float) (-motionFlowStatistics.getGlobalMotion().getGlobalRotation().getMean()),
-                    0, ppsScale * GLOBAL_MOTION_DRAWING_SCALE);
+                    0, displayVectorsPpsScale * GLOBAL_MOTION_DRAWING_SCALE);
             gl.glPopMatrix();
 
             // Draw global expansion as circle with radius proportional to 
             // expansion metric, smaller for contraction, larger for expansion
             gl.glPushMatrix();
-            DrawGL.drawCircle(gl, sizex / 2, sizey / 2, ppsScale * GLOBAL_MOTION_DRAWING_SCALE
+            DrawGL.drawCircle(gl, sizex / 2, sizey / 2, displayVectorsPpsScale * GLOBAL_MOTION_DRAWING_SCALE
                     * (1 + motionFlowStatistics.getGlobalMotion().meanGlobalExpansion), 15);
             gl.glPopMatrix();
 
@@ -1389,9 +1516,7 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
 
         if (measureAccuracy) {
             MultilineAnnotationTextRenderer.resetToYPositionPixels(-20);
-//            MultilineAnnotationTextRenderer.setDefaultScale();
-            MultilineAnnotationTextRenderer.setFontSize(6);
-//            MultilineAnnotationTextRenderer.setFontSize(24);
+            MultilineAnnotationTextRenderer.setFontSize(fontSize);
             String s = String.format("Accuracy statistics:%n%s%n%s%n%s%n%s",
                     motionFlowStatistics.endpointErrorAbs.graphicsString("AEE:", "px/s"),
                     motionFlowStatistics.endpointErrorRel.graphicsString("AREE:", "%"),
@@ -1485,39 +1610,172 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     }
 
     /**
-     * returns true if timestamp is invalid, e.g. if the timestamp is LATER
-     * (nonmonotonic) or is too soon after the last event from the same pixel
-     * |refractoryPeriodUs). Does NOT check for events that are too old relative
-     * to the current event.
-     * <p>
-     * If the event is nonmonotonic, triggers a resetFilter()
+     * Tracks the previous event timestamp in processing order. A forward step
+     * larger than {@link #timestampGapThresholdUs} is treated as a recording
+     * gap (single shared clock only). A backward step is a rewind in packet
+     * order, logged separately; it does not update {@link #timestampGapToBeRemoved}.
      *
-     * @return true if invalid timestamp, older than refractoryPeriodUs ago
+     * @return false always; callers still run {@link #recordLastTimes()}
      */
     private synchronized boolean isInvalidTimestamp(PolarityEvent e) {
+        int ts = e.getTimestamp();
+        int cam = eventCamera(e);
         if (prevTs == Integer.MIN_VALUE) {
-            prevTs = e.timestamp;
+            prevTs = ts;
+            prevEventCamera = cam;
             return false;
         }
-        int ts = e.getTimestamp();
         final int dt = ts - prevTs;
-        if (timestampGapThresholdUs > 0 && (dt > timestampGapThresholdUs)) {
-            timestampGapToBeRemoved += dt;
-            log.warning(String.format("For event %s,%ndeteceted timestamp gap of %,dus which is greater than timestampGapThresholdUs (%,dus). timestampGapToBeRemoved=%,dus now",
-                    e.toString(), dt, timestampGapThresholdUs, timestampGapToBeRemoved));
+        final int fromTs = prevTs;
+        final int prevCam = prevEventCamera;
+        final boolean crossEye = prevCam >= 0 && cam >= 0 && prevCam != cam;
+        // File-order FlyEye playback appends one eye then the other inside a
+        // timeslice, so timestamps rewind by about one slice at each eye boundary.
+        if (dt < 0) {
+            noteBackwardTimestampStep(e, fromTs, ts, dt, prevCam, cam, crossEye);
             prevTs = ts;
+            prevEventCamera = cam;
             return false;
+        }
+        // Dual independent clocks are not a "recording gap"; subtracting it
+        // pulls the other camera's ticks into the first camera's timebase.
+        if (timestampGapThresholdUs > 0 && dt > timestampGapThresholdUs && !independentTimestampCameras()) {
+            timestampGapToBeRemoved += dt;
+            String climb = rewindClimbLabel(ts);
+            log.warning(String.format(
+                    "Forward timestamp gap %,dus > timestampGapThresholdUs (%,dus). "
+                            + "prev cam=%s ts=%,d -> cam=%s ts=%,d (%s, %s). "
+                            + "timestampGapToBeRemoved=%,dus. event %s",
+                    dt, timestampGapThresholdUs,
+                    cameraLabel(prevCam), fromTs, cameraLabel(cam), ts,
+                    crossEye ? "crossed eyes" : "same eye", climb,
+                    timestampGapToBeRemoved, e));
+            if (log.isLoggable(Level.FINE)) {
+                log.fine(String.format(
+                        "Forward gap detail: inRewindClimb=%s tsBeforeRewind=%,d dtFromPreRewind=%,d",
+                        inRewindClimb, tsBeforeRewind,
+                        tsBeforeRewind == Integer.MIN_VALUE ? 0 : ts - tsBeforeRewind));
+            }
+        }
+        if (inRewindClimb && tsBeforeRewind != Integer.MIN_VALUE && ts >= tsBeforeRewind) {
+            inRewindClimb = false;
         }
         prevTs = ts;
-        lastTs = lastTimesMap[e.x][e.y][e.type];
-        if (ts < lastTs) {
+        prevEventCamera = cam;
+        return false;
+    }
+
+    /**
+     * Backward step in processing order. Logged at FINE per step, and as a
+     * rate-limited warning so playback shows it without a FINE logger.
+     */
+    private void noteBackwardTimestampStep(PolarityEvent e, int fromTs, int ts, int dt,
+            int prevCam, int cam, boolean crossEye) {
+        if (!inRewindClimb || tsBeforeRewind == Integer.MIN_VALUE || fromTs > tsBeforeRewind) {
+            tsBeforeRewind = fromTs;
+        }
+        inRewindClimb = true;
+        backwardJumps++;
+        if (crossEye) {
+            backwardJumpsCrossEye++;
+        }
+        if (log.isLoggable(Level.FINE)) {
+            log.fine(String.format(
+                    "Backward timestamp step %,dus: prev cam=%s ts=%,d -> cam=%s ts=%,d (%s). event %s",
+                    dt, cameraLabel(prevCam), fromTs, cameraLabel(cam), ts,
+                    crossEye ? "crossed eyes" : "same eye", e));
+        }
+        long now = System.nanoTime();
+        if (warnNonmonotonicTimestamps && now - lastBackwardJumpLogNs >= NONMONOTONIC_WARN_INTERVAL_NS) {
+            double sec = lastBackwardJumpLogNs == 0L ? 1.0
+                    : (now - lastBackwardJumpLogNs) * 1e-9;
+            if (sec < 0.001) {
+                sec = 0.001;
+            }
+            log.warning(String.format(
+                    "Backward timestamp steps: %,d in the last %.2fs (%.0f/s), %,d crossed eyes. "
+                            + "Example: cam %s ts=%,d -> cam %s ts=%,d (dt=%,dus)",
+                    backwardJumps, sec, backwardJumps / sec, backwardJumpsCrossEye,
+                    cameraLabel(prevCam), fromTs, cameraLabel(cam), ts, dt));
+            lastBackwardJumpLogNs = now;
+            backwardJumps = 0;
+            backwardJumpsCrossEye = 0;
+        }
+    }
+
+    /** Where this forward step sits relative to the timestamp before the last rewind. */
+    private String rewindClimbLabel(int ts) {
+        if (!inRewindClimb || tsBeforeRewind == Integer.MIN_VALUE) {
+            return "no recent rewind";
+        }
+        if (ts < tsBeforeRewind) {
+            return String.format("still %,dus below pre-rewind ts %,d", tsBeforeRewind - ts, tsBeforeRewind);
+        }
+        return String.format("%,dus past pre-rewind ts %,d", ts - tsBeforeRewind, tsBeforeRewind);
+    }
+
+    /** {@code 0} left, {@code 1} right, {@code -1} if the event is not camera-tagged. */
+    private static int eventCamera(PolarityEvent e) {
+        if (e instanceof FlyEyeEvent fe) {
+            return fe.camera == FlyEyeEvent.Camera.RIGHT ? 1 : 0;
+        }
+        if (e instanceof DvsOrientationEvent de) {
+            return de.camera;
+        }
+        return -1;
+    }
+
+    private static String cameraLabel(int cam) {
+        return switch (cam) {
+            case 0 -> "L";
+            case 1 -> "R";
+            default -> "?";
+        };
+    }
+
+    /**
+     * Record this event in {@code lastTimesMap[x][y][type]}. Call after
+     * {@code type} is final (polarity, or orientation+polarity).
+     *
+     * @return true if the event should be skipped (within refractoryPeriodUs of
+     * the previous event of this type at this pixel)
+     */
+    protected boolean recordLastTimes() {
+        if (lastTimesMap == null || x < 0 || y < 0
+                || x >= lastTimesMap.length || y >= lastTimesMap[0].length
+                || type < 0 || type >= lastTimesMap[0][0].length) {
+            return false;
+        }
+        lastTs = lastTimesMap[x][y][type];
+        if (lastTs != Integer.MIN_VALUE && ts < lastTs) {
             int dtMap = ts - lastTs;
-            log.warning(String.format("Nonmonotonic timestamp in pixel lastTimesMap:%n  For event %s,%n   nonmontoic timestamp ts=%,d < lastTs=%,d (dt=%,dus)", e.toString(), ts, lastTs, dtMap));
+            nonmonotonicSuppressed++;
+            long now = System.nanoTime();
+            if (warnNonmonotonicTimestamps && now - lastNonmonotonicWarnNs >= NONMONOTONIC_WARN_INTERVAL_NS) {
+                double sec = lastNonmonotonicWarnNs == 0L ? 1.0
+                        : (now - lastNonmonotonicWarnNs) * 1e-9;
+                if (sec < 0.001) {
+                    sec = 0.001;
+                }
+                log.warning(String.format(
+                        "Nonmonotonic lastTimesMap: %,d inversions in the last %.2fs (%.0f/s). Example:%n  %s%n   type=%d ts=%,d < lastTs=%,d (dt=%,dus)",
+                        nonmonotonicSuppressed, sec, nonmonotonicSuppressed / sec,
+                        e.toString(), type, ts, lastTs, dtMap));
+                lastNonmonotonicWarnNs = now;
+                nonmonotonicSuppressed = 0;
+            }
             return false;
         }
         lastTimesMap[x][y][type] = ts;
-
         return ts < lastTs + refractoryPeriodUs;
+    }
+
+    /**
+     * Subclasses that change {@link #type} after {@code super.extractEventInfo}
+     * should return false and call {@link #recordLastTimes()} themselves.
+     */
+    protected boolean recordsLastTimesInExtractEventInfo() {
+        return true;
     }
 
     /**
@@ -1532,13 +1790,26 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     protected synchronized boolean extractEventInfo(Object ein) {
         e = (PolarityEvent) ein;
 
-        if (warnNonmonotonicTimestamps && isInvalidTimestamp(e)) {
-            return false;
-        }
         ts = e.timestamp - timestampGapToBeRemoved;
         x = e.x >> subSampleShift;
         y = e.y >> subSampleShift;
         type = e.getPolarity() == PolarityEvent.Polarity.Off ? 0 : 1;
+        // Independent FlyEye clocks must not share a lastTimesMap plane.
+        // DirectionSelectiveFlow records after it builds ori+pol+camera (16 types).
+        if (recordsLastTimesInExtractEventInfo() && independentTimestampCameras()) {
+            int cam = flyEyeCameraIndex(e);
+            if (cam >= 0) {
+                ensureLastTimesMapTypes(4);
+                type += cam * 2;
+            }
+        }
+
+        if (warnNonmonotonicTimestamps && isInvalidTimestamp(e)) {
+            return false;
+        }
+        if (recordsLastTimesInExtractEventInfo() && recordLastTimes()) {
+            return false;
+        }
         return true;
     }
 
@@ -1566,7 +1837,7 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
             getMotionFlowStatistics().update(vx, vy, v, vxGT, vyGT, vGT);
         }
 
-        if (displayGlobalMotion || ppsScaleDisplayRelativeOFLength) {
+        if ((displayGlobalMotion || ppsScaleDisplayRelativeOFLength) && isCombinedGlobalMotionEnabled()) {
             motionFlowStatistics.getGlobalMotion().update(vx, vy, v, eout.x, eout.y);
         }
 
@@ -1960,21 +2231,21 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     }
     // </editor-fold>
 
-    // <editor-fold defaultstate="collapsed" desc="getter/setter for --ppsScale--">
-    public float getPpsScale() {
-        return ppsScale;
+    // <editor-fold defaultstate="collapsed" desc="getter/setter for --displayVectorsPpsScale--">
+    public float getDisplayVectorsPpsScale() {
+        return displayVectorsPpsScale;
     }
 
     /**
      * scale for drawn motion vectors, pixels per second per pixel
      *
-     * @param ppsScale
+     * @param displayVectorsPpsScale
      */
-    public void setPpsScale(float ppsScale) {
-        float old = this.ppsScale;
-        this.ppsScale = ppsScale;
-        putFloat("ppsScale", ppsScale);
-        getSupport().firePropertyChange("ppsScale", old, this.ppsScale);
+    public void setDisplayVectorsPpsScale(float displayVectorsPpsScale) {
+        float old = this.displayVectorsPpsScale;
+        this.displayVectorsPpsScale = displayVectorsPpsScale;
+        putFloat("displayVectorsPpsScale", displayVectorsPpsScale);
+        getSupport().firePropertyChange("displayVectorsPpsScale", old, this.displayVectorsPpsScale);
     }
     // </editor-fold>
 
@@ -2334,7 +2605,7 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
                 e.printStackTrace();
             }
             float shift = ((1 << motionFieldSubsamplingShift) * .5f);
-            final float saturationSpeedScaleInversePixels = ppsScale * 0.1f; // this length of vector in pixels makes full brightness
+            final float saturationSpeedScaleInversePixels = displayVectorsPpsScale * 0.1f; // this length of vector in pixels makes full brightness
             for (int ix = 0; ix < sx; ix++) {
                 float x = (ix << motionFieldSubsamplingShift) + shift;
                 for (int iy = 0; iy < sy; iy++) {
@@ -2369,7 +2640,8 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
 //                    gl.glColor4f(angle, 1 - angle, 1 / (1 + 10 * angle), .5f);
                     if (!displayMotionFieldColorBlobs) {
                         gl.glPushMatrix();
-                        DrawGL.drawVector(gl, x, y, vx * ppsScale, vy * ppsScale, motionVectorLineWidthPixels, 1);
+                        float mfScale = flowVectorDrawScale();
+                        DrawGL.drawVector(gl, x, y, vx * mfScale, vy * mfScale, VECTOR_HEAD_LENGTH_PIXELS, 1);
                         gl.glPopMatrix();
                     } else if (displayMotionFieldColorBlobs) {
                         gl.glColor4f(rgb[0], rgb[1], rgb[2], .01f);
@@ -2737,6 +3009,27 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
 //        this.outlierMotionFilteringEnabled = outlierMotionFilteringEnabled;
 //    }
     /**
+     * @return the displayVectorsFraction
+     */
+    public float getDisplayVectorsFraction() {
+        return displayVectorsFraction;
+    }
+
+    /**
+     * @param displayVectorsFraction fraction (0.01 to 1) of local motion
+     * vectors that are rendered; stride subsampling of the display loop
+     */
+    public void setDisplayVectorsFraction(float displayVectorsFraction) {
+        if (displayVectorsFraction < 0.01f) {
+            displayVectorsFraction = 0.01f;
+        } else if (displayVectorsFraction > 1) {
+            displayVectorsFraction = 1;
+        }
+        this.displayVectorsFraction = displayVectorsFraction;
+        putFloat("displayVectorsFraction", displayVectorsFraction);
+    }
+
+    /**
      * @return the displayVectorsAsColorDots
      */
     public boolean isDisplayVectorsAsColorDots() {
@@ -2857,24 +3150,24 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     }
 
     /**
-     * @return the motionVectorTransparencyAlpha
+     * @return the localFlowVectorBrightness
      */
-    public float getMotionVectorTransparencyAlpha() {
-        return motionVectorTransparencyAlpha;
+    public float getLocalFlowVectorBrightness() {
+        return localFlowVectorBrightness;
     }
 
     /**
-     * @param motionVectorTransparencyAlpha the motionVectorTransparencyAlpha to
-     * set
+     * @param localFlowVectorBrightness dimming of local flow vector display;
+     * 1=full brightness, 0=black
      */
-    public void setMotionVectorTransparencyAlpha(float motionVectorTransparencyAlpha) {
-        if (motionVectorTransparencyAlpha < 0) {
-            motionVectorTransparencyAlpha = 0;
-        } else if (motionVectorTransparencyAlpha > 1) {
-            motionVectorTransparencyAlpha = 1;
+    public void setLocalFlowVectorBrightness(float localFlowVectorBrightness) {
+        if (localFlowVectorBrightness < 0) {
+            localFlowVectorBrightness = 0;
+        } else if (localFlowVectorBrightness > 1) {
+            localFlowVectorBrightness = 1;
         }
-        this.motionVectorTransparencyAlpha = motionVectorTransparencyAlpha;
-        putFloat("motionVectorTransparencyAlpha", motionVectorTransparencyAlpha);
+        this.localFlowVectorBrightness = localFlowVectorBrightness;
+        putFloat("localFlowVectorBrightness", localFlowVectorBrightness);
     }
 
     @Override
@@ -2943,6 +3236,55 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
         putInt("timestampGapThresholdUs", timestampGapThresholdUs);
     }
 
+    public int getNonmonotonicSlackUs() {
+        return nonmonotonicSlackUs;
+    }
+
+    public void setNonmonotonicSlackUs(int nonmonotonicSlackUs) {
+        if (nonmonotonicSlackUs < 0) {
+            nonmonotonicSlackUs = 0;
+        }
+        this.nonmonotonicSlackUs = nonmonotonicSlackUs;
+        putInt("nonmonotonicSlackUs", nonmonotonicSlackUs);
+    }
+
+    /** FlyEye with no sync cable: left/right ticks are not comparable. */
+    protected boolean independentTimestampCameras() {
+        return chip instanceof FlyEye fly && !fly.isElectricallyTimestampSynced();
+    }
+
+    /**
+     * 0=left, 1=right, or {@code -1} if the event is not camera-tagged.
+     */
+    protected int flyEyeCameraIndex(PolarityEvent e) {
+        if (!independentTimestampCameras()) {
+            return -1;
+        }
+        if (e instanceof FlyEyeEvent fe) {
+            return fe.camera == FlyEyeEvent.Camera.RIGHT ? 1 : 0;
+        }
+        if (e instanceof DvsOrientationEvent de && de.camera >= 0) {
+            return de.camera;
+        }
+        return -1;
+    }
+
+    /**
+     * Reallocate lastTimesMap if the type-plane count changed (e.g. FlyEye
+     * independent clocks use 16 = 4 ori × 2 pol × 2 cameras).
+     */
+    protected void ensureLastTimesMapTypes(int n) {
+        if (n < 1 || subSizeX <= 0 || subSizeY <= 0) {
+            return;
+        }
+        numInputTypes = n;
+        if (lastTimesMap == null || lastTimesMap.length != subSizeX
+                || lastTimesMap[0].length != subSizeY
+                || lastTimesMap[0][0].length != n) {
+            allocateMaps();
+        }
+    }
+
     /**
      * @return the displayGlobalMotionAngleHistogram
      */
@@ -2974,18 +3316,72 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     }
 
     /**
-     * @return the fontSize
+     * Heuristic font so a typical overlay line fills the chip width. First
+     * annotate then measures with {@link DrawGL#fontSizeToFitWidth}.
      */
-    public int getFontSize() {
-        return fontSize;
+    protected float defaultFontSize() {
+        int sizeX = (chip != null) ? chip.getSizeX() : 0;
+        if (sizeX <= 0) {
+            return 6f;
+        }
+        float fs = (sizeX * 0.96f) / (FONT_OVERLAY_CHARS * FONT_CHAR_ADVANCE);
+        return Math.max(DrawGL.MIN_FONT_SIZE, Math.min(fs, 48f));
     }
 
     /**
-     * @param fontSize the fontSize to set
+     * Pick a font that fills the chip width. Runs while the auto flag is set
+     * (first use, or after Defaults). A user change of {@code fontSize} clears
+     * the auto flag.
      */
-    public void setFontSize(int fontSize) {
+    private void maybeFitFontToChipWidth() {
+        if (fontSizeChecked) {
+            return;
+        }
+        if (!getBoolean(PREF_FONT_AUTO, true)) {
+            fontSizeChecked = true;
+            return;
+        }
+        int sizeX = (chip != null) ? chip.getSizeX() : 0;
+        if (sizeX <= 0) {
+            return;
+        }
+        String[] lines = {
+            "mean=+999.9 px/s (abs. N=10,000)",
+            "999.9 px/s avg. speed and OF vector scale",
+            "AEE: mean: 999.99 median: 999.99 quartiles:[999.9, 999.9]"
+        };
+        try {
+            float start = Math.max(Math.max(24f, sizeX / 4f), fontSize);
+            float fitted = DrawGL.fontSizeToFitWidth(start, lines, sizeX * 0.99f);
+            fontFitting = true;
+            try {
+                setFontSize(fitted);
+                putBoolean(PREF_FONT_AUTO, true);
+            } finally {
+                fontFitting = false;
+            }
+            fontSizeChecked = true;
+        } catch (RuntimeException e) {
+            // TextRenderer needs a current GL context; retry next frame
+        }
+    }
+
+    public float getFontSize() {
+        return fontSize;
+    }
+
+    public void setFontSize(float fontSize) {
+        float old = this.fontSize;
+        if (fontSize < DrawGL.MIN_FONT_SIZE) {
+            fontSize = DrawGL.MIN_FONT_SIZE;
+        }
         this.fontSize = fontSize;
-        putInt("fontSize", fontSize);
+        putFloat("fontSize", fontSize);
+        if (!fontFitting) {
+            putBoolean(PREF_FONT_AUTO, false);
+            fontSizeChecked = true;
+        }
+        getSupport().firePropertyChange("fontSize", old, this.fontSize);
     }
 
 }

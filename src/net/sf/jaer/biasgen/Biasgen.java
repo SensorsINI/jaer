@@ -197,23 +197,25 @@ public class Biasgen implements BiasgenPreferences, Observer, BiasgenHardwareInt
      */
     public void exportPreferences(java.io.OutputStream os) throws java.io.IOException {
         storePreferences();
+        HashMap<String, String> removed = new HashMap<>(); // temporarily remove excluded UX keys
         try {
-            String[] keys = prefs.keys();
-            String header="";
-            HashMap<String,String> removed=new HashMap(); // save the entries temporarily removed
-            for (String k : keys) {
-                if (!k.startsWith(header)) {
-                    removed.put(k, prefs.get(k, null));
+            for (String k : Chip.HARDWARE_PREFS_EXPORT_EXCLUDED_KEYS) {
+                String v = prefs.get(k, null);
+                if (v != null) {
+                    removed.put(k, v);
                     prefs.remove(k);
                 }
             }
-            prefs.exportNode(os); // only export biases and chip config prefs, not event filters, AEViewer prefs, etc.....
-            log.info("exported preferences node " + prefs+ " filtered for "+header+" keys");
-            for(String k:removed.keySet()){
-                prefs.put(k, removed.get(k)); // put back the filtered out prefs
-            }
+            // exportNode: this chip node only (not EventFilter child nodes / AEViewer)
+            prefs.exportNode(os);
+            log.info("exported preferences node " + prefs
+                    + " excluding UX keys " + Chip.HARDWARE_PREFS_EXPORT_EXCLUDED_KEYS);
         } catch (BackingStoreException bse) {
             bse.printStackTrace();
+        } finally {
+            for (String k : removed.keySet()) {
+                prefs.put(k, removed.get(k));
+            }
         }
 
     }
@@ -761,7 +763,7 @@ public class Biasgen implements BiasgenPreferences, Observer, BiasgenHardwareInt
             SwingUtilities.invokeAndWait(new Runnable() {
 
                 public void run() {
-                    final String WARNING_MESSAGE = "<html>No bias values or other hardware configuration have been set for " + getChip().getName() + ".<p> To remove this warning and to run your hardware you probably need to load confiruration (e.g. biases) for your hardware.<p>To load existing bias values, open Hardware Configuration panel and load values using the File/Load settings menu item. <p>Settings are available in the folder <i>biasgenSettings</i><p>Navigate to appropriate folder to load values from the XML file.<p>Or, to remove this message, set any bias to a non-zero value.</html>";
+                    final String WARNING_MESSAGE = "<html>No bias values or other hardware configuration have been set for " + getChip().getName() + ".<p> To remove this warning and to run your hardware you probably need to load confiruration (e.g. biases) for your hardware.<p>To load existing bias values, open Hardware Configuration panel and load values using the File/Load settings menu item. <p>Settings are available in the folder <i>deviceSettings</i><p>Navigate to appropriate folder to load values from the XML file.<p>Or, to remove this message, set any bias to a non-zero value.</html>";
                     final String WARNING_TITLE = "Unitialized configuration for " + getChip().getName();
                     WarningDialogWithDontShowPreference d = new WarningDialogWithDontShowPreference(container, true, WARNING_TITLE, WARNING_MESSAGE);
                     d.setVisible(true);

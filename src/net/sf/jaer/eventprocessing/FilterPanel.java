@@ -23,6 +23,7 @@ import java.awt.event.ActionListener;
 import java.awt.event.ContainerEvent;
 import java.awt.event.FocusEvent;
 import java.awt.event.FocusListener;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -56,8 +57,9 @@ import java.util.TimerTask;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.swing.AbstractAction;
-
 import javax.swing.AbstractButton;
+import javax.swing.ActionMap;
+import javax.swing.InputMap;
 import static javax.swing.Action.ACCELERATOR_KEY;
 import static javax.swing.Action.NAME;
 import static javax.swing.Action.SELECTED_KEY;
@@ -68,6 +70,7 @@ import javax.swing.BoxLayout;
 import javax.swing.ComboBoxModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JColorChooser;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
@@ -90,13 +93,16 @@ import javax.swing.event.UndoableEditListener;
 import javax.swing.undo.StateEdit;
 import javax.swing.undo.StateEditable;
 import javax.swing.undo.UndoableEditSupport;
+import javax.swing.text.JTextComponent;
 import net.sf.jaer.Description;
 import net.sf.jaer.Preferred;
 import net.sf.jaer.eventprocessing.EventFilter.PrefsKeyClassValueDefault;
 import static net.sf.jaer.eventprocessing.FilterFrame.prefs;
 import net.sf.jaer.eventprocessing.filter.PreferencesMover;
+import java.util.prefs.Preferences;
 
 import net.sf.jaer.util.EngineeringFormat;
+import net.sf.jaer.util.TooltipComboBoxModel;
 import net.sf.jaer.util.XMLFileFilter;
 
 /**
@@ -109,8 +115,15 @@ import net.sf.jaer.util.XMLFileFilter;
  * a JTextBox control that also allows changes from mouse wheel or arrow keys.
  * <li> boolean properties construct a JCheckBox control.
  * <li> String properties construct a JTextField control.
+ * <li> {@link java.awt.Color} properties construct a swatch + chooser
+ * ({@link javax.swing.JColorChooser}).
  * <li> enum properties construct a JComboBox control, which all the possible
  * enum constant values.
+ * <li> If the filter class is annotated with {@link net.sf.jaer.Help}, a
+ * {@code ?} button is added next to Reset / Show controls. Expanding the
+ * panel the first time opens that HTML help dialog; the button, {@code F1},
+ * and {@code ?} toggle it while the panel has mouse focus. Collapsing the
+ * controls hides the dialog without disposing it.
  * </ul>
  * <p>
  * If a filter wants to automatically have the GUI controls reflect what the
@@ -235,7 +248,8 @@ import net.sf.jaer.util.XMLFileFilter;
  * <p>
  * To show ComboBox for either enum or ComboBox model, define get and set
  * methods for them. See NoiseTesterFilter for how to use a ComboBoxModel for
- * classes.
+ * classes. A {@link net.sf.jaer.util.TooltipComboBoxModel} also shows a tooltip
+ * on each row and refreshes when the popup opens.
  * </p>
  *
  *
@@ -251,6 +265,7 @@ import net.sf.jaer.util.XMLFileFilter;
 public class FilterPanel extends javax.swing.JPanel implements PropertyChangeListener {
 
     private FilterFrame filterFrame = null;
+    private final UndoableEditSupport standaloneUndoSupport = new UndoableEditSupport();
 
     static final float LEFT_ALIGNMENT = Component.LEFT_ALIGNMENT;
     private BeanInfo info;
@@ -327,17 +342,25 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
      */
     private boolean hideOthers = true;
 
+    /** Shown only when the filter has {@link net.sf.jaer.Help}. */
+    private JButton helpButton = null;
+
     /**
      * Creates new form FilterPanel
      */
-    public FilterPanel() {
-        initComponents();
+    /**
+     * Filter panel not registered with a {@link FilterFrame} (e.g. ROSOutput dialog).
+     */
+    public FilterPanel(EventFilter f) {
+        this(f, null);
     }
 
     public FilterPanel(EventFilter f, FilterFrame filterFrame) {
         setFilter(f);
         setFilterFrame(filterFrame);
-        filterFrame.filter2FilterPanelMap.put(f, this);
+        if (filterFrame != null) {
+            filterFrame.filter2FilterPanelMap.put(f, this);
+        }
         initComponents();
         Dimension d = enableResetControlsHelpPanel.getPreferredSize();
         enableResetControlsHelpPanel.setMaximumSize(new Dimension(200, d.height)); // keep from stretching
@@ -379,7 +402,71 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
 
         ToolTipManager.sharedInstance().setDismissDelay(10000); // to show tips
         setToolTipText(f.getDescription());
-//        helpBut.setToolTipText("<html>" + f.getDescription() + "<p>Click to show/create wiki page");
+        if (getFilter().hasHelp()) {
+            helpButton = new JButton("?");
+            helpButton.setFont(new java.awt.Font("Tahoma", 0, 9));
+            helpButton.setMargin(new Insets(1, 5, 1, 5));
+            helpButton.setToolTipText("Toggle help for this filter (F1 or ?)");
+            helpButton.addActionListener(new ActionListener() {
+                @Override
+                public void actionPerformed(ActionEvent e) {
+                    getFilter().toggleHelpDialog();
+                }
+            });
+            enableResetControlsHelpPanel.add(helpButton);
+            Dimension helpPanelSize = enableResetControlsHelpPanel.getPreferredSize();
+            enableResetControlsHelpPanel.setMaximumSize(new Dimension(Math.max(240, helpPanelSize.width + 8), helpPanelSize.height));
+            installHelpKeyBindings();
+        }
+    }
+
+    /**
+     * {@code F1} and {@code ?} toggle the {@link net.sf.jaer.Help} dialog while
+     * this panel's controls are showing and the mouse is over this panel.
+     */
+    private void installHelpKeyBindings() {
+        InputMap im = getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW);
+        ActionMap am = getActionMap();
+        AbstractAction toggleHelp = new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (!isControlsVisible() || !panelHasMouseFocus()) {
+                    return;
+                }
+                getFilter().toggleHelpDialog();
+            }
+        };
+        AbstractAction toggleHelpQuestion = new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                Component focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+                if (focus instanceof JTextComponent) {
+                    return;
+                }
+                toggleHelp.actionPerformed(e);
+            }
+        };
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_F1, 0), "toggle-filter-help");
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_SLASH, InputEvent.SHIFT_DOWN_MASK), "toggle-filter-help-question");
+        im.put(KeyStroke.getKeyStroke('?'), "toggle-filter-help-question");
+        am.put("toggle-filter-help", toggleHelp);
+        am.put("toggle-filter-help-question", toggleHelpQuestion);
+    }
+
+    /**
+     * True when the mouse is over this panel (or a descendant) and not over an
+     * enclosed nested {@link FilterPanel}.
+     */
+    private boolean panelHasMouseFocus() {
+        if (getMousePosition(true) == null) {
+            return false;
+        }
+        for (FilterPanel enclosed : enclosedFilterPanels.values()) {
+            if (enclosed.isShowing() && enclosed.getMousePosition(true) != null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // checks for group container and adds to that if needed.
@@ -842,7 +929,10 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
 
                     boolean hidden = filter.isPropertyHidden(p.getName());
                     if (hidden) {
-                        log.log(Level.INFO, "not constructing control for {0} for hidden property {1}", new Object[]{filter.getClass().getSimpleName(), p.getName()});
+                        // hideNonEnabledEnclosedFilters is hidden on every EventFilter; skip log to reduce chatter
+                        if (!"hideNonEnabledEnclosedFilters".equals(p.getName())) {
+                            log.log(Level.FINE, "not constructing control for {0} for hidden property {1}", new Object[]{filter.getClass().getSimpleName(), p.getName()});
+                        }
                         continue;
                     }
 
@@ -890,6 +980,9 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
                             continue;
                         }
                         control = new StringControl(p.getName(), p);
+                        myadd(control, name, inherited);
+                    } else if ((c == Color.class) && (p.getReadMethod() != null) && (p.getWriteMethod() != null)) {
+                        control = new ColorControl(p.getName(), p);
                         myadd(control, name, inherited);
                     } else if ((c != null) && c.isEnum() && (p.getReadMethod() != null) && (p.getWriteMethod() != null)) {
                         control = new EnumControl(p.getName(), p, c);
@@ -1177,6 +1270,9 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
         }
 
         private UndoableEditSupport getEditSupport() {
+            if (getFilterFrame() == null) {
+                return standaloneUndoSupport;
+            }
             return getFilterFrame().editSupport;
         }
 
@@ -1351,7 +1447,11 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
                     }
                 }
             };
-            control.setMaximumSize(new Dimension(100, 30));
+            if (model instanceof TooltipComboBoxModel) {
+                TooltipComboBoxModel.install(control);
+            } else {
+                control.setMaximumSize(new Dimension(100, 30));
+            }
             setFontSizeStyle(control);
 
             add(label);
@@ -1459,6 +1559,73 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
         }
 
     }
+
+    class ColorControl extends MyControl {
+
+        final JPanel swatch;
+        final JButton colorButton;
+
+        public ColorControl(final String name, final PropertyDescriptor p) {
+            super(p);
+            label = new JLabel(name);
+            label.setAlignmentX(LEFT_ALIGNMENT);
+            setFontSizeStyle(label);
+            addTip(getFilter(), label);
+            add(label);
+
+            swatch = new JPanel();
+            swatch.setOpaque(true);
+            swatch.setPreferredSize(new Dimension(28, 18));
+            swatch.setMinimumSize(new Dimension(28, 18));
+            swatch.setMaximumSize(new Dimension(28, 18));
+            swatch.setBorder(BorderFactory.createLineBorder(Color.DARK_GRAY));
+            add(Box.createHorizontalStrut(6));
+            add(swatch);
+
+            colorButton = new JButton("Choose");
+            colorButton.setMaximumSize(new Dimension(90, 24));
+            colorButton.setPreferredSize(new Dimension(72, 22));
+            setFontSizeStyle(colorButton);
+            addTip(getFilter(), colorButton);
+            add(Box.createHorizontalStrut(6));
+            add(colorButton);
+            add(Box.createHorizontalGlue());
+
+            try {
+                Color x = (Color) read.invoke(getFilter());
+                if (x == null) {
+                    log.warning("null Color returned from read method " + read);
+                    return;
+                }
+                setCurrentState(x);
+                setGuiState(x);
+            } catch (Exception e) {
+                log.warning("cannot access the field named " + name + " is the class or method not public?");
+                e.printStackTrace();
+            }
+            colorButton.addActionListener(new ActionListener() {
+                @Override
+                public void actionPerformed(ActionEvent e) {
+                    highlightClearingOthers();
+                    Color current = currentState instanceof Color ? (Color) currentState : Color.BLUE;
+                    Color chosen = JColorChooser.showDialog(FilterPanel.this, "Choose " + name, current);
+                    if (chosen != null) {
+                        setUndoableState(chosen);
+                    }
+                }
+            });
+        }
+
+        @Override
+        void setGuiState(Object o) {
+            if (!(o instanceof Color c)) {
+                return;
+            }
+            swatch.setBackground(c);
+            colorButton.setText(String.format("#%06X", c.getRGB() & 0xFFFFFF));
+        }
+    }
+
     private final float KEY_FACTOR = (float) Math.sqrt(2), WHEEL_FACTOR = (float) Math.pow(2, 1. / 16); // factors to change by with arrow and mouse wheel
 
     class BooleanControl extends MyControl {
@@ -1867,6 +2034,17 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
 
                 @Override
                 public void focusLost(FocusEvent e) {
+                    try {
+                        NumberFormat format = NumberFormat.getNumberInstance();
+                        Integer oldValue = (Integer) read.invoke(getFilter());
+                        int y = format.parse(tf.getText()).intValue();
+                        if (oldValue == null || oldValue != y) {
+                            setUndoableState(y);
+                        }
+                        tf.setBackground(Color.white);
+                    } catch (Exception pe) {
+                        fixIntValue(tf, read);
+                    }
                 }
             }
             );
@@ -2162,8 +2340,9 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
                     }
                     final MyControl setter = tmpSetter;
                     if (setter == null) {
+                        // Notification events (rate updates, controlState, etc.) are not GUI-bound.
                         if (!printedSetterWarning) {
-                            log.warning("in filter " + getFilter() + " there is no setter for property change from property named " + propertyChangeEvent.getPropertyName());
+                            log.fine("in filter " + getFilter() + " there is no setter for property change from property named " + propertyChangeEvent.getPropertyName());
                             printedSetterWarning = true;
                         }
                     } else {
@@ -2336,7 +2515,7 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
 
         importB.setFont(new java.awt.Font("Tahoma", 0, 9)); // NOI18N
         importB.setText("Import");
-        importB.setToolTipText("Import the preferences for this filter from an XML preferences file");
+        importB.setToolTipText("Import matching properties from an XML preferences file. The file can be from another chip, or from this filter enclosed in a different filter. You are asked before the filter chain is renewed.");
         importB.setMargin(new java.awt.Insets(1, 5, 1, 5));
         importB.addActionListener(new java.awt.event.ActionListener() {
             public void actionPerformed(java.awt.event.ActionEvent evt) {
@@ -2359,10 +2538,13 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
     }
 
     /**
-     * Set visibility of individual filter controls; hides other filters.
+     * Set visibility of individual filter controls. When the user shows
+     * controls, {@link FilterFrame#updateHideDisabledVisibility()} hides other
+     * disabled filters if Hide disabled is selected. Collapsing the last
+     * expanded filter (or Overview) shows the full chain again.
      *
      * @param visible true to show filter parameter controls, false to hide this
-     * filter's controls and to show all filters in chain.
+     * filter's controls
      */
     public void setControlsVisible(boolean visible) {
         getFilter().controlsVisible = visible;
@@ -2404,6 +2586,11 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
         showPropertyHighlightsOrVisibility(null, isSimple());
         revalidate();
         repaint();
+        if (visible) {
+            getFilter().maybeShowHelpOnFirstActivation();
+        } else {
+            getFilter().hideHelpDialog();
+        }
     }
 
     private void setBorderActive(final boolean yes) {
@@ -2428,6 +2615,20 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
 
     final public void setFilter(EventFilter filter) {
         this.filter = filter;
+    }
+
+    /**
+     * {@link FilterFrame#prefs} is only set after a FilterFrame is constructed.
+     * Standalone panels (e.g. ROSOutputDialog) must use the filter's chip prefs.
+     */
+    private Preferences panelPrefs() {
+        if (prefs != null) {
+            return prefs;
+        }
+        if (getFilter() != null && getFilter().getPrefs() != null) {
+            return getFilter().getPrefs();
+        }
+        return Preferences.userRoot().node("jaer");
     }
 
     /**
@@ -2457,6 +2658,14 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
 
     public Collection<FilterPanel> getEnclosedFilterPanels() {
         return enclosedFilterPanels.values();
+    }
+
+    /**
+     * Hide the built-in enable checkbox when a standalone dialog supplies its
+     * own enable toggle (e.g. File → Remote ROS / DNN output windows).
+     */
+    public void setEnabledCheckBoxVisible(boolean visible) {
+        enabledCheckBox.setVisible(visible);
     }
 
     private void enabledCheckBoxActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_enabledCheckBoxActionPerformed
@@ -2496,7 +2705,9 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
     private void copyBActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_copyBActionPerformed
         try {
             EventFilter.CopiedProps copiedProps = filter.copyProperties();
-            getFilterFrame().setCopiedProps(copiedProps);
+            if (getFilterFrame() != null) {
+                getFilterFrame().setCopiedProps(copiedProps);
+            }
             filter.showPlainMessageDialogInSwingThread(String.format("Copied %s", copiedProps), "Copy succeeded");
         } catch (IntrospectionException | IllegalAccessException | InvocationTargetException ex) {
             Logger.getLogger(FilterPanel.class.getName()).log(Level.SEVERE, null, ex);
@@ -2505,6 +2716,10 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
     }//GEN-LAST:event_copyBActionPerformed
 
     private void pasteBActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_pasteBActionPerformed
+        if (getFilterFrame() == null) {
+            filter.showWarningDialogInSwingThread("Paste requires the Filters window", "Error");
+            return;
+        }
         EventFilter.CopiedProps copiedProps = getFilterFrame().getCopiedProps();
         if (copiedProps == null || copiedProps.isEmpty()) {
             log.warning("no copied properties to paste");
@@ -3035,7 +3250,7 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
      */
     void importPrefsDialog() {
         JFileChooser fileChooser = new JFileChooser();
-        String lastFilePath = prefs.get("FilterFrame.lastFile", getDefaultPreferencesFolder());
+        String lastFilePath = panelPrefs().get("FilterFrame.lastFile", getDefaultPreferencesFolder());
         File lastFile = new File(lastFilePath);
         if (!lastFile.exists()) {
             log.warning("last file for filter settings " + lastFile + " does not exist, using " + getDefaultPreferencesFolder());
@@ -3048,7 +3263,7 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
         int retValue = fileChooser.showOpenDialog(this);
         if (retValue == JFileChooser.APPROVE_OPTION) {
             File f = fileChooser.getSelectedFile();
-            prefs.put("FilterFrame.lastFile", f.getAbsolutePath());
+            panelPrefs().put("FilterFrame.lastFile", f.getAbsolutePath());
             filter.importPrefs(f);
         }
         PreferencesMover.OldPrefsCheckResult result = PreferencesMover.hasOldChipFilterPreferences(filter);
@@ -3173,7 +3388,7 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
             Dimension d = l.getPreferredSize(); // size of title text of TitledBorder
             mouseHotArea = new Dimension(d.width, d.height + 5); // l.getPreferredSize(); // size of title text of TitledBorder
 
-            collapsed = prefs.getBoolean(collapsedKey, false);
+            collapsed = panelPrefs().getBoolean(collapsedKey, false);
             placeholderPanel.setName("(placeholder)");
             placeholderPanel.setAlignmentX(LEFT_ALIGNMENT);
             placeholderPanel.setMinimumSize(new Dimension(d.width, 2));
@@ -3228,7 +3443,7 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
                     if (isMouseInHotArea(e)) {
                         setCollapased(!collapsed);
                         log.info(String.format("Set %s collapsed=%s", getName(), collapsed));
-                        prefs.putBoolean(collapsedKey, GroupPanel.this.isCollapsed());
+                        panelPrefs().putBoolean(collapsedKey, GroupPanel.this.isCollapsed());
                         e.consume();
                     }
                 }
@@ -3322,6 +3537,9 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
         public void actionPerformed(ActionEvent e) {
             setControlsVisible(!isControlsVisible());
             setLabel();
+            if (getFilterFrame() != null) {
+                getFilterFrame().updateHideDisabledVisibility();
+            }
         }
 
         final void setLabel() {

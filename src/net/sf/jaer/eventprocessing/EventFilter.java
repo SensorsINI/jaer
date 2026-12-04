@@ -5,6 +5,7 @@ package net.sf.jaer.eventprocessing;
 
 import java.awt.Cursor;
 import java.awt.Desktop;
+import java.awt.Window;
 import java.beans.PropertyChangeSupport;
 import java.io.IOException;
 import java.net.URI;
@@ -13,6 +14,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Observable;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import java.util.prefs.Preferences;
 
@@ -29,7 +31,6 @@ import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.beans.PropertyDescriptor;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.Serializable;
 import java.lang.reflect.InvocationTargetException;
@@ -38,12 +39,11 @@ import java.lang.reflect.Modifier;
 import java.util.prefs.BackingStoreException;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.Help;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEInputStream;
-import net.sf.jaer.eventprocessing.filter.PreferencesMover;
 import net.sf.jaer.graphics.AEViewer;
-import net.sf.jaer.graphics.AbstractAEPlayer;
 import net.sf.jaer.graphics.FrameAnnotater;
 import net.sf.jaer.util.HasPropertyTooltips;
 import net.sf.jaer.util.MessageWithLink;
@@ -67,7 +67,14 @@ import net.sf.jaer.util.PropertyTooltipSupport;
  * fired, if the subclass has not overridden the setFilterEnabled method
  * </ul>
  *
+ * Annotate a subclass with {@link Help} to show a nonmodal HTML user-guide
+ * dialog the first time the filter is selected (controls expanded) and from the
+ * FilterPanel {@code ?} button. While that panel's controls are showing and it
+ * has mouse focus, {@code F1} and {@code ?} toggle the dialog. Collapsing the
+ * controls hides the dialog without disposing it.
+ * <p>
  * @see FilterPanel FilterPanel - which is where EventFilter's GUIs are built.
+ * @see Help
  * @see net.sf.jaer.graphics.FrameAnnotater FrameAnnotator - to annotate the
  * graphical output.
  * @see net.sf.jaer.eventprocessing.EventFilter2D EventFilter2D - which
@@ -231,6 +238,17 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
      * Flags this EventFilter as "selected" for purposes of control
      */
     public boolean selected = false;
+
+    /**
+     * Preferences key (appended to {@link #prefsKeyHeader()}) recording that
+     * the {@link Help} dialog has already been shown on first selection.
+     */
+    public static final String HELP_DIALOG_SHOWN_PREFS_KEY = "helpDialogShown";
+
+    /**
+     * Open nonmodal {@link Help} dialog, if any. Accessed from the EDT.
+     */
+    private EventFilterHelpDialog helpDialog = null;
     //    /** true means the events are filtered in place, replacing the contents of the input packet and more
     //     *efficiently using memory. false means a new event packet is created and populated for the output of the filter.
     //     *<p>
@@ -312,6 +330,7 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
      * default, to perform some action on shutdown and exit.
      */
     synchronized public void cleanup() {
+        disposeHelpDialog();
         if (getEnclosedFilter() != null) {
             getEnclosedFilter().cleanup();
         }
@@ -361,6 +380,23 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
             prefs.putBoolean(key, enabled);
         }
         support.firePropertyChange("filterEnabled", wasEnabled, enabled);
+    }
+
+    /**
+     * Enable or disable processing without writing {@link Preferences}. Headless
+     * Save As uses a second chip instance and must not clobber the viewer's
+     * stored enabled flags.
+     */
+    public synchronized void setFilterEnabledForProcessing(boolean enabled) {
+        filterEnabled = enabled;
+        if (getEnclosedFilter() != null) {
+            getEnclosedFilter().setFilterEnabledForProcessing(enabled);
+        }
+        if (getEnclosedFilterChain() != null) {
+            for (EventFilter f : getEnclosedFilterChain()) {
+                f.setFilterEnabledForProcessing(enabled);
+            }
+        }
     }
 
     /**
@@ -749,10 +785,11 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
                     break;
                 case AEViewer.EVENT_FILEOPEN:
                     log.info("File Open");
-                    AbstractAEPlayer player = chip.getAeViewer().getAePlayer();
-                    AEFileInputStreamInterface in = player.getAEInputStream();
-                    in.getSupport().addPropertyChangeListener(this);
-                    // Treat FileOpen same as a rewind
+                    AEViewer v = chip.getAeViewer();
+                    AEFileInputStreamInterface in = v == null ? null : v.getAeFileInputStream();
+                    if (in != null) {
+                        in.getSupport().addPropertyChangeListener(this);
+                    }
                     resetFilter();
                     break;
             }
@@ -799,20 +836,113 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
     }
 
     /**
-     * Import preferences for this EventFilter from a file
+     * True once, for a preference key just written by {@link #importPrefs}.
+     * The change event is delivered later on another thread; consuming it
+     * keeps a listener from copying that burst onto another filter.
+     */
+    public static boolean consumeImportedPreference(Preferences prefs, String key, String value) {
+        return FilterPrefsImporter.consumeWrite(prefs, key, value);
+    }
+
+    /**
+     * Import preferences for this filter from an XML file exported by
+     * {@link #exportPrefs}. Matching properties are stored on this filter even
+     * when the file was saved for another {@link AEChip} or for the same filter
+     * enclosed somewhere else. The chip path in the file is ignored.
+     * <p>
+     * When a filter window is open, asks before
+     * {@link FilterFrame#renewContents()} so the new chain loads the values.
      *
-     * @param file
+     * @param file preferences XML
+     * @see #consumeImportedPreference(java.util.prefs.Preferences, String, String)
      */
     public void importPrefs(File file) {
         try {
-            PreferencesMover.immportPrefs(file);  // we import the tree into *this* preference node, which is not the one exported (which is root node)
-            log.info("imported preferences from " + file.toPath().toString());
-            chip.getFilterFrame().renewContents();
-            JOptionPane.showMessageDialog(chip.getFilterFrame(), String.format("<html>Loaded Preferences from <br>\t%s<br>and reconstructed the entire FilterChain", file.toPath()));
+            FilterPrefsImporter.Result result = FilterPrefsImporter.apply(this, file);
+            if (result.isEmpty()) {
+                String msg = "No properties in " + file.getName() + " match " + getShortName();
+                log.warning(msg);
+                showImportMessage(msg, JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            log.info(result.summary(file.getName()));
+            if (chip == null || chip.getFilterFrame() == null) {
+                log.info("Stored imported properties. No filter window is open, so the filter chain was not renewed.");
+                return;
+            }
+            String question = result.summary(file.getName())
+                    + "\n\nRenew the filter chain now so these values are loaded?\nThe current filters will be replaced.";
+            int choice = confirmImport(question);
+            if (choice != JOptionPane.YES_OPTION) {
+                showImportMessage("Saved. Renew the filter chain later to load them.", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            Runnable renew = () -> {
+                chip.getFilterFrame().renewContents();
+                FilterChain chain = chip.getFilterChain();
+                if (chain != null) {
+                    for (EventFilter f : chain) {
+                        restoreImportedEnabled(f);
+                    }
+                }
+            };
+            if (SwingUtilities.isEventDispatchThread()) {
+                renew.run();
+            } else {
+                SwingUtilities.invokeAndWait(renew);
+            }
+            showImportMessage("Renewed the filter chain with the imported properties.", JOptionPane.INFORMATION_MESSAGE);
         } catch (Exception e) {
-            e.printStackTrace();
+            log.warning("Could not import preferences from " + file + ": " + e);
+            showImportMessage("Could not import preferences: " + e.getMessage(), JOptionPane.WARNING_MESSAGE);
         }
+    }
 
+    private int confirmImport(String message) throws Exception {
+        AtomicInteger choice = new AtomicInteger(JOptionPane.NO_OPTION);
+        Runnable ask = () -> choice.set(JOptionPane.showConfirmDialog(
+                chip.getFilterFrame(),
+                toHtml(message),
+                "Import preferences",
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.QUESTION_MESSAGE));
+        if (SwingUtilities.isEventDispatchThread()) {
+            ask.run();
+        } else {
+            SwingUtilities.invokeAndWait(ask);
+        }
+        return choice.get();
+    }
+
+    private void showImportMessage(String message, int messageType) {
+        if (chip == null || chip.getFilterFrame() == null) {
+            return;
+        }
+        Runnable show = () -> JOptionPane.showMessageDialog(
+                chip.getFilterFrame(), toHtml(message), "Import preferences", messageType);
+        if (SwingUtilities.isEventDispatchThread()) {
+            show.run();
+        } else {
+            SwingUtilities.invokeLater(show);
+        }
+    }
+
+    private static String toHtml(String message) {
+        return "<html>" + message.replace("\n", "<br>") + "</html>";
+    }
+
+    /** {@code filterEnabled} is not read in field initializers. Apply it after renew. */
+    private static void restoreImportedEnabled(EventFilter filter) {
+        filter.setPreferredEnabledState();
+        if (filter.getEnclosedFilter() != null) {
+            restoreImportedEnabled(filter.getEnclosedFilter());
+        }
+        FilterChain chain = filter.getEnclosedFilterChain();
+        if (chain != null) {
+            for (EventFilter child : chain) {
+                restoreImportedEnabled(child);
+            }
+        }
     }
 
     /**
@@ -1357,6 +1487,173 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
         }
     }
 
+    /**
+     * Returns {@link Help} HTML for this filter, or null if the class is not
+     * annotated. Subclasses may override to substitute runtime values into the
+     * annotated HTML.
+     *
+     * @return HTML help string or null
+     */
+    public String getHelp() {
+        try {
+            Help h = getClass().getAnnotation(Help.class);
+            if (h == null) {
+                return null;
+            }
+            String html = h.value();
+            if (html == null || html.trim().isEmpty()) {
+                return null;
+            }
+            return html;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * True if this filter has non-empty {@link Help} HTML.
+     */
+    public boolean hasHelp() {
+        return getHelp() != null;
+    }
+
+    /**
+     * Shows the nonmodal {@link Help} dialog if this filter has help. Safe to
+     * call from any thread. If the dialog is already open, it is brought to the
+     * front. Marks the help as shown so it is not auto-opened again on
+     * selection.
+     *
+     * @see #maybeShowHelpOnFirstActivation()
+     * @see #hideHelpDialog()
+     * @see #toggleHelpDialog()
+     */
+    public void showHelpDialog() {
+        if (!hasHelp()) {
+            return;
+        }
+        Runnable r = () -> {
+            if (helpDialog != null && helpDialog.isDisplayable()) {
+                helpDialog.toFront();
+                helpDialog.setVisible(true);
+                markHelpDialogShown();
+                return;
+            }
+            Window parent = null;
+            if (chip != null) {
+                if (chip.getFilterFrame() != null) {
+                    parent = chip.getFilterFrame();
+                } else if (chip.getAeViewer() != null) {
+                    parent = chip.getAeViewer();
+                }
+            }
+            helpDialog = new EventFilterHelpDialog(parent, EventFilter.this, getHelp());
+            helpDialog.setVisible(true);
+            markHelpDialogShown();
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
+    /**
+     * Hides the {@link Help} dialog if it is showing, without disposing it so
+     * it can be shown again. Safe to call from any thread.
+     *
+     * @see #showHelpDialog()
+     * @see #toggleHelpDialog()
+     */
+    public void hideHelpDialog() {
+        Runnable r = () -> {
+            if (helpDialog != null && helpDialog.isDisplayable()) {
+                helpDialog.setVisible(false);
+            }
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
+    /**
+     * Toggles the {@link Help} dialog: shows it if hidden or not yet created,
+     * hides it (without disposing) if it is showing. Safe to call from any
+     * thread.
+     *
+     * @see #showHelpDialog()
+     * @see #hideHelpDialog()
+     */
+    public void toggleHelpDialog() {
+        if (!hasHelp()) {
+            return;
+        }
+        Runnable r = () -> {
+            if (helpDialog != null && helpDialog.isDisplayable() && helpDialog.isVisible()) {
+                helpDialog.setVisible(false);
+            } else {
+                showHelpDialog();
+            }
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
+    /**
+     * Opens the {@link Help} dialog the first time this filter's controls are
+     * selected/expanded. Subsequent selections do nothing until
+     * {@link #showHelpDialog()} or {@link #toggleHelpDialog()} is used from the
+     * FilterPanel {@code ?} button or {@code F1}/{@code ?} keys. Called from
+     * {@link FilterPanel#setControlsVisible(boolean)}.
+     */
+    public void maybeShowHelpOnFirstActivation() {
+        if (!hasHelp() || isHelpDialogShown()) {
+            return;
+        }
+        showHelpDialog();
+    }
+
+    /**
+     * Whether the help dialog has already been auto-shown (prefs).
+     */
+    protected boolean isHelpDialogShown() {
+        if (getPrefs() == null) {
+            return false;
+        }
+        return getPrefs().getBoolean(prefsKeyHeader() + HELP_DIALOG_SHOWN_PREFS_KEY, false);
+    }
+
+    /**
+     * Remember that help was shown so first-activation does not repeat it.
+     */
+    protected void markHelpDialogShown() {
+        if (getPrefs() == null) {
+            return;
+        }
+        getPrefs().putBoolean(prefsKeyHeader() + HELP_DIALOG_SHOWN_PREFS_KEY, true);
+    }
+
+    private void disposeHelpDialog() {
+        final EventFilterHelpDialog d = helpDialog;
+        helpDialog = null;
+        if (d == null) {
+            return;
+        }
+        Runnable r = () -> {
+            d.setVisible(false);
+            d.dispose();
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
     private void showInBrowser(String url) {
         if (!Desktop.isDesktopSupported()) {
             log.warning("No Desktop support, can't show help from " + url);
@@ -1542,7 +1839,7 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
      *
      * @see FilterPanel
      */
-    protected void hideProperty(String propertyName) {
+    public void hideProperty(String propertyName) {
         if (!hiddenProperties.contains(propertyName)) {
             hiddenProperties.add(propertyName);
         }

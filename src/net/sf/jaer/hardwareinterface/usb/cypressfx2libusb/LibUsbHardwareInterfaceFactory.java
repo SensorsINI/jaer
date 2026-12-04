@@ -11,16 +11,17 @@ import java.util.logging.Logger;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.usb4java.Device;
 import org.usb4java.DeviceDescriptor;
-import org.usb4java.DeviceHandle;
 import org.usb4java.DeviceList;
 import org.usb4java.LibUsb;
+import org.usb4java.LibUsbException;
 
 import net.sf.jaer.hardwareinterface.HardwareInterfaceFactoryInterface;
+import net.sf.jaer.hardwareinterface.usb.LibUsbHotplug;
+import net.sf.jaer.hardwareinterface.usb.MacosLibusbHelp;
 import net.sf.jaer.hardwareinterface.usb.USBInterface;
+import net.sf.jaer.hardwareinterface.usb.UsbHardwareRegistry;
+import net.sf.jaer.hardwareinterface.usb.UsbIds;
 import net.sf.jaer.hardwareinterface.usb.silabs.SiLabsC8051F320_LibUsb_PAER;
-import org.usb4java.Context;
-import org.usb4java.HotplugCallback;
-import org.usb4java.LibUsbException;
 
 /**
  * Generates correct HardwareInterface for boards that use LibUsb driver.
@@ -52,11 +53,9 @@ public class LibUsbHardwareInterfaceFactory implements HardwareInterfaceFactoryI
             if (result != LibUsb.SUCCESS) {
                 throw new LibUsbException("Unable to initialize libusb", result);
             }
-
-            if (!LibUsb.hasCapability(LibUsb.CAP_HAS_HOTPLUG)) {
-                log.warning("LibUsb cannot register HotPlug callbacks on this platform");
-            }
+            LibUsbHotplug.ensureStarted();
         } catch (UnsatisfiedLinkError | LibUsbException ule) {
+            MacosLibusbHelp.maybeShowDialog(ule);
             UnsatisfiedLinkError u = new UnsatisfiedLinkError("Failed to initialize libusb4java native library."
                     + "\nOn OS-X you might need to install with 'brew install libusb'."
                     + "\nOn Linux, do you have noexec on your /tmp folder?\n"
@@ -90,55 +89,15 @@ public class LibUsbHardwareInterfaceFactory implements HardwareInterfaceFactoryI
 
     private void addDeviceToMap(final short VID, final short PID, final Class<?> cls) {
         vidPidToClassMap.put(new ImmutablePair<>(VID, PID), cls);
-        log.info(String.format("Put mapping from USB VID/PID=0x%x/0x%x to class %s", VID, PID, cls));
-        if (LibUsb.hasCapability(LibUsb.CAP_HAS_HOTPLUG)) {
-            HotplugCallback callback = (Context cntxt, Device device, int event, Object userData) -> {
-                DeviceDescriptor descriptor = new DeviceDescriptor();
-                int errCode = LibUsb.getDeviceDescriptor(device, descriptor);
-                if (errCode != LibUsb.SUCCESS) {
-                    log.warning(String.format("Unable to read device descriptor: got error code %d", errCode));
-                } else {
-                    log.info(String.format("LibUsb: %s VID:PID=%04x:%04x",
-                            event == LibUsb.HOTPLUG_EVENT_DEVICE_ARRIVED ? "Connected" : "Disconnected",
-                            descriptor.idVendor(), descriptor.idProduct()));
-                }
-                return 0;
-            };
-            int errCode = LibUsb.hotplugRegisterCallback(null,
-                    LibUsb.HOTPLUG_EVENT_DEVICE_ARRIVED | LibUsb.HOTPLUG_EVENT_DEVICE_LEFT,
-                    LibUsb.HOTPLUG_ENUMERATE,
-                    VID, PID, LibUsb.HOTPLUG_MATCH_ANY,
-                    callback, null, null);
-            if (errCode != LibUsb.SUCCESS) {
-                log.warning(String.format("Could not register LibUsb hot plug callback for VID=%d, PID=%d, got error code %d", VID, PID, errCode));
-            }
-        }
+        UsbHardwareRegistry.instance().register(VID, PID, cls);
+        log.fine(String.format("Put mapping from USB VID/PID=0x%x/0x%x to class %s", VID, PID, cls));
+        LibUsbHotplug.register(VID, PID);
     }
 
     private void refreshCompatibleDevicesList() {
         // Temporary storage to allow modification.
         final List<Device> tmpDrain = new ArrayList<>(buildCompatibleDevicesList());
-
-        // Replace with new data in a non-destructive way, by not touching
-        // values that were already present.
-        final List<Device> removals = new ArrayList<>();
-
-        for (final Device element : compatibleDevicesList) {
-            if (tmpDrain.contains(element)) {
-                tmpDrain.remove(element);
-            } else {
-                removals.add(element);
-                LibUsb.unrefDevice(element);
-            }
-        }
-
-        // Remove all items that need to be deleted and add all the new ones in
-        // only one call each.
-        compatibleDevicesList.removeAll(removals);
-        compatibleDevicesList.addAll(tmpDrain);
-
-        // Consume newContent fully.
-        tmpDrain.clear();
+        UsbIds.mergeLibUsbDeviceScan(compatibleDevicesList, tmpDrain);
     }
 
     private List<Device> buildCompatibleDevicesList() {
@@ -156,33 +115,20 @@ public class LibUsbHardwareInterfaceFactory implements HardwareInterfaceFactoryI
             LibUsb.getDeviceDescriptor(dev, devDesc);
 
             final ImmutablePair<Short, Short> vidPid = new ImmutablePair<>(devDesc.idVendor(), devDesc.idProduct());
-
-            log.finer(String.format("Checking if can open vid=0x%04x pid=0x%04x",vidPid.left,vidPid.right));
-            // Check that the device is not already bound to any other driver.
-            final DeviceHandle devHandle = new DeviceHandle();
-            int status = LibUsb.open(dev, devHandle);
-            if (status != LibUsb.SUCCESS) {
-                continue; // Skip device.
+            if (!vidPidToClassMap.containsKey(vidPid)) {
+                continue;
             }
 
-            status = LibUsb.kernelDriverActive(devHandle, 0);
-
-            log.finer(String.format("probing libusb device with VID/PID 0x%x/0x%x to see if it maps to a compatible LibUsbHardwareInterface", vidPid.left, vidPid.right));
-
-            LibUsb.close(devHandle);
-
-            if (((status == LibUsb.ERROR_NOT_SUPPORTED) || (status == LibUsb.SUCCESS))
-                    && vidPidToClassMap.containsKey(vidPid)) {
-                // This is a VID/PID combination we support, so let's add the
-                // device to the compatible
-                // devices list and increase its reference count.
-                compatibleDevicesListLocal.add(LibUsb.refDevice(dev));
-                nFound++;
-                devicesFound += String.format("\n %s for USB VID/PID 0x%x/0x%x", vidPidToClassMap.get(vidPid).toString(), vidPid.left, vidPid.right);
-            }
+            log.finer(String.format("Checking if can open vid=0x%04x pid=0x%04x", vidPid.left, vidPid.right));
+            // List by VID/PID only. LibUsb.open during scan races with a live handle.
+            compatibleDevicesListLocal.add(LibUsb.refDevice(dev));
+            nFound++;
+            devicesFound += String.format("\n %s for USB VID/PID 0x%x/0x%x",
+                    vidPidToClassMap.get(vidPid).toString(), vidPid.left, vidPid.right);
         }
+        // TODO comment out once USB enumeration is stable (1 Hz Windows poll floods the console).
         if (nFound > 0) {
-            log.info(devicesFound);
+            log.fine(devicesFound);
         }
 
         LibUsb.freeDeviceList(devList, true);

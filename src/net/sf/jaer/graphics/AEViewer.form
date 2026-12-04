@@ -46,11 +46,22 @@
                   <KeyStroke key="Ctrl+O"/>
                 </Property>
                 <Property name="mnemonic" type="int" value="111"/>
-                <Property name="text" type="java.lang.String" value="Open logged data file..."/>
-                <Property name="toolTipText" type="java.lang.String" value="Opens a logged data file for playback"/>
+                <Property name="text" type="java.lang.String" value="Open recorded data file..."/>
+                <Property name="toolTipText" type="java.lang.String" value="Opens a recorded data file for playback"/>
               </Properties>
               <Events>
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="openMenuItemActionPerformed"/>
+              </Events>
+            </MenuItem>
+            <MenuItem class="javax.swing.JMenuItem" name="showFileInfoMenuItem">
+              <Properties>
+                <Property name="mnemonic" type="int" value="73"/>
+                <Property name="text" type="java.lang.String" value="Show file info..."/>
+                <Property name="toolTipText" type="java.lang.String" value="Show summary information about the recording being played (AEDAT-4)"/>
+                <Property name="enabled" type="boolean" value="false"/>
+              </Properties>
+              <Events>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="showFileInfoMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
             <MenuItem class="javax.swing.JMenuItem" name="closeMenuItem">
@@ -68,40 +79,52 @@
             </MenuItem>
             <MenuItem class="javax.swing.JSeparator" name="jSeparator8">
             </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="loggingMenuItem">
+            <MenuItem class="javax.swing.JMenuItem" name="recordingMenuItem">
               <Properties>
                 <Property name="accelerator" type="javax.swing.KeyStroke" editor="org.netbeans.modules.form.editors.KeyStrokeEditor">
                   <KeyStroke key="L"/>
                 </Property>
-                <Property name="text" type="java.lang.String" value="Start logging data"/>
-                <Property name="toolTipText" type="java.lang.String" value="Starts or stops logging to disk"/>
+                <Property name="text" type="java.lang.String" value="Start recording data"/>
+                <Property name="toolTipText" type="java.lang.String" value="Starts or stops recording to disk"/>
               </Properties>
             </MenuItem>
-            <MenuItem class="javax.swing.JCheckBoxMenuItem" name="loggingPlaybackImmediatelyCheckBoxMenuItem">
+            <MenuItem class="javax.swing.JMenuItem" name="mergeVcrDeckMenuItem">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Playback logged data immediately after logging enabled"/>
-                <Property name="toolTipText" type="java.lang.String" value="If enabled, logged data plays back immediately"/>
+                <Property name="text" type="java.lang.String" value="Merge VCR deck&#x2026;"/>
+                <Property name="toolTipText" type="java.lang.String" value="Concatenate cassette AEDAT-4 files from a VCR session folder"/>
               </Properties>
               <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="loggingPlaybackImmediatelyCheckBoxMenuItemActionPerformed"/>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="mergeVcrDeckMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="loggingSetTimelimitMenuItem">
+            <MenuItem class="javax.swing.JCheckBoxMenuItem" name="recordingPlaybackImmediatelyCheckBoxMenuItem">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Set logging time limit..."/>
-                <Property name="toolTipText" type="java.lang.String" value="Sets a time limit for logging"/>
+                <Property name="text" type="java.lang.String" value="Playback recorded data immediately after recording"/>
+                <Property name="toolTipText" type="java.lang.String" value="If enabled, recorded data plays back immediately"/>
               </Properties>
               <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="loggingSetTimelimitMenuItemActionPerformed"/>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="recordingPlaybackImmediatelyCheckBoxMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
-            <MenuItem class="javax.swing.JCheckBoxMenuItem" name="logFilteredEventsCheckBoxMenuItem">
+            <MenuItem class="javax.swing.JSeparator" name="recordingFilterSeparator">
+            </MenuItem>
+            <MenuItem class="javax.swing.JCheckBoxMenuItem" name="enableFiltersOnStartupCheckBoxMenuItem">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Enable filtering of logged or network output events"/>
-                <Property name="toolTipText" type="java.lang.String" value="Logging or network writes apply active filters first (reduces file size or network traffi)"/>
+                <Property name="text" type="java.lang.String" value="Enable filters on startup"/>
+                <Property name="toolTipText" type="java.lang.String" value="Enables creation of event processing filters on startup"/>
               </Properties>
               <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="logFilteredEventsCheckBoxMenuItemActionPerformed"/>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="enableFiltersOnStartupCheckBoxMenuItemActionPerformed"/>
+              </Events>
+            </MenuItem>
+            <MenuItem class="javax.swing.JCheckBoxMenuItem" name="recordFilteredEventsCheckBoxMenuItem">
+              <Properties>
+                <Property name="selected" type="boolean" value="true"/>
+                <Property name="text" type="java.lang.String" value="Enable filtering of recorded or network output events"/>
+                <Property name="toolTipText" type="java.lang.String" value="Recording or network writes apply active filters first (reduces file size or network traffic)"/>
+              </Properties>
+              <Events>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="recordFilteredEventsCheckBoxMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
             <MenuItem class="javax.swing.JCheckBoxMenuItem" name="checkNonMonotonicTimeExceptionsEnabledCheckBoxMenuItem">
@@ -122,68 +145,6 @@
                 <Property name="text" type="java.lang.String" value="Remote"/>
               </Properties>
               <SubComponents>
-                <MenuItem class="javax.swing.JMenuItem" name="openSocketInputStreamMenuItem">
-                  <Properties>
-                    <Property name="mnemonic" type="int" value="114"/>
-                    <Property name="text" type="java.lang.String" value="Open remote server input stream socket..."/>
-                    <Property name="toolTipText" type="java.lang.String" value="Opens a remote connection for stream (TCP) packets of  events "/>
-                  </Properties>
-                  <Events>
-                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="openSocketInputStreamMenuItemActionPerformed"/>
-                  </Events>
-                </MenuItem>
-                <MenuItem class="javax.swing.JMenuItem" name="openSocketOutputStreamMenuItem">
-                  <Properties>
-                    <Property name="text" type="java.lang.String" value="Open remote server output stream socket..."/>
-                    <Property name="toolTipText" type="java.lang.String" value="Opens a remote connection for stream (TCP) packets of  events "/>
-                  </Properties>
-                  <Events>
-                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="openSocketOutputStreamMenuItemActionPerformed"/>
-                  </Events>
-                </MenuItem>
-                <MenuItem class="javax.swing.JMenuItem" name="reopenSocketInputStreamMenuItem">
-                  <Properties>
-                    <Property name="mnemonic" type="int" value="108"/>
-                    <Property name="text" type="java.lang.String" value="Reopen last or preferred stream socket input stream"/>
-                    <Property name="toolTipText" type="java.lang.String" value="After an input socket has been opened (and preferences set), this quickly closes and reopens it"/>
-                  </Properties>
-                  <Events>
-                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="reopenSocketInputStreamMenuItemActionPerformed"/>
-                  </Events>
-                </MenuItem>
-                <MenuItem class="javax.swing.JMenuItem" name="serverSocketOptionsMenuItem">
-                  <Properties>
-                    <Property name="text" type="java.lang.String" value="Stream socket server options..."/>
-                    <Property name="toolTipText" type="java.lang.String" value="Sets options for server sockets"/>
-                  </Properties>
-                  <Events>
-                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="serverSocketOptionsMenuItemActionPerformed"/>
-                  </Events>
-                </MenuItem>
-                <MenuItem class="javax.swing.JSeparator" name="jSeparator15">
-                </MenuItem>
-                <MenuItem class="javax.swing.JCheckBoxMenuItem" name="multicastOutputEnabledCheckBoxMenuItem">
-                  <Properties>
-                    <Property name="mnemonic" type="int" value="115"/>
-                    <Property name="text" type="java.lang.String" value="Enable Multicast (UDP) AE Output"/>
-                    <Property name="toolTipText" type="java.lang.String" value="&lt;html&gt;Enable multicast AE output (datagrams)&lt;br&gt;&lt;strong&gt;Warning! Will flood network if there are no listeners.&lt;/strong&gt;&lt;/html&gt;"/>
-                  </Properties>
-                  <Events>
-                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="multicastOutputEnabledCheckBoxMenuItemActionPerformed"/>
-                  </Events>
-                </MenuItem>
-                <MenuItem class="javax.swing.JCheckBoxMenuItem" name="openMulticastInputMenuItem">
-                  <Properties>
-                    <Property name="mnemonic" type="int" value="115"/>
-                    <Property name="text" type="java.lang.String" value="Enable Multicast (UDP) AE input"/>
-                    <Property name="toolTipText" type="java.lang.String" value="Enable multicast AE input (datagrams)"/>
-                  </Properties>
-                  <Events>
-                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="openMulticastInputMenuItemActionPerformed"/>
-                  </Events>
-                </MenuItem>
-                <MenuItem class="javax.swing.JSeparator" name="jSeparator14">
-                </MenuItem>
                 <MenuItem class="javax.swing.JCheckBoxMenuItem" name="unicastOutputEnabledCheckBoxMenuItem">
                   <Properties>
                     <Property name="mnemonic" type="int" value="111"/>
@@ -208,10 +169,20 @@
                 </MenuItem>
                 <MenuItem class="javax.swing.JCheckBoxMenuItem" name="openBlockingQueueInputMenuItem">
                   <Properties>
+                    <Property name="mnemonic" type="int" value="98"/>
                     <Property name="text" type="java.lang.String" value="Enable BlockingQueue input from another viewer"/>
                   </Properties>
                   <Events>
                     <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="openBlockingQueueInputMenuItemActionPerformed"/>
+                  </Events>
+                </MenuItem>
+                <MenuItem class="javax.swing.JCheckBoxMenuItem" name="blockingQueueOutputEnabledCheckBoxMenuItem">
+                  <Properties>
+                    <Property name="mnemonic" type="int" value="113"/>
+                    <Property name="text" type="java.lang.String" value="Enable BlockingQueue output to another viewer"/>
+                  </Properties>
+                  <Events>
+                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="blockingQueueOutputEnabledCheckBoxMenuItemActionPerformed"/>
                   </Events>
                 </MenuItem>
               </SubComponents>
@@ -223,26 +194,26 @@
                 <Property name="selected" type="boolean" editor="org.netbeans.modules.form.RADConnectionPropertyEditor">
                   <Connection code="false" type="code"/>
                 </Property>
-                <Property name="text" type="java.lang.String" value="Synchronized logging/playback enabled"/>
-                <Property name="toolTipText" type="java.lang.String" value="All viwers start/stop logging in synchrony and playback times are synchronized"/>
+                <Property name="text" type="java.lang.String" value="Synchronized recording/playback enabled"/>
+                <Property name="toolTipText" type="java.lang.String" value="All viewers start/stop recording in synchrony and playback times are synchronized"/>
               </Properties>
               <Events>
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="syncEnabledCheckBoxMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="timestampResetBitmaskMenuItem">
-              <Properties>
-                <Property name="mnemonic" type="int" value="116"/>
-                <Property name="text" type="java.lang.String" value="dummy, set in constructor"/>
-                <Property name="toolTipText" type="java.lang.String" value="Setting a bitmask here will memorize and subtract timestamps when address  &amp; bitmask != 0"/>
-              </Properties>
-              <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="timestampResetBitmaskMenuItemActionPerformed"/>
-              </Events>
-            </MenuItem>
             <MenuItem class="javax.swing.JSeparator" name="jSeparator16">
             </MenuItem>
             <MenuItem class="javax.swing.JSeparator" name="exitSeperator">
+            </MenuItem>
+            <MenuItem class="javax.swing.JMenuItem" name="preferencesMenuItem">
+              <Properties>
+                <Property name="mnemonic" type="int" value="112"/>
+                <Property name="text" type="java.lang.String" value="Preferences..."/>
+                <Property name="toolTipText" type="java.lang.String" value="Edit AEViewer preferences"/>
+              </Properties>
+              <Events>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="preferencesMenuItemActionPerformed"/>
+              </Events>
             </MenuItem>
             <MenuItem class="javax.swing.JMenuItem" name="exitMenuItem">
               <Properties>
@@ -251,7 +222,7 @@
                 </Property>
                 <Property name="mnemonic" type="int" value="120"/>
                 <Property name="text" type="java.lang.String" value="Exit"/>
-                <Property name="toolTipText" type="java.lang.String" value="Exits all viewers"/>
+                <Property name="toolTipText" type="java.lang.String" value="File → Exit quits jAER immediately (all windows, no confirmation). The x key follows Preferences → Exit completely with 'x'."/>
               </Properties>
               <Events>
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="exitMenuItemActionPerformed"/>
@@ -272,8 +243,8 @@
                   <KeyStroke key="Ctrl+F"/>
                 </Property>
                 <Property name="mnemonic" type="int" value="102"/>
-                <Property name="text" type="java.lang.String" value="Show filters"/>
-                <Property name="toolTipText" type="java.lang.String" value="Shows filter controls"/>
+                <Property name="text" type="java.lang.String" value="Show/hide filters"/>
+                <Property name="toolTipText" type="java.lang.String" value="Shows or hides the filter window"/>
               </Properties>
               <Events>
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="viewFiltersMenuItemActionPerformed"/>
@@ -440,6 +411,33 @@
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="unzoomMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
+            <MenuItem class="javax.swing.JMenuItem" name="zoomToPixelsMenuItem">
+              <Properties>
+                <Property name="accelerator" type="javax.swing.KeyStroke" editor="org.netbeans.modules.form.editors.KeyStrokeEditor">
+                  <KeyStroke key="Shift+Ctrl+0"/>
+                </Property>
+                <Property name="text" type="java.lang.String" value="Zoom to pixels"/>
+                <Property name="toolTipText" type="java.lang.String" value="Each chip pixel maps to one display pixel. The view stays centered where it is."/>
+              </Properties>
+              <Events>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="zoomToPixelsMenuItemActionPerformed"/>
+              </Events>
+            </MenuItem>
+            <MenuItem class="javax.swing.JPopupMenu$Separator" name="jSeparator29">
+            </MenuItem>
+            <MenuItem class="net.sf.jaer.graphics.ScrollWheelTunableCheckBoxMenuItem" name="skipPacketsRenderingCheckBoxMenuItem">
+              <Properties>
+                <Property name="accelerator" type="javax.swing.KeyStroke" editor="org.netbeans.modules.form.editors.KeyStrokeEditor">
+                  <KeyStroke key="Shift+Ctrl+A"/>
+                </Property>
+                <Property name="text" type="java.lang.String" value="Adaptive render skipping"/>
+                <Property name="toolTipText" type="java.lang.String" value="&lt;html&gt;Click the checkbox to enable/disable (Ctrl+Shift+A).&lt;br&gt;Hover and use the mouse wheel or Up/Down keys to change the maximum skip.&lt;br&gt;Live: skip pixmap packets when ViewLoop is overloaded.&lt;br&gt;Forward AEDAT-4 playback: pack every (skip+1)th event.&lt;br&gt;Reverse playback always uses every event. Raw recording and Save As are unaffected.&lt;br&gt;Status bar shows ARS current/max and loop load (ld)."/>
+              </Properties>
+              <Events>
+                <EventHandler event="stateChanged" listener="javax.swing.event.ChangeListener" parameters="javax.swing.event.ChangeEvent" handler="skipPacketsRenderingCheckBoxMenuItemStateChanged"/>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="skipPacketsRenderingCheckBoxMenuItemActionPerformed"/>
+              </Events>
+            </MenuItem>
             <Menu class="javax.swing.JMenu" name="graphicsSubMenu">
               <Properties>
                 <Property name="mnemonic" type="int" value="103"/>
@@ -449,7 +447,7 @@
                 <MenuItem class="javax.swing.JCheckBoxMenuItem" name="viewActiveRenderingEnabledMenuItem">
                   <Properties>
                     <Property name="text" type="java.lang.String" value="Active rendering enabled"/>
-                    <Property name="toolTipText" type="java.lang.String" value="Enables active display of each rendered frame if enabled.&#xa;If disabled, then  chipCanvas.repaint(1000 / frameRater.getDesiredFPS()) is called for repaint."/>
+                    <Property name="toolTipText" type="java.lang.String" value="&lt;html&gt;On: ViewLoop waits for each OpenGL present (display()). Off: async repaint(); the loop continues without waiting.&lt;br&gt;Recommend &lt;b&gt;on&lt;/b&gt; for daily use. Use &lt;b&gt;off&lt;/b&gt; with a high target FPS for latency-sensitive applications, e.g. robots."/>
                   </Properties>
                   <Events>
                     <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="viewActiveRenderingEnabledMenuItemActionPerformed"/>
@@ -478,16 +476,6 @@
                     <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="setFrameRateMenuItemActionPerformed"/>
                   </Events>
                 </MenuItem>
-                <MenuItem class="javax.swing.JCheckBoxMenuItem" name="skipPacketsRenderingCheckBoxMenuItem">
-                  <Properties>
-                    <Property name="text" type="java.lang.String" value="Enable adaptive render skipping"/>
-                    <Property name="toolTipText" type="java.lang.String" value="Enables skipping rendering of packets to speed up frame rate"/>
-                  </Properties>
-                  <Events>
-                    <EventHandler event="stateChanged" listener="javax.swing.event.ChangeListener" parameters="javax.swing.event.ChangeEvent" handler="skipPacketsRenderingCheckBoxMenuItemStateChanged"/>
-                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="skipPacketsRenderingCheckBoxMenuItemActionPerformed"/>
-                  </Events>
-                </MenuItem>
                 <MenuItem class="javax.swing.JMenuItem" name="setBorderSpaceMenuItem">
                   <Properties>
                     <Property name="text" type="java.lang.String" value="Set border space..."/>
@@ -495,17 +483,6 @@
                   </Properties>
                   <Events>
                     <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="setBorderSpaceMenuItemActionPerformed"/>
-                  </Events>
-                </MenuItem>
-                <MenuItem class="javax.swing.JPopupMenu$Separator" name="jSeparator27">
-                </MenuItem>
-                <MenuItem class="javax.swing.JCheckBoxMenuItem" name="enableFiltersOnStartupCheckBoxMenuItem">
-                  <Properties>
-                    <Property name="text" type="java.lang.String" value="Enable filters on startup"/>
-                    <Property name="toolTipText" type="java.lang.String" value="Enables creation of event processing filters on startup"/>
-                  </Properties>
-                  <Events>
-                    <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="enableFiltersOnStartupCheckBoxMenuItemActionPerformed"/>
                   </Events>
                 </MenuItem>
               </SubComponents>
@@ -602,9 +579,6 @@
                 <Property name="text" type="java.lang.String" value="Decrease rendering frame rate"/>
                 <Property name="toolTipText" type="java.lang.String" value="Decreases frames/second target for rendering"/>
               </Properties>
-              <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="decreaseFrameRateMenuItemActionPerformed"/>
-              </Events>
             </MenuItem>
             <MenuItem class="javax.swing.JPopupMenu$Separator" name="jSeparator23">
             </MenuItem>
@@ -657,6 +631,18 @@
               </Properties>
               <Events>
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="jogBackwardsMIActionPerformed"/>
+              </Events>
+            </MenuItem>
+            <MenuItem class="javax.swing.JMenuItem" name="cancelJogMI">
+              <Properties>
+                <Property name="accelerator" type="javax.swing.KeyStroke" editor="org.netbeans.modules.form.editors.KeyStrokeEditor">
+                  <KeyStroke key="ESCAPE"/>
+                </Property>
+                <Property name="text" type="java.lang.String" value="Cancel jog"/>
+                <Property name="toolTipText" type="java.lang.String" value="Cancel queued jog packets (Esc); useful for slow HDF5 seeks"/>
+              </Properties>
+              <Events>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="cancelJogMIActionPerformed"/>
               </Events>
             </MenuItem>
             <MenuItem class="javax.swing.JMenuItem" name="setJogNCount">
@@ -741,62 +727,9 @@
         </Menu>
         <Menu class="javax.swing.JMenu" name="deviceMenu">
           <Properties>
-            <Property name="mnemonic" type="int" value="97"/>
-            <Property name="text" type="java.lang.String" value="AEChip"/>
-            <Property name="toolTipText" type="java.lang.String" value="Specifies which AEChip class is used either for playback or live interfacnig to a device"/>
-          </Properties>
-          <SubComponents>
-            <MenuItem class="javax.swing.JPopupMenu$Separator" name="jSeparator3">
-            </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="renewChipMI">
-              <Properties>
-                <Property name="text" type="java.lang.String" value="Renew AEChip"/>
-                <Property name="toolTipText" type="java.lang.String" value="Construct new instance of selected AEChip"/>
-              </Properties>
-              <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="renewChipMIActionPerformed"/>
-              </Events>
-            </MenuItem>
-            <MenuItem class="javax.swing.JSeparator" name="deviceMenuSpparator">
-            </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="customizeDevicesMenuItem">
-              <Properties>
-                <Property name="mnemonic" type="int" value="67"/>
-                <Property name="text" type="java.lang.String" value="Customize AEChip Menu..."/>
-                <Property name="toolTipText" type="java.lang.String" value="Let&apos;s you customize which AEChip&apos;s are available. If your device does not appear, then find it and add it using this option."/>
-              </Properties>
-              <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="customizeDevicesMenuItemActionPerformed"/>
-              </Events>
-            </MenuItem>
-          </SubComponents>
-        </Menu>
-        <Menu class="javax.swing.JMenu" name="interfaceMenu">
-          <Properties>
-            <Property name="mnemonic" type="int" value="105"/>
-            <Property name="text" type="java.lang.String" value="Interface"/>
-            <Property name="toolTipText" type="java.lang.String" value="Select the HW interface to use"/>
-          </Properties>
-          <Events>
-            <EventHandler event="menuSelected" listener="javax.swing.event.MenuListener" parameters="javax.swing.event.MenuEvent" handler="interfaceMenuMenuSelected"/>
-          </Events>
-          <SubComponents>
-            <MenuItem class="javax.swing.JMenuItem" name="refreshInterfaceMenuItem">
-              <Properties>
-                <Property name="text" type="java.lang.String" value="Refresh"/>
-              </Properties>
-              <Events>
-                <EventHandler event="componentShown" listener="java.awt.event.ComponentListener" parameters="java.awt.event.ComponentEvent" handler="refreshInterfaceMenuItemComponentShown"/>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="refreshInterfaceMenuItemActionPerformed"/>
-              </Events>
-            </MenuItem>
-          </SubComponents>
-        </Menu>
-        <Menu class="javax.swing.JMenu" name="controlMenu">
-          <Properties>
-            <Property name="mnemonic" type="int" value="99"/>
-            <Property name="text" type="java.lang.String" value="USB"/>
-            <Property name="toolTipText" type="java.lang.String" value="control CypresFX2 driver parameters"/>
+            <Property name="mnemonic" type="int" value="115"/>
+            <Property name="text" type="java.lang.String" value="Sensor"/>
+            <Property name="toolTipText" type="java.lang.String" value="Sensor class (event camera type or silicon cochlea) - formerly AEChip"/>
           </Properties>
           <SubComponents>
             <MenuItem class="javax.swing.JMenuItem" name="viewBiasesMenuItem">
@@ -814,68 +747,65 @@
             </MenuItem>
             <MenuItem class="javax.swing.JPopupMenu$Separator" name="jSeparator26">
             </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="increaseBufferSizeMenuItem">
+            <MenuItem class="javax.swing.JPopupMenu$Separator" name="jSeparator3">
+            </MenuItem>
+            <MenuItem class="javax.swing.JMenuItem" name="renewChipMI">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Increase host side USB buffer size"/>
-                <Property name="toolTipText" type="java.lang.String" value="Increases the host USB fifo size. This buffer is used to buffer the data delivered by kernel-level USB host contoller. Decrease if you want lower latency servicing under high data rates from the device."/>
+                <Property name="text" type="java.lang.String" value="Renew Sensor"/>
+                <Property name="toolTipText" type="java.lang.String" value="Construct new instance of selected Sensor (AEChip class)"/>
               </Properties>
               <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="increaseBufferSizeMenuItemActionPerformed"/>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="renewChipMIActionPerformed"/>
               </Events>
             </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="decreaseBufferSizeMenuItem">
+            <MenuItem class="javax.swing.JSeparator" name="deviceMenuSpparator">
+            </MenuItem>
+            <MenuItem class="javax.swing.JMenuItem" name="customizeDevicesMenuItem">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Decrease hardware buffer size"/>
-                <Property name="toolTipText" type="java.lang.String" value="Decreases the host USB fifo size"/>
+                <Property name="mnemonic" type="int" value="67"/>
+                <Property name="text" type="java.lang.String" value="Customize Sensor Menu..."/>
+                <Property name="toolTipText" type="java.lang.String" value="Customize which Sensor (AEChip) classes are listed. If your device does not appear, add it here."/>
               </Properties>
               <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="decreaseBufferSizeMenuItemActionPerformed"/>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="customizeDevicesMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="increaseNumBuffersMenuItem">
+          </SubComponents>
+        </Menu>
+        <Menu class="javax.swing.JMenu" name="interfaceMenu">
+          <Properties>
+            <Property name="mnemonic" type="int" value="117"/>
+            <Property name="text" type="java.lang.String" value="USB Interface"/>
+            <Property name="toolTipText" type="java.lang.String" value="Choose a USB camera, tune the reader, or reset the interface"/>
+          </Properties>
+          <Events>
+            <EventHandler event="menuSelected" listener="javax.swing.event.MenuListener" parameters="javax.swing.event.MenuEvent" handler="interfaceMenuMenuSelected"/>
+          </Events>
+          <SubComponents>
+            <MenuItem class="javax.swing.JMenuItem" name="refreshInterfaceMenuItem">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Increase number of hardware buffers"/>
-                <Property name="toolTipText" type="java.lang.String" value="Increases the host number of host USB read buffers. Increase this value if your data is very bursty, with intervals of high data rate."/>
+                <Property name="accelerator" type="javax.swing.KeyStroke" editor="org.netbeans.modules.form.editors.KeyStrokeEditor">
+                  <KeyStroke key="Shift+Ctrl+U"/>
+                </Property>
+                <Property name="mnemonic" type="int" value="82"/>
+                <Property name="text" type="java.lang.String" value="Refresh"/>
+                <Property name="toolTipText" type="java.lang.String" value="Rescan USB for newly attached cameras without closing the current interface. Opens the camera if exactly one is found (Ctrl+Shift+U; needed on Windows which lacks USB hotplug)"/>
               </Properties>
               <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="increaseNumBuffersMenuItemActionPerformed"/>
+                <EventHandler event="componentShown" listener="java.awt.event.ComponentListener" parameters="java.awt.event.ComponentEvent" handler="refreshInterfaceMenuItemComponentShown"/>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="refreshInterfaceMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="decreaseNumBuffersMenuItem">
+            <MenuItem class="javax.swing.JMenuItem" name="usbTuningMenuItem">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Decrease num hardware buffers"/>
-                <Property name="toolTipText" type="java.lang.String" value="Decreases the host number of USB read buffers"/>
+                <Property name="text" type="java.lang.String" value="USB tuning..."/>
+                <Property name="toolTipText" type="java.lang.String" value="&lt;html&gt;Open a window to adjust USB FIFO, buffer count, and AE render packet size&lt;br&gt;while the camera is running. The table shows USB IN fill, interval, and throughput (~1 s)."/>
               </Properties>
               <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="decreaseNumBuffersMenuItemActionPerformed"/>
-              </Events>
-            </MenuItem>
-            <MenuItem class="javax.swing.JSeparator" name="jSeparator9">
-            </MenuItem>
-            <MenuItem class="javax.swing.JMenuItem" name="changeAEBufferSizeMenuItem">
-              <Properties>
-                <Property name="mnemonic" type="int" value="98"/>
-                <Property name="text" type="java.lang.String" value="Set rendering AE buffer size"/>
-                <Property name="toolTipText" type="java.lang.String" value="sets size of host raw event buffers used for render/capture data exchnage"/>
-              </Properties>
-              <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="changeAEBufferSizeMenuItemActionPerformed"/>
+                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="usbTuningMenuItemActionPerformed"/>
               </Events>
             </MenuItem>
             <MenuItem class="javax.swing.JSeparator" name="jSeparator5">
-            </MenuItem>
-            <MenuItem class="javax.swing.JCheckBoxMenuItem" name="printUSBStatisticsCBMI">
-              <Properties>
-                <Property name="mnemonic" type="int" value="116"/>
-                <Property name="selected" type="boolean" value="true"/>
-                <Property name="text" type="java.lang.String" value="Show USB statistics"/>
-                <Property name="toolTipText" type="java.lang.String" value="Prints statistics about USB packet sizes and packet intervals to System.out (only visible in standard console, not built in logging console)"/>
-              </Properties>
-              <Events>
-                <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="printUSBStatisticsCBMIActionPerformed"/>
-              </Events>
-            </MenuItem>
-            <MenuItem class="javax.swing.JPopupMenu$Separator" name="jSeparator24">
             </MenuItem>
             <MenuItem class="javax.swing.JMenuItem" name="zeroTimestampsMenuItem">
               <Properties>
@@ -887,6 +817,12 @@
               <Events>
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="zeroTimestampsMenuItemActionPerformed"/>
               </Events>
+            </MenuItem>
+            <MenuItem class="javax.swing.JMenuItem" name="resetUsbInterfaceMenuItem">
+              <Properties>
+                <Property name="text" type="java.lang.String" value="Reset USB interface"/>
+                <Property name="toolTipText" type="java.lang.String" value="Initiates a hard reset on the USB interface (Ctrl+Shift+R)"/>
+              </Properties>
             </MenuItem>
           </SubComponents>
         </Menu>
@@ -972,7 +908,7 @@
             </MenuItem>
             <MenuItem class="javax.swing.JMenuItem" name="checkForUpdatesMenuItem">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Check for release updates..."/>
+                <Property name="text" type="java.lang.String" value="Check for New Releases...."/>
                 <Property name="toolTipText" type="java.lang.String" value="Checks if there is a newer release of jAER installer on github"/>
               </Properties>
               <Events>
@@ -981,8 +917,8 @@
             </MenuItem>
             <MenuItem class="javax.swing.JMenuItem" name="gitUpdateMenuItem">
               <Properties>
-                <Property name="text" type="java.lang.String" value="Git update and build jAER...."/>
-                <Property name="toolTipText" type="java.lang.String" value="Shows dialog to check for git updates to jAER"/>
+                <Property name="text" type="java.lang.String" value="Git update and build jAER (experimental)...."/>
+                <Property name="toolTipText" type="java.lang.String" value="Experimental: pull this git tree and Ant-build. Not tested for several years. Prefer Help → Check for New Releases for install4j updates."/>
               </Properties>
               <Events>
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="gitUpdateMenuItemActionPerformed"/>
@@ -1130,14 +1066,14 @@
                 <EventHandler event="actionPerformed" listener="java.awt.event.ActionListener" parameters="java.awt.event.ActionEvent" handler="filtersToggleButtonActionPerformed"/>
               </Events>
             </Component>
-            <Component class="javax.swing.JToggleButton" name="loggingButton">
+            <Component class="javax.swing.JToggleButton" name="recordingButton">
               <Properties>
                 <Property name="font" type="java.awt.Font" editor="org.netbeans.beaninfo.editors.FontEditor">
                   <Font name="Tahoma" size="10" style="0"/>
                 </Property>
                 <Property name="mnemonic" type="int" value="108"/>
-                <Property name="text" type="java.lang.String" value="Start logging"/>
-                <Property name="toolTipText" type="java.lang.String" value="Starts or stops logging or relogging"/>
+                <Property name="text" type="java.lang.String" value="Start recording"/>
+                <Property name="toolTipText" type="java.lang.String" value="Starts or stops recording or re-recording"/>
                 <Property name="alignmentY" type="float" value="0.0"/>
                 <Property name="margin" type="java.awt.Insets" editor="org.netbeans.beaninfo.editors.InsetsEditor">
                   <Insets value="[2, 2, 2, 2]"/>

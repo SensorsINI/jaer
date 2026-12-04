@@ -16,13 +16,13 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  *
  * @author Tobi
  */
-@Description("The DAVIS240C camera")
+@Description("The DAVIS240C camera, 240x180, 18.5um pitch, the original DAVIS camera published 2014 in JSSC")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class DAVIS240C extends DAVIS240BaseCamera {
 
 	public DAVIS240C() {
 		setName("DAVIS240C");
-		setDefaultPreferencesFile("biasgenSettings/Davis240bc/Davis240c_Basic_GlobalShutter_ImuOn_AutoExposure.xml");
+		setDefaultPreferencesFileForFamily("Davis240");
 
 		setApsFirstPixelReadOut(new Point(0, getSizeY() - 1));
 		setApsLastPixelReadOut(new Point(getSizeX() - 1, 0));

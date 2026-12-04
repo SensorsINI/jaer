@@ -36,6 +36,7 @@ public class CypressFX2DVS128HardwareInterface extends CypressFX2Biasgen impleme
     /** Vendor request for setting LED */
     public final byte VENDOR_REQUEST_LED = (byte) 0xCD;
     private LEDState ledState = LEDState.UNKNOWN; // efferent copy, since we can't read it
+    private volatile long lastHardwareResetEventNanos;
     /** SYNC events are detected when this bit mask is detected in the input event stream.
     @see HasSyncEventOutput
      */
@@ -74,12 +75,16 @@ public class CypressFX2DVS128HardwareInterface extends CypressFX2Biasgen impleme
         } catch (HardwareInterfaceException e) {
             log.warning(e.toString());
         }
+        flushPoolsOnTimestampReset();
+    }
 
+    public long getLastHardwareResetEventNanos() {
+        return lastHardwareResetEventNanos;
     }
 
     @Override
 	public void setSyncEventEnabled(boolean yes) {
-        log.info("setting " + yes);
+        log.info(this + " setSyncEventEnabled=" + yes);
 
         try {
             this.sendVendorRequest(this.VENDOR_REQUEST_SET_SYNC_ENABLED, yes ? (byte) 1 : (byte) 0, (byte) 0);
@@ -94,7 +99,8 @@ public class CypressFX2DVS128HardwareInterface extends CypressFX2Biasgen impleme
 	public boolean isSyncEventEnabled() {
         return syncEventEnabled;
     }
-    int lastTimestampTmp = 0; // TODO debug remove
+    /** Per this USB device only (not across FlyEye left/right). */
+    int lastTimestampTmp = 0;
 
     /** Returns 1
      *
@@ -212,6 +218,8 @@ public class CypressFX2DVS128HardwareInterface extends CypressFX2Biasgen impleme
                         // this firmware version uses reset events to reset timestamps
                         this.resetTimestamps();
                         lastTimestampTmp = 0; // Also reset this one to avoid spurious warnings.
+                        lastHardwareResetEventNanos = System.nanoTime();
+                        discardPreResetCapturedEvents();
                         if ((resetTimestampWarningCount < RESET_TIMESTAMPS_INITIAL_PRINTING_LIMIT) || ((resetTimestampWarningCount % RESET_TIMESTAMPS_WARNING_INTERVAL) == 0)) {
                             log.info(this + ".translateEvents got reset event from hardware, timestamp " + (0xffff & ((aeBuffer[i + 2] & 0xff) | ((aeBuffer[i + 3] & 0x3f) << 8))));
                         }
@@ -232,7 +240,12 @@ public class CypressFX2DVS128HardwareInterface extends CypressFX2Biasgen impleme
                         timestamps[eventCounter] = TICK_US * (shortts + wrapAdd); //*TICK_US; //add in the wrap offset and convert to 1us tick
 
                         if (timestamps[eventCounter] < lastTimestampTmp) {
-                            log.info("nonmonotonic timestamp: lastTimestamp=" + lastTimestampTmp + " timestamp=" + timestamps[eventCounter]);
+                            log.info(String.format(
+                                    "%s nonmonotonic timestamp: lastTimestamp=%,d, timestamp=%,d, dt=%,d",
+                                    CypressFX2DVS128HardwareInterface.this,
+                                    lastTimestampTmp,
+                                    timestamps[eventCounter],
+                                    timestamps[eventCounter] - lastTimestampTmp));
                         }
                         lastTimestampTmp = timestamps[eventCounter];
                         // this is USB2AERmini2 or StereoRetina board which have 1us timestamp tick

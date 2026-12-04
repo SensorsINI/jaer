@@ -16,13 +16,14 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  *
  * @author Tobi
  */
-@Description("The DAVIS240A camera")
-@DevelopmentStatus(DevelopmentStatus.Status.Stable)
+@Description("The DAVIS240A camera, 240x180, experimental, not produced")
+@DevelopmentStatus(DevelopmentStatus.Status.Experimental)
 public class DAVIS240A extends DAVIS240BaseCamera {
 
 	public DAVIS240A() {
 		setName("DAVIS240A");
-		setDefaultPreferencesFile("biasgenSettings/Davis240a/David240aBasic.xml");
+		// Default presets archived under deviceSettings/olderSystemsAndExperimental/Davis240a/
+		setDefaultPreferencesFile(null);
 
 		setApsFirstPixelReadOut(new Point(getSizeX() - 1, getSizeY() - 1));
 		setApsLastPixelReadOut(new Point(0, 0));

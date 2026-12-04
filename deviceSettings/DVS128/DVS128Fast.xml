@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE preferences SYSTEM "http://java.sun.com/dtd/preferences.dtd">
+<preferences EXTERNAL_XML_VERSION="1.0">
+  <root type="user">
+    <map/>
+    <node name="jaer">
+      <map/>
+      <node name="chips">
+        <map/>
+        <node name="DVS128">
+          <map>
+            <entry key="Masterbias.rx" value="8200.0"/>
+            <entry key="Masterbias.rint" value="46000.0"/>
+            <entry key="Masterbias.internalResistorUsed" value="false"/>
+            <entry key="IPot.cas" value="1992"/>
+            <entry key="IPot.injGnd" value="1108364"/>
+            <entry key="IPot.reqPd" value="16777215"/>
+            <entry key="IPot.puX" value="8159221"/>
+            <entry key="IPot.diffOff" value="132"/>
+            <entry key="IPot.req" value="309590"/>
+            <entry key="IPot.refr" value="969"/>
+            <entry key="IPot.puY" value="16777215"/>
+            <entry key="IPot.diffOn" value="209996"/>
+            <entry key="IPot.diff" value="13125"/>
+            <entry key="IPot.foll" value="271"/>
+            <entry key="IPot.Pr" value="217"/>
+          </map>
+        </node>
+      </node>
+    </node>
+  </root>
+</preferences>

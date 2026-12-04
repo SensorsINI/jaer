@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE preferences SYSTEM "http://java.sun.com/dtd/preferences.dtd">
+<preferences EXTERNAL_XML_VERSION="1.0">
+  <root type="user">
+    <map/>
+    <node name="jaer">
+      <map/>
+      <node name="chips">
+        <map/>
+        <node name="FlyBox2Cam">
+          <map/>
+          <node name="FlyTracker3D">
+            <map>
+              <entry key="FlyTracker3D.filterEnabled" value="true"/>
+              <entry key="FlyTracker3D.clusterSize" value="0.038905207"/>
+              <entry key="FlyTracker3D.locationMixingFactor" value="0.045850206"/>
+              <entry key="FlyTracker3D.velocityTauMs" value="19.277668"/>
+              <entry key="FlyTracker3D.evk4FocalLengthMm" value="4.0"/>
+              <entry key="FlyTracker3D.nrvFocalLengthMm" value="4.5"/>
+              <entry key="FlyTracker3D.minFlightDuration" value="0.5187353"/>
+              <entry key="FlyTracker3D.pathLength" value="1004"/>
+              <entry key="FlyTracker3D.markFlights" value="false"/>
+              <entry key="FlyTracker3D.trajectoriesToShow" value="7"/>
+              <entry key="FlyTracker3D.boxDepth" value="66.0"/>
+              <entry key="FlyTracker3D.boxHeight" value="66.0"/>
+              <entry key="FlyTracker3D.boxWidth" value="66.0"/>
+              <entry key="FlyTracker3D.nrvDistanceMm" value="97.263016"/>
+              <entry key="FlyTracker3D.evk4DistanceMm" value="81.78814"/>
+            </map>
+            <node name="Evk4Tracker">
+              <map>
+                <entry key="RectangularClusterTracker.clusterMassDecayTauUs" value="10000"/>
+                <entry key="RectangularClusterTracker.maxNumClusters" value="10"/>
+                <entry key="RectangularClusterTracker.clusterSize" value="0.15f"/>
+                <entry key="RectangularClusterTracker.numEventsStoredInCluster" value="100"/>
+                <entry key="RectangularClusterTracker.thresholdMassForVisibleCluster" value="30"/>
+                <entry key="Evk4Tracker.filterEventsEnabled" value="false"/>
+                <entry key="Evk4Tracker.zoomOnTrackedCluster" value="false"/>
+                <entry key="Evk4Tracker.locationMixingFactor" value="0.045850206"/>
+                <entry key="Evk4Tracker.velocityTauMs" value="19.277668"/>
+                <entry key="Evk4Tracker.clusterSize" value="0.022231547"/>
+                <entry key="Evk4Tracker.maxNumClusters" value="5"/>
+                <entry key="Evk4Tracker.colorClustersDifferentlyEnabled" value="true"/>
+                <entry key="Evk4Tracker.thresholdEventRatePerPixelForVisibleClusterHz" value="0.81052697"/>
+                <entry key="FlyTracker3D.mirrorFlush" value="1027753215432600"/>
+                <entry key="Evk4Tracker.clusterMassDecayTauUs" value="73358"/>
+                <entry key="Evk4Tracker.fontSize" value="7"/>
+                <entry key="Evk4Tracker.useNearestCluster" value="true"/>
+                <entry key="Evk4Tracker.velocityInitialization" value="InitialEstimate"/>
+                <entry key="Evk4Tracker.useEllipticalClusters" value="false"/>
+                <entry key="Evk4Tracker.velocityVectorScaling" value="0.062500186"/>
+                <entry key="Evk4Tracker.eventRatePerPixelLowpassTauS" value="0.03385642"/>
+                <entry key="Evk4Tracker.thresholdVelocityForVisibleCluster" value="68.885605"/>
+                <entry key="Evk4Tracker.showClusterVelocity" value="false"/>
+                <entry key="Evk4Tracker.thresholdMassForVisibleCluster" value="30"/>
+                <entry key="Evk4Tracker.showClusterEpsPerPx" value="false"/>
+                <entry key="Evk4Tracker.useVelocity" value="true"/>
+                <entry key="Evk4Tracker.useEventRatePerPixelForVisibilty" value="true"/>
+                <entry key="Evk4Tracker.enableClusterExitPurging" value="false"/>
+                <entry key="Evk4Tracker.showPaths" value="false"/>
+                <entry key="Evk4Tracker.limitSpeedByNearbyClusters" value="false"/>
+                <entry key="Evk4Tracker.purgeIfClusterOverlapsBorder" value="false"/>
+                <entry key="Evk4Tracker.showAllClusters" value="false"/>
+                <entry key="Evk4Tracker.filterEnabled" value="true"/>
+                <entry key="Evk4Tracker.showClusterVelocityVector" value="true"/>
+              </map>
+            </node>
+            <node name="NrvTracker">
+              <map>
+                <entry key="RectangularClusterTracker.clusterMassDecayTauUs" value="10000"/>
+                <entry key="RectangularClusterTracker.maxNumClusters" value="10"/>
+                <entry key="RectangularClusterTracker.clusterSize" value="0.15f"/>
+                <entry key="RectangularClusterTracker.numEventsStoredInCluster" value="100"/>
+                <entry key="RectangularClusterTracker.thresholdMassForVisibleCluster" value="30"/>
+                <entry key="NrvTracker.filterEventsEnabled" value="false"/>
+                <entry key="NrvTracker.zoomOnTrackedCluster" value="false"/>
+                <entry key="NrvTracker.locationMixingFactor" value="0.045850206"/>
+                <entry key="NrvTracker.velocityTauMs" value="19.277668"/>
+                <entry key="NrvTracker.clusterSize" value="0.01667366"/>
+                <entry key="NrvTracker.maxNumClusters" value="5"/>
+                <entry key="FlyTracker3D.mirrorFlush" value="1050697372074500"/>
+                <entry key="NrvTracker.colorClustersDifferentlyEnabled" value="true"/>
+                <entry key="NrvTracker.thresholdEventRatePerPixelForVisibleClusterHz" value="0.81052697"/>
+                <entry key="NrvTracker.clusterMassDecayTauUs" value="73358"/>
+                <entry key="NrvTracker.fontSize" value="7"/>
+                <entry key="NrvTracker.useNearestCluster" value="true"/>
+                <entry key="NrvTracker.velocityInitialization" value="InitialEstimate"/>
+                <entry key="NrvTracker.useEllipticalClusters" value="false"/>
+                <entry key="NrvTracker.velocityVectorScaling" value="0.062500186"/>
+                <entry key="NrvTracker.eventRatePerPixelLowpassTauS" value="0.03385642"/>
+                <entry key="NrvTracker.thresholdVelocityForVisibleCluster" value="68.885605"/>
+                <entry key="NrvTracker.showClusterVelocity" value="false"/>
+                <entry key="NrvTracker.thresholdMassForVisibleCluster" value="30"/>
+                <entry key="NrvTracker.showClusterEpsPerPx" value="false"/>
+                <entry key="NrvTracker.useVelocity" value="true"/>
+                <entry key="NrvTracker.useEventRatePerPixelForVisibilty" value="true"/>
+                <entry key="NrvTracker.enableClusterExitPurging" value="false"/>
+                <entry key="NrvTracker.showPaths" value="false"/>
+                <entry key="NrvTracker.limitSpeedByNearbyClusters" value="false"/>
+                <entry key="NrvTracker.purgeIfClusterOverlapsBorder" value="false"/>
+                <entry key="NrvTracker.showAllClusters" value="false"/>
+                <entry key="NrvTracker.filterEnabled" value="true"/>
+                <entry key="NrvTracker.showClusterVelocityVector" value="true"/>
+              </map>
+            </node>
+          </node>
+        </node>
+      </node>
+    </node>
+  </root>
+</preferences>

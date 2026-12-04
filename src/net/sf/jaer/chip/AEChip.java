@@ -1,11 +1,9 @@
 /*
  * AEChip.java
  *
- * Created on October 5, 2005, 11:33 AM
+ * In the AEViewer UI this class is selected from the Sensor menu (formerly labeled AEChip).
  *
- * To change this template, choose Tools | Options and locate the template under
- * the Source Creation and Management node. Right-click the template and choose
- * Open. You can then make changes to the template in the Source Editor.
+ * Created on October 5, 2005, 11:33 AM
  */
 package net.sf.jaer.chip;
 
@@ -26,15 +24,23 @@ import net.sf.jaer.eventio.AEDZInputStream;
 import net.sf.jaer.eventio.AEFileInputStream;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEFileOutputStream;
+import net.sf.jaer.eventio.RecordingConfigurationSnapshot;
 import net.sf.jaer.eventio.TextFileInputStream;
+import net.sf.jaer.eventio.aedat4.Aedat4FileInputStream;
 import net.sf.jaer.eventio.ros.RosbagFileInputStream;
+import net.sf.jaer.eventio.dsec.DsecHdf5AEInputStream;
+import net.sf.jaer.eventio.ddd.DddHdf5;
+import prophesee.eventio.MetavisionDatFileInputStream;
+import prophesee.eventio.MetavisionRawFileInputStream;
 import net.sf.jaer.eventprocessing.EventFilter;
 import net.sf.jaer.eventprocessing.FilterChain;
+import net.sf.jaer.util.StartupProfiler;
 import net.sf.jaer.eventprocessing.FilterFrame;
 import net.sf.jaer.eventprocessing.filter.BackgroundActivityFilter;
 import net.sf.jaer.eventprocessing.filter.CellStatsProber;
 import net.sf.jaer.eventprocessing.filter.Info;
 import net.sf.jaer.eventprocessing.filter.RefractoryFilter;
+import net.sf.jaer.eventprocessing.filter.Steadicam;
 import net.sf.jaer.eventprocessing.filter.RotateFilter;
 import net.sf.jaer.eventprocessing.filter.SpatioTemporalCorrelationFilter;
 import net.sf.jaer.eventprocessing.filter.XYTypeFilter;
@@ -46,6 +52,9 @@ import net.sf.jaer.graphics.DisplayMethod;
 import net.sf.jaer.graphics.SpaceTimeEventDisplayMethod;
 import net.sf.jaer.graphics.SpaceTimeRollingEventDisplayMethod;
 import net.sf.jaer.util.avioutput.JaerAviWriter;
+import net.sf.jaer.util.avioutput.DNNOutputViaSharedMemory;
+import net.sf.jaer.eventio.ros2.ROSOutput;
+import net.sf.jaer.eventio.opencv.OpenCVOutput;
 import org.apache.commons.io.FilenameUtils;
 
 /**
@@ -53,7 +62,10 @@ import org.apache.commons.io.FilenameUtils;
  * classes like its renderer, its rendering paint surface, file input and output
  * event streams, and the event filters that can operate on its output. A
  * subclass can add it's own default EventFilters so that users need not
- * customize the FilterChain.\
+ * customize the FilterChain.
+ * <p>
+ * In the AEViewer UI this class is selected from the <b>Sensor</b> menu
+ * (formerly labeled AEChip). The Java type name remains {@code AEChip}.
  * <p>
  * The {@link #onRegistration()} and {@link #onDeregistration() } allows
  * arbitrary actions after the chip is constructed and registered in the
@@ -149,11 +161,14 @@ public class AEChip extends Chip2D {
      * Creates a new instance of AEChip
      */
     public AEChip() {
+        StartupProfiler.mark("AEChip ctor start");
 //        setName("unnamed AEChip");
         setRenderer(new AEChipRenderer(this));
+        StartupProfiler.mark("AEChip after renderer");
 
         // add canvas before filters so that filters have a canvas to add annotator to
         setCanvas(new ChipCanvas(this)); // note that we need to do this again even though Chip2D did it, because the AEChipRenderer here shadows the Chip2D renderer and the renderer will be returned null, preventing installation of mouse listeners
+        StartupProfiler.mark("AEChip after ChipCanvas");
         // instancing there display methods does NOT add them to the menu automatically
 
         getCanvas().addDisplayMethod(new ChipRendererDisplayMethod(getCanvas()));
@@ -161,10 +176,22 @@ public class AEChip extends Chip2D {
         getCanvas().addDisplayMethod(new SpaceTimeRollingEventDisplayMethod(getCanvas()));
 //        getCanvas().addDisplayMethod(new Histogram3dDisplayMethod(getCanvas())); // preesntly broken - tobi
 
-        //set default display method
-        DisplayMethod m = getPreferredDisplayMethod();
-        m.setChipCanvas(getCanvas());
-        getCanvas().setDisplayMethod(m);
+        // set default display method using the registered menu instance, not a duplicate
+        // from getPreferredDisplayMethod() (otherwise "3" cycle needs an extra press)
+        DisplayMethod preferred = getPreferredDisplayMethod();
+        DisplayMethod fromList = null;
+        for (DisplayMethod dm : getCanvas().getDisplayMethods()) {
+            if (dm.getClass().equals(preferred.getClass())) {
+                fromList = dm;
+                break;
+            }
+        }
+        if (fromList != null) {
+            getCanvas().setDisplayMethod(fromList);
+        } else {
+            preferred.setChipCanvas(getCanvas());
+            getCanvas().setDisplayMethod(preferred);
+        }
 
         // add default filters
         addDefaultEventFilter(XYTypeFilter.class);
@@ -174,12 +201,38 @@ public class AEChip extends Chip2D {
 //        addDefaultEventFilter(SubSampler.class);
         addDefaultEventFilter(RefractoryFilter.class);
         addDefaultEventFilter(HotPixelFilter.class);
+        // IMU gyros: DAVIS and DVXplorer only (not Prophesee / NRV)
+        if (Steadicam.chipHasImu(this)) {
+            addDefaultEventFilter(Steadicam.class);
+        }
         addDefaultEventFilter(Info.class);
         addDefaultEventFilter(CellStatsProber.class);
         addDefaultEventFilter(JaerAviWriter.class);
+        addDefaultEventFilter(DNNOutputViaSharedMemory.class);
+        addDefaultEventFilter(ROSOutput.class);
+        addDefaultEventFilter(OpenCVOutput.class);
+        StartupProfiler.mark("AEChip after addDefaultEventFilter list");
 
         filterChain = new FilterChain(this);
         filterChain.contructPreferredFilters();
+        StartupProfiler.mark("AEChip after contructPreferredFilters");
+        ROSOutput.ensurePresent(this);
+        ROSOutput ros = ROSOutput.find(this);
+        if (ros != null) {
+            ros.setPreferredEnabledState();
+        }
+        DNNOutputViaSharedMemory.ensurePresent(this);
+        DNNOutputViaSharedMemory dnn = DNNOutputViaSharedMemory.find(this);
+        if (dnn != null) {
+            dnn.setPreferredEnabledState();
+        }
+        OpenCVOutput.ensurePresent(this);
+        OpenCVOutput opencv = OpenCVOutput.find(this);
+        if (opencv != null) {
+            opencv.setPreferredEnabledState();
+        }
+        Steadicam.ensurePresent(this);
+        StartupProfiler.mark("AEChip ctor end");
     }
 
     /**
@@ -334,6 +387,9 @@ public class AEChip extends Chip2D {
         this.aeViewer = aeViewer;
         setChanged();
         notifyObservers(aeViewer);
+        if (aeViewer != null && getCanvas() != null && getCanvas().getDisplayMethod() != null) {
+            getCanvas().getDisplayMethod().onAeViewerAssigned();
+        }
     }
 
     public FilterFrame getFilterFrame() {
@@ -439,7 +495,7 @@ public class AEChip extends Chip2D {
      *
      */
     public void onRegistration() {
-        log.info("registering " + this);
+        log.fine("registering " + this);
     }
 
     /**
@@ -466,35 +522,92 @@ public class AEChip extends Chip2D {
      * user using the ProgressMonitor cancel button
      */
     public AEFileInputStreamInterface constuctFileInputStream(File file, ProgressMonitor progressMonitor) throws IOException, InterruptedException {
-        // usually called from EDT.. makes it tricky to update any progress GUI
+        AEFileInputStreamInterface stream = openFileInputStream(file, progressMonitor, true, null);
+        aeInputStream = stream;
+        return stream;
+    }
+
+    /**
+     * Open {@code file} on this chip without replacing {@link #aeInputStream}.
+     * Used by File → Save As so the scan has its own handle while playback can
+     * continue or another recording can be opened.
+     *
+     * @param aedat4EventStreamId AEDAT-4 EVTS stream to read; {@code null} selects the first
+     */
+    public AEFileInputStreamInterface openDetachedFileInputStream(File file, Integer aedat4EventStreamId)
+            throws IOException, InterruptedException {
+        return openDetachedFileInputStream(file, aedat4EventStreamId, null);
+    }
+
+    /**
+     * @param progressMonitor optional; Save As forwards index notes onto its
+     *                        status line. Playback passes {@code null} here and
+     *                        uses {@link #constuctFileInputStream} instead.
+     */
+    public AEFileInputStreamInterface openDetachedFileInputStream(File file, Integer aedat4EventStreamId,
+            ProgressMonitor progressMonitor) throws IOException, InterruptedException {
+        return openFileInputStream(file, progressMonitor, false, aedat4EventStreamId);
+    }
+
+    private AEFileInputStreamInterface openFileInputStream(File file, ProgressMonitor progressMonitor,
+            boolean consumePendingAedat4StreamId, Integer aedat4EventStreamId)
+            throws IOException, InterruptedException {
+        // usually called from EDT for playback; Save As calls off-EDT with a detached chip
         if (FilenameUtils.isExtension(file.getName(), TextFileInputStream.FILE_EXTENSION_TXT)
                 || FilenameUtils.isExtension(file.getName(), TextFileInputStream.FILE_EXTENSION_CSV)) {
-            // for text file, since counting events is slow, show progress dialog and let user cancel it
             try {
                 log.info(String.format("Opening file %s as a text CSV file", file));
-                aeInputStream = new TextFileInputStream(file, this, progressMonitor);
+                return new TextFileInputStream(file, this, progressMonitor);
             } catch (IOException ex) {
                 log.warning(ex.toString());
                 throw new IOException("Could not open " + file + ": got " + ex.toString(), ex);
             }
-        } else if (FilenameUtils.isExtension(file.getName(), RosbagFileInputStream.DATA_FILE_EXTENSION)) {
-            // for rosbag, since creating index is slow, show progress dialog and let user cancel it
+        }
+        if (FilenameUtils.isExtension(file.getName(), RosbagFileInputStream.DATA_FILE_EXTENSION)) {
             try {
-                aeInputStream = new RosbagFileInputStream(file, this, progressMonitor);
+                return new RosbagFileInputStream(file, this, progressMonitor);
             } catch (BagReaderException ex) {
                 log.warning(ex.toString());
                 throw new IOException("Could not open " + file + ": got " + ex.toString(), ex);
             }
-        } else if (FilenameUtils.isExtension(file.getName(), AEDataFile.DATA_FILE_EXTENSION_AEDZ.substring(1))) {
-            aeInputStream = new AEDZInputStream(file);
-        } else if (FilenameUtils.isExtension(file.getName(), AEDataFile.DATA_FILE_EXTENSION.substring(1))
+        }
+        if (FilenameUtils.isExtension(file.getName(), AEDataFile.DATA_FILE_EXTENSION_AEDAT4.substring(1))) {
+            Integer eventStreamId = aedat4EventStreamId;
+            if (eventStreamId == null && consumePendingAedat4StreamId && aeViewer != null) {
+                eventStreamId = aeViewer.consumePendingAedat4EventStreamId();
+            }
+            return new Aedat4FileInputStream(file, this, progressMonitor, eventStreamId);
+        }
+        if (FilenameUtils.isExtension(file.getName(), AEDataFile.DATA_FILE_EXTENSION_AEDZ.substring(1))) {
+            log.info(String.format("Opening file %s as AEDZ compressed AEDAT-2", file));
+            return new AEDZInputStream(file);
+        }
+        if (FilenameUtils.isExtension(file.getName(), MetavisionRawFileInputStream.DATA_FILE_EXTENSION)) {
+            log.info(String.format("Opening file %s as Metavision RAW EVT3", file));
+            return new MetavisionRawFileInputStream(file, this, progressMonitor);
+        }
+        if (DsecHdf5AEInputStream.isHdf5Extension(file)
+                && DsecHdf5AEInputStream.isCookedEventsFile(file)) {
+            String kind = DsecHdf5AEInputStream.isEventPlanarEventsFile(file)
+                    ? "Event Planar HDF5 events" : "DSEC HDF5 events";
+            log.info(String.format("Opening file %s as %s", file, kind));
+            return new DsecHdf5AEInputStream(file, this, progressMonitor);
+        }
+        if (DddHdf5.isHdf5Extension(file) && DddHdf5.isDddRecording(file)) {
+            throw new FileNotFoundException("file " + file
+                    + " is a DDD17/DDD20 cAER+OpenXC HDF5 recording; open it in the File dialog to convert events and frames to AEDAT-4");
+        }
+        if (FilenameUtils.isExtension(file.getName(), AEDataFile.OLD_DATA_FILE_EXTENSION.substring(1))
+                && MetavisionDatFileInputStream.isMetavisionDatFile(file)) {
+            log.info(String.format("Opening file %s as Metavision DAT", file));
+            return new MetavisionDatFileInputStream(file, this, progressMonitor);
+        }
+        if (FilenameUtils.isExtension(file.getName(), AEDataFile.DATA_FILE_EXTENSION.substring(1))
                 || FilenameUtils.isExtension(file.getName(), AEDataFile.DATA_FILE_EXTENSION_AEDAT2.substring(1))
                 || FilenameUtils.isExtension(file.getName(), AEDataFile.OLD_DATA_FILE_EXTENSION.substring(1))) {
-            aeInputStream = new AEFileInputStream(file, this);
-        } else {
-            throw new FileNotFoundException("file " + file + " file type is not known; .dat, .aedat, .aedat2, .aedz, or .bag files are currently supported");
+            return new AEFileInputStream(file, this);
         }
-        return aeInputStream;
+        throw new FileNotFoundException("file " + file + " file type is not known; .dat (legacy jAER or Metavision), .aedat, .aedat2, .aedat4, .aedz, .raw, .h5/.hdf5 (DSEC, Event Planar, or DDD17/DDD20), or .bag files are currently supported");
     }
 
     /**
@@ -502,6 +615,13 @@ public class AEChip extends Chip2D {
      * AEFileOutputStream that logs data from this AEChip. The default
      * implementation writes the AEChip class name and the particular AEChip
      * hardware settings.
+     * <p>
+     * The hardware preferences are written from an immutable
+     * {@link RecordingConfigurationSnapshot} captured once at the start of the
+     * header write (see {@link #getOrCaptureRecordingSnapshot()}). Values are
+     * escaped so a preference value can never inject a fake header line or a
+     * second element, and later mutation of the live preferences is not
+     * reflected in the recorded header.
      *
      * @param os the AEFileOutputStream that is being written to
      * @see AEFileOutputStream#writeHeaderLine(java.lang.String)
@@ -510,20 +630,12 @@ public class AEChip extends Chip2D {
     public void writeAdditionalAEFileOutputStreamHeader(AEFileOutputStream os) throws IOException, BackingStoreException {
         log.info("writing preferences for " + this.toString());
         long start = System.currentTimeMillis();
-        // Flush current (possibly unsaved) bias values to Java Preferences before reading them,
-        // so the recording header reflects the actual current bias state, not the last saved state.
-        if (getBiasgen() != null) {
-            getBiasgen().storePreferences();
-        }
         os.writeHeaderLine(" AEChip: " + this.getClass().getName());
         os.writeHeaderLine("Start of Preferences for this AEChip (search for \"End of Preferences\" to find end of this block)"); // write header to AE data file for prefs
         // write only the hardware preferences for this particular device, which is mixed with all other devices in same package in Java Preferences.
-        /// therefore just filter and save the keya
-        final String[] keys = getPrefs().keys();
-        final Preferences p = getPrefs();
-        for (String k : keys) {
-            os.writeHeaderLine(String.format("<entry key=\"%s\" value=\"%s\"/>", k, p.get(k, null)));
-        }
+        // The snapshot freezes, sorts and escapes the captured values once; the
+        // live mutable preference node is never reread here.
+        getOrCaptureRecordingSnapshot().writeLegacyEntries(os);
         // code below was extremely slow, e.g. 2.5 seconds to write the header
 //        ByteArrayOutputStream bos = new ByteArrayOutputStream(500000);  // bos to hold preferences XML as byte array, tobi sized prefs as 186kB of text and about 2200 lines for set of preferences at INI
 //        getPrefs().exportNode(bos);
@@ -547,6 +659,57 @@ public class AEChip extends Chip2D {
 //        os.flush();  // shouldn't need to flush here
         log.fine("done writing preferences after " + (System.currentTimeMillis() - start) + " ms");
 
+    }
+
+    /**
+     * Optional pre-captured configuration snapshot owned by the recording owner
+     * (e.g. AEViewer) and set here per recording start. The default legacy path
+     * never sets this, so it always captures fresh; owners set/clear it
+     * explicitly to control snapshot lifetime and reuse across several output
+     * formats. Stored as volatile for visibility between the owner thread that
+     * captures at recording start and the thread that writes the header.
+     */
+    private volatile RecordingConfigurationSnapshot recordingConfigurationSnapshot;
+
+    /**
+     * Provide a pre-captured configuration snapshot so this chip embeds the same
+     * frozen object in upcoming recording output without recapturing or rereading
+     * mutable preferences. Pass {@code null} to clear. The snapshot stays set
+     * (until cleared) so a recording owner can reuse one capture across several
+     * output formats; the recording owner is responsible for clearing it after a
+     * recording session so a later session does not silently reuse a stale
+     * snapshot.
+     *
+     * @param snapshot the snapshot to use for the next header, or {@code null} to
+     * clear and fall back to on-demand capture
+     */
+    public void setRecordingConfigurationSnapshot(RecordingConfigurationSnapshot snapshot) {
+        this.recordingConfigurationSnapshot = snapshot;
+    }
+
+    /**
+     * @return the snapshot currently set for the next header, or {@code null} if
+     * none was provided (default path captures on demand)
+     */
+    public RecordingConfigurationSnapshot getRecordingConfigurationSnapshot() {
+        return recordingConfigurationSnapshot;
+    }
+
+    /**
+     * The snapshot this chip embeds in the next recording header: the one set by
+     * the recording owner if any, otherwise a fresh capture. A fresh capture
+     * flushes live bias once (via {@link #getBiasgen()}) before copying the
+     * sorted, escaped entries and is returned without being stored, so the default
+     * path never caches and each recording reflects the state at its start.
+     *
+     * @return the snapshot to write, never {@code null}
+     */
+    public RecordingConfigurationSnapshot getOrCaptureRecordingSnapshot() {
+        RecordingConfigurationSnapshot s = recordingConfigurationSnapshot;
+        if (s == null) {
+            s = RecordingConfigurationSnapshot.captureFromChip(this);
+        }
+        return s;
     }
 
     /**

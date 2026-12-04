@@ -53,7 +53,6 @@ import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
-import net.sf.jaer.event.ApsDvsEventPacket;
 import net.sf.jaer.event.EventPacket;
 import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.eventio.AEInputStream;
@@ -285,7 +284,7 @@ public class Speedo extends AbstractMotionFlow implements FrameAnnotater {
 
         String patchDispTT = "0b: Block matching display";
         setPropertyTooltip(patchDispTT, "showSliceBitMap", "enables displaying the slices' bitmap");
-        setPropertyTooltip(patchDispTT, "ppsScale", "scale of pixels per second to draw local motion vectors; global vectors are scaled up by an additional factor of " + GLOBAL_MOTION_DRAWING_SCALE);
+        setPropertyTooltip(patchDispTT, "displayVectorsPpsScale", displayVectorsPpsScaleTooltip());
         setPropertyTooltip(patchDispTT, "displayOutputVectors", "display the output motion vectors or not");
         setPropertyTooltip(patchDispTT, "displayResultHistogram", "display the output motion vectors histogram to show disribution of results for each packet. Only implemented for HammingDistance");
 
@@ -329,14 +328,8 @@ public class Speedo extends AbstractMotionFlow implements FrameAnnotater {
 //        resultAngleHistogramMax = Integer.MIN_VALUE;
         Arrays.fill(scaleResultCounts, 0);
         int minDistScale = 0;
-        // following awkward block needed to deal with DVS/DAVIS and IMU/APS events
-        // block STARTS
-        Iterator i = null;
-        if (in instanceof ApsDvsEventPacket) {
-            i = ((ApsDvsEventPacket) in).fullIterator();
-        } else {
-            i = ((EventPacket) in).inputIterator();
-        }
+        // following block needed to deal with DVS / polarity packets (APS is FramePacket, not in this stream)
+        Iterator i = ((EventPacket) in).inputIterator();
 
         nSkipped = 0;
         nProcessed = 0;
@@ -346,9 +339,6 @@ public class Speedo extends AbstractMotionFlow implements FrameAnnotater {
             if (o == null) {
                 log.warning("null event passed in, returning input packet");
                 return in;
-            }
-            if ((o instanceof ApsDvsEvent) && ((ApsDvsEvent) o).isApsData()) {
-                continue;
             }
             PolarityEvent ein = (PolarityEvent) o;
 
@@ -488,7 +478,7 @@ public class Speedo extends AbstractMotionFlow implements FrameAnnotater {
         setDisplayVectorsEnabled(true);
         setPpsScaleDisplayRelativeOFLength(true);
         setDisplayGlobalMotion(true);
-        setPpsScale(.1f);
+        setDisplayVectorsPpsScale(.1f);
         setSliceMaxValue(7);
         setRectifyPolarties(true); // rectify to better handle cases of steadicam where pan/tilt flips event polarities
         setValidPixOccupancy(.01f); // at least this fraction of pixels from each block must both have nonzero values

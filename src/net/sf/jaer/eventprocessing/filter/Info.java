@@ -18,10 +18,10 @@ import com.jogamp.opengl.glu.GLUquadric;
 
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.Help;
 import net.sf.jaer.aemonitor.AEConstants;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.EventPacket;
-import net.sf.jaer.eventio.AEFileInputStream;
 import net.sf.jaer.eventio.AEInputStream;
 import net.sf.jaer.eventprocessing.EventFilter2D;
 import net.sf.jaer.eventprocessing.FilterChain;
@@ -29,21 +29,17 @@ import net.sf.jaer.graphics.AEViewer;
 import net.sf.jaer.graphics.AbstractAEPlayer;
 import net.sf.jaer.graphics.FrameAnnotater;
 import net.sf.jaer.util.EngineeringFormat;
+import net.sf.jaer.util.TimestampSpread;
 import net.sf.jaer.util.TobiLogger;
 
 import java.awt.Color;
-import java.awt.Insets;
-import java.awt.geom.Rectangle2D;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Iterator;
 import net.sf.jaer.Preferred;
-import net.sf.jaer.event.ApsDvsEvent;
-import net.sf.jaer.event.ApsDvsEventPacket;
 import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.event.PolarityEvent.Polarity;
@@ -61,6 +57,44 @@ import org.apache.commons.math3.stat.descriptive.DescriptiveStatistics;
  * @author tobi
  */
 @Description("Adds useful information annotation to the display, e.g. date/time/event rate")
+@Help("""
+<html>
+<body>
+<h2>Info</h2>
+<p>Overlays a <b>clock</b>, <b>event rate</b>, accumulated counts, packet timestamp stats,
+and optional sparsity on the AEViewer display. It does not change the event stream except
+through its enclosed ROI filter (used only for rate measurement).</p>
+<hr>
+<h3>Time</h3>
+<ul>
+<li><code>analogClock</code> / <code>digitalClock</code> &mdash; analog face and/or
+<code>HH:mm:ss.SSS</code> time.</li>
+<li><code>localTime</code> &mdash; absolute wall-clock (file start + timestamps) vs
+elapsed timestamp time from the recording start.</li>
+<li><code>ignoreTimeZone</code> &mdash; show this computer's zone instead of the
+recording site zone (from the filename offset or AEDAT-4 <code>jAERRecording</code>).</li>
+<li><code>doResetTime</code> &mdash; zero the stopwatch on the next packet;
+<code>resetTimeOnRewind</code> does the same on each rewind.</li>
+</ul>
+<h3>Rate and counts</h3>
+<ul>
+<li><code>eventRate</code> &mdash; filtered average rate; scale the bar with
+<code>eventRateScaleMax</code>. <code>eventRatePerPixel</code> shows rate per selected pixel.</li>
+<li>Expand the enclosed <code>TypedEventRateEstimator</code> and enable
+<code>measureIndividualTypesEnabled</code> for separate ON/OFF rates.</li>
+<li><code>showRateTrace</code> &mdash; history graph of rate over the file (capped by
+<code>maxSamples</code>).</li>
+<li><code>showAccumulatedEventCount</code> &mdash; DVS / APS / IMU counts since last reset
+or rewind (useful after Mark in a recording).</li>
+<li><code>showPacketTimestampStats</code> &mdash; events, unique timestamps, min &Delta;t, span
+of the displayed packet (after upstream filters).</li>
+</ul>
+<p>The enclosed <code>XYTypeFilter</code> can restrict which pixels contribute to the rate;
+clear its selection if the rate looks too low. Enable <code>logStatistics</code> to write a CSV
+in the user home folder.</p>
+</body>
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 public class Info extends EventFilter2D implements FrameAnnotater, PropertyChangeListener {
 
@@ -113,10 +147,13 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
     @Preferred
     private boolean showAccumulatedEventCount = getBoolean("showAccumulatedEventCount", true);
     @Preferred
+    private boolean showPacketTimestampStats = getBoolean("showPacketTimestampStats", true);
+    @Preferred
     private boolean measureSparsity = getBoolean("measureSparsity", false);
     private boolean[][] sparsityMap = null;
     private DescriptiveStatistics sparsity = null;
     private double lastSparsity = Double.NaN;
+    private TimestampSpread lastPacketTimestampSpread = TimestampSpread.EMPTY;
 
     private long accumulatedDVSEventCount = 0, accumulatedAPSSampleCount = 0, accumulatedIMUSampleCount = 0;
     private long accumulatedDVSOnEventCount = 0, accumulatedDVSOffEventCount = 0;
@@ -127,6 +164,8 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
 
     @Preferred
     private int fontSize = getInt("fontSize", 8);
+    /** Vertical step between stacked overlay lines, as a multiple of {@link DrawGL#lineHeight}. */
+    private static final float OVERLAY_LINE_SPACING = 1.4f;
 
     public Info(AEChip chip) {
         super(chip);
@@ -144,9 +183,8 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
         setPropertyTooltip(time, "digitalClock", "show digital clock; includes timezone as last component of time (e.g. -0800) if availble from file or local computer");
         setPropertyTooltip(time, "analogDigitalClockScale", "scale for drawing clock");
         setPropertyTooltip(time, "date", "show date");
-        setPropertyTooltip(time, "localTime", "enable to show absolute time, disable to show timestmp time (usually relative to start of recording");
-        setPropertyTooltip(time, "ignoreTimeZone", "ignore the local time zone");
-        setPropertyTooltip(time, "showTimeAsEventTimestamp", "if enabled, time will be displayed in your timezone, e.g. +1 hour in Zurich relative to GMT; if disabled, time will be displayed in GMT");
+        setPropertyTooltip(time, "localTime", "enable to show absolute time, disable to show timestamp time (usually relative to start of recording)");
+        setPropertyTooltip(time, "ignoreTimeZone", "if enabled, show this computer's time zone; if disabled, use the recording timezone from the filename or AEDAT-4 metadata");
         setPropertyTooltip(time, "timeOffsetMs", "add this time in ms to the displayed time");
         setPropertyTooltip(time, "timestampScaleFactor", "scale timestamps by this factor to account for crystal offset");
         setPropertyTooltip(rate, "eventRateScaleMax", "scale event rates to this maximum");
@@ -158,7 +196,7 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
         setPropertyTooltip(rate, "showRateTrace", "shows a historical trace of event rate");
         setPropertyTooltip(rate, "maxSamples", "maximum number of samples before clearing rate history");
         setPropertyTooltip(rate, "showAccumulatedEventCount", "Shows accumulated event count since the last reset or rewind. Use it to Mark a location in a file, and then see how many events have been recieved.");
-        setPropertyTooltip(rate, "showAccumulatedEventCount", "Shows accumulated event count since the last reset or rewind. Use it to Mark a location in a file, and then see how many events have been recieved.");
+        setPropertyTooltip(rate, "showPacketTimestampStats", "<html>Overlay statistics for the displayed event packet (after upstream filters):<br>event count, unique timestamps, min positive Δt between <b>distinct</b> timestamps (µs), and span (µs).<br>Excludes events marked filtered-out.");
         setPropertyTooltip(time, "resetTimeOnRewind", "Resets the clock with each rewind to show relative time on stopwatch.");
         setPropertyTooltip(sparsity, "measureSparsity", "Report fraction of pixels with no events in last packet.");
         setPropertyTooltip(misc, "fontSize", "Font size for rendered text; scaled for chip size in pixels to render nicely.");
@@ -207,7 +245,8 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
                 setEventRate(true);
                 String s = "statistics from Info filter logged starting at " + new Date() + " and originating from ";
                 if (chip.getAeViewer().getPlayMode() == AEViewer.PlayMode.PLAYBACK) {
-                    s = s + " file " + chip.getAeViewer().getAePlayer().getAEInputStream().getFile().toString();
+                    AEFileInputStreamInterface stream = chip.getAeViewer().getAeFileInputStream();
+                    s = s + " file " + (stream == null ? "(none)" : stream.getFile().toString());
                 } else {
                     s = s + " input during PlayMode=" + chip.getAeViewer().getPlayMode().toString();
                 }
@@ -290,7 +329,7 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
 
         private LinkedList<RateSamples> rateSamples = new LinkedList();
         private long lastTimeAdded = Long.MIN_VALUE;
-        // make following global to cover all histories for common scale for plots
+        // Per-history window limits; Info.computeRateHistoriesLimits() combines these for common plot scale
         private long startTimeMs = Long.MAX_VALUE, endTimeMs = Long.MIN_VALUE;
         private float minRate = Float.MAX_VALUE, maxRate = Float.MIN_VALUE;
 
@@ -313,23 +352,32 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
 //            log.info(String.format("added new sample with dt=%d ms and rate=%.1f Hz",dt,rate));
             lastTimeAdded = time;
             if (rateSamples.size() >= getMaxSamples()) {
-                RateSamples s = rateSamples.get(2);
-                startTimeMs = s.time;
                 rateSamples.removeFirst();
-                return;
             }
             rateSamples.add(new RateSamples(time, rate));
-            if (time < startTimeMs) {
-                startTimeMs = time;
-            }
-            if (time > endTimeMs) {
-                endTimeMs = time;
-            }
-            if (rate < minRate) {
-                minRate = rate;
-            }
-            if (rate > maxRate) {
-                maxRate = rate;
+            // Recompute from the retained window so Y scale tracks current history, not all-time peak
+            recomputeLimits();
+        }
+
+        /** Update start/end time and min/max rate from samples currently in the history window. */
+        private void recomputeLimits() {
+            startTimeMs = Long.MAX_VALUE;
+            endTimeMs = Long.MIN_VALUE;
+            minRate = Float.MAX_VALUE;
+            maxRate = Float.MIN_VALUE;
+            for (RateSamples s : rateSamples) {
+                if (s.time < startTimeMs) {
+                    startTimeMs = s.time;
+                }
+                if (s.time > endTimeMs) {
+                    endTimeMs = s.time;
+                }
+                if (s.rate < minRate) {
+                    minRate = s.rate;
+                }
+                if (s.rate > maxRate) {
+                    maxRate = s.rate;
+                }
             }
         }
 
@@ -367,11 +415,13 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
             gl.glVertex2f(x0, yorig + ysize);
             gl.glEnd();
 
+            // Common Y scale across all traces: max rate in the current history window (not all-time)
+            final float yMax = rateHistoriesMaxRate > 0 ? rateHistoriesMaxRate : 1f;
             gl.glPushMatrix();
 //            gl.glColor3f(1, 1, .8f);
             gl.glLineWidth(1.5f);
             gl.glTranslatef(0.5f, yorig, 0);
-            gl.glScalef((float) (sx - 1) / (deltaTimeUs), (ysize) / (maxRate), 1);
+            gl.glScalef((float) (sx - 1) / (deltaTimeUs), (ysize) / yMax, 1);
             gl.glBegin(GL.GL_LINE_STRIP);
             for (RateSamples s : rateSamples) {
                 gl.glVertex2f(s.time - rateHistoriesStartTimeMs, s.rate * sign);
@@ -380,7 +430,7 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
 
             gl.glPopMatrix();
             gl.glPushMatrix();
-            maxRateString = String.format("max %s eps", engFmt.format(rateHistoriesMaxRate));
+            maxRateString = String.format("max %s eps", engFmt.format(yMax));
             maxTimeString = String.format("%s s", engFmt.format((deltaTimeUs) * .001f));
 
             DrawGL.drawString(fontSize, 0, yorig + ysize * sign, 0, Color.white, maxRateString);
@@ -423,7 +473,7 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
      */
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
-        if (evt.getSource() instanceof AEFileInputStream) {
+        if (evt.getSource() instanceof AEFileInputStreamInterface) {
             if (evt.getPropertyName().equals(AEInputStream.EVENT_REWOUND)) {
                 log.info("rewind PropertyChangeEvent received by " + this + " from " + evt.getSource());
                 wrappingCorrectionMs = 0;
@@ -435,11 +485,10 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
                 }
             } else if (evt.getPropertyName().equals(AEInputStream.EVENT_WRAPPED_TIME)) {
                 increaseWrappingCorrectionOnNextPacket = true;
-                //                System.out.println("property change in Info that is wrap time event");
                 log.info("timestamp wrap event received by " + this + " from " + evt.getSource() + " oldValue=" + evt.getOldValue() + " newValue=" + evt.getNewValue() + ", wrappingCorrectionMs will increase on next packet");
             } else if (evt.getPropertyName().equals(AEInputStream.EVENT_INIT)) {
                 log.info("EVENT_INIT recieved, signaling new input stream");
-                aeFileInputStream = (AEFileInputStream) (evt.getSource());
+                aeFileInputStream = (AEFileInputStreamInterface) (evt.getSource());
                 for (RateHistory r : rateHistories.values()) {
                     r.initFromAEFileInputStream(aeFileInputStream);
                 }
@@ -449,7 +498,7 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
         } else if (evt.getSource() instanceof AEViewer) {
             if (evt.getPropertyName().equals(AEViewer.EVENT_FILEOPEN)) { // TODO don't get this because AEViewer doesn't refire event from AEPlayer and we don't get this on initial fileopen because this filter has not yet been run so we have not added ourselves to the viewer
                 // new value is file name
-                aeFileInputStream = chip.getAeViewer().getAePlayer().getAEInputStream();
+                aeFileInputStream = chip.getAeViewer().getAeFileInputStream();
                 getAbsoluteStartingTimeMsFromFile();
                 for (RateHistory r : rateHistories.values()) {
                     r.clear();
@@ -584,28 +633,8 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
                 Arrays.fill(b, false);
             }
         }
-        if (in instanceof ApsDvsEventPacket) {
-            ApsDvsEventPacket apsPkt = (ApsDvsEventPacket) in;
-            Iterator<ApsDvsEvent> i = apsPkt.fullIterator();
-            while (i.hasNext()) {
-                ApsDvsEvent e = i.next();
-                if (e.isImuSample()) {
-                    accumulatedIMUSampleCount++;
-                } else if (e.isApsData()) {
-                    accumulatedAPSSampleCount++;
-                } else if (e.isDVSEvent()) {
-                    accumulatedDVSEventCount++;
-                    if (e.getPolarity() == Polarity.On) {
-                        accumulatedDVSOnEventCount++;
-                    } else if (e.getPolarity() == Polarity.Off) {
-                        accumulatedDVSOffEventCount++;
-                    }
-                    if (measureSparsity) {
-                        sparsityMap[e.x][e.y] = true;
-                    }
-                }
-            }
-        } else if (in.getEventPrototype() instanceof PolarityEvent) {
+        // Default iterator(): DVS events only (skips filteredOut; for ApsDvsEventPacket skips APS/IMU)
+        if (in.getEventPrototype() instanceof PolarityEvent) {
             for (BasicEvent be : in) {
                 PolarityEvent e = (PolarityEvent) be;
                 accumulatedDVSEventCount++;
@@ -649,6 +678,11 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
             lastSparsity = ((double) (chip.getNumPixels() - occupiedCount)) / chip.getNumPixels();
             sparsity.addValue(lastSparsity);
         }
+        if (showPacketTimestampStats) {
+            lastPacketTimestampSpread = TimestampSpread.computeDisplayedEvents(in);
+        } else {
+            lastPacketTimestampSpread = TimestampSpread.EMPTY;
+        }
         return in;
     }
 
@@ -661,11 +695,15 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
             sparsity.clear();
         }
         lastSparsity = Double.NaN;
+        lastPacketTimestampSpread = TimestampSpread.EMPTY;
     }
 
     @Override
     public void initFilter() {
         sparsityMap = new boolean[chip.getSizeX()][chip.getSizeY()];
+        // Clear enclosed ROI so a prior XYTypeFilter selection cannot restrict Info's view.
+        // Runs before enclosed initFilters(); doEraseSelections also drops persisted multi-ROI.
+        xyTypeFilter.doEraseSelections();
     }
     GLU glu = null;
     GLUquadric wheelQuad;
@@ -674,11 +712,17 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
     public void annotate(GLAutoDrawable drawable) {
         GL2 gl = drawable.getGL().getGL2();
         drawClock(gl, clockTimeMs); // clockTimeMs is updated at the end of each packet, when the clock is displayed
-        drawEventRateBars(drawable);
-        drawAccumulatedEventCount(drawable);
+        // Stack top-left overlays from a shared Y cursor. Independent fractions of chip
+        // height (e.g. 0.82 vs 0.80) collide on large arrays (DVX 640x480) and when
+        // fontSize is increased; left-aligned DrawGL metrics also used to be empty.
+        final float lineH = DrawGL.lineHeight(fontSize);
+        float y = chip.getSizeY() * 0.95f;
         if (chip.getAeViewer() != null) {
-            drawTimeScaling(drawable, chip.getAeViewer().getTimeExpansion());
+            y = drawTimeScaling(drawable, chip.getAeViewer().getTimeExpansion(), y, lineH);
         }
+        y = drawEventRateBars(drawable, y, lineH);
+        y = drawPacketTimestampStats(drawable, y, lineH);
+        drawAccumulatedEventCount(y);
         drawRateSamples(drawable);
         if (measureSparsity && sparsity != null) {
             String s = String.format("Sparsity: last: %.2f%% mean: %.2f%% median: %.2f%% min: %.2f%% max: %.2f%% N=%d", lastSparsity * 100, sparsity.getMean() * 100, sparsity.getPercentile(50) * 100, sparsity.getMin() * 100, sparsity.getMax() * 100, sparsity.getN());
@@ -693,16 +737,15 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
                 minLen = 18 * analogDigitalClockScale,
                 secLen = 19 * analogDigitalClockScale,
                 msLen = 7 * analogDigitalClockScale;
-        ZonedDateTime zdt = null;
         Instant instant = Instant.ofEpochMilli(t);
 
-        if (localTime) {
-            zdt = ZonedDateTime.ofInstant(instant, ZoneId.systemDefault());
-        } else if (!ignoreTimeZone && aeFileInputStream != null && aeFileInputStream.getZoneId() != null) {
-            zdt = ZonedDateTime.ofInstant(instant, aeFileInputStream.getZoneId());
+        ZoneId zone;
+        if (ignoreTimeZone || aeFileInputStream == null || aeFileInputStream.getZoneId() == null) {
+            zone = ZoneId.systemDefault();
         } else {
-            zdt = ZonedDateTime.ofInstant(instant, ZoneId.of("GMT"));
+            zone = aeFileInputStream.getZoneId();
         }
+        ZonedDateTime zdt = ZonedDateTime.ofInstant(instant, zone);
         final int hour = zdt.getHour() % 12;
         final int hourofday = zdt.getHour();
 
@@ -784,32 +827,27 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
 
     }
 
-    private void drawEventRateBars(GLAutoDrawable drawable) {
+    /**
+     * @param y baseline of the first line (chip pixels from bottom)
+     * @return baseline for the next overlay below this block
+     */
+    private float drawEventRateBars(GLAutoDrawable drawable, float y, float lineH) {
         if (!isEventRate()) {
-            return;
+            return y;
         }
         GL2 gl = drawable.getGL().getGL2();
-        // positioning of rate bars depends on num types and display size
-        Insets borders = chip.getCanvas().getBorderInsets();
-
-        // get screen width in screen pixels, subtract borders in screen pixels to find width of drawn chip area in screen pixels
-        float w = drawable.getSurfaceWidth() - (2 * borders.left * chip.getCanvas().getScale());
         int ntypes = typedEventRateEstimator.getNumCellTypes();
-        final int sx = chip.getSizeX(), sy = chip.getSizeY();
-        final float yorig = .9f * sy, xpos = 0, ystep = Math.max(.03f * sy, 6), barh = .03f * sy;
+        final int sx = chip.getSizeX();
+        final float xpos = 0, ystep = lineH * OVERLAY_LINE_SPACING, barh = lineH;
 
         gl.glPushMatrix();
-        //        gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
-        //        gl.glLoadIdentity();
         gl.glColor3f(1, 1, 1);
-//        int font = GLUT.BITMAP_9_BY_15;
-//        GLUT glut = chip.getCanvas().getGlut();
         int nbars = typedEventRateEstimator.isMeasureIndividualTypesEnabled() ? ntypes : 1;
         for (int i = 0; i < nbars; i++) {
             final float totalRate = typedEventRateEstimator.getFilteredEventRate(i);
             final float perPixelRate = totalRate / this.nPixels;
-            float bary = yorig - (ystep * i);
-            String s = null;
+            float bary = y - (ystep * i);
+            String s;
             if (typedEventRateEstimator.isMeasureIndividualTypesEnabled()) {
                 s = String.format("Type %d: %8s Hz (%8s Hz/pixel) N=%d px", i,
                         engFmt.format(totalRate), engFmt.format(perPixelRate),
@@ -818,25 +856,46 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
                 s = String.format("All %d types: %8s Hz (%8s Hz/pixel) N=%d px ", ntypes,
                         engFmt.format(totalRate), engFmt.format(perPixelRate), this.nPixels);
             }
-            // get the string length in screen pixels , divide by chip array in screen pixels,
-            // and multiply by number of pixels to get string length in screen pixels.
-            Rectangle2D r = DrawGL.drawString(fontSize, xpos, bary, 0, Color.white, s);
+            DrawGL.drawString(fontSize, xpos, bary, 0, Color.white, s);
+            // Left-aligned drawString does not return width (RSS); measure once per bar.
+            float sw = DrawGL.measureStringWidth(fontSize, s);
             float rate = isEventRatePerPixel() ? perPixelRate : totalRate;
-            int sw = (int) (r.getWidth());
             gl.glRectf(xpos + sw, bary + barh, xpos + sw + ((rate * sx) / getEventRateScaleMax()), bary);
         }
         gl.glPopMatrix();
-
+        return y - (ystep * nbars);
     }
 
-    private void drawAccumulatedEventCount(GLAutoDrawable drawable) {
+    /**
+     * @param y baseline of this line
+     * @return baseline for the next overlay below this block
+     */
+    private float drawPacketTimestampStats(GLAutoDrawable drawable, float y, float lineH) {
+        if (!showPacketTimestampStats || lastPacketTimestampSpread.count <= 0) {
+            return y;
+        }
+        final TimestampSpread ts = lastPacketTimestampSpread;
+        final String s;
+        if (ts.count == 1) {
+            s = String.format("Displayed packet: 1 event, 1 timestamp");
+        } else if (ts.uniqueTs == 1) {
+            s = String.format("Displayed packet: %s events, 1 shared timestamp, span %d us",
+                    engFmt.format(ts.count), ts.spanUs);
+        } else if (ts.minStepUs <= 0) {
+            s = String.format("Displayed packet: %s events, %s unique timestamps, span %d us (no positive Δt)",
+                    engFmt.format(ts.count), engFmt.format(ts.uniqueTs), ts.spanUs);
+        } else {
+            s = String.format("Displayed packet: %s events, %s unique timestamps, min unique Δt %d us, span %d us",
+                    engFmt.format(ts.count), engFmt.format(ts.uniqueTs), ts.minStepUs, ts.spanUs);
+        }
+        DrawGL.drawString(fontSize, 0, y, 0, Color.white, s);
+        return y - lineH * OVERLAY_LINE_SPACING;
+    }
+
+    private void drawAccumulatedEventCount(float y) {
         if (!showAccumulatedEventCount) {
             return;
         }
-        GL2 gl = drawable.getGL().getGL2();
-        gl.glColor3f(1, 1, 1);
-        final int sx = chip.getSizeX(), sy = chip.getSizeY();
-        final float yorig = .7f * sy, xpos = 0;
         int n = this.nPixels;
         float cDvs = (float) accumulatedDVSEventCount;
         float cDvsOn = (float) accumulatedDVSOnEventCount;
@@ -854,7 +913,7 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
                 engFmt.format(accumulatedIMUSampleCount), engFmt.format(cImu / t));
         MultilineAnnotationTextRenderer.setFontSize(fontSize);
         MultilineAnnotationTextRenderer.setLineShiftMultiplier(1.15f); // default value is 1.15 lines
-        MultilineAnnotationTextRenderer.resetToYPositionPixels(chip.getSizeY() * .8f);
+        MultilineAnnotationTextRenderer.resetToYPositionPixels(y);
         MultilineAnnotationTextRenderer.renderMultilineString(s);
     }
 
@@ -876,17 +935,14 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
         }
     }
 
-    private void drawTimeScaling(GLAutoDrawable drawable, float timeExpansion) {
+    /**
+     * @param y baseline of this line
+     * @return baseline for the next overlay below this block
+     */
+    private float drawTimeScaling(GLAutoDrawable drawable, float timeExpansion, float y, float lineH) {
         if (!isTimeScaling()) {
-            return;
+            return y;
         }
-        final int sx = chip.getSizeX(), sy = chip.getSizeY();
-        final float yorig = .95f * sy, xpos = 0, barh = .03f * sy;
-        int h = drawable.getSurfaceHeight(), w = drawable.getSurfaceWidth();
-        GL2 gl = drawable.getGL().getGL2();
-
-        gl.glPushMatrix();
-        gl.glColor3f(1, 1, 1);
         StringBuilder s = new StringBuilder();
         if ((timeExpansion < 1) && (timeExpansion != 0)) {
             s.append('/');
@@ -895,14 +951,8 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
             s.append('x');
         }
         String s2 = String.format("Time factor: %8s", engFmt.format(timeExpansion) + s);
-        DrawGL.drawString(fontSize, 0, yorig, 0, Color.white, s2);
-        float x0 = xpos;
-        float x1 = (float) (xpos + (x0 * Math.log10(timeExpansion)));
-        float y0 = sy + barh;
-        float y1 = y0;
-        gl.glRectf(x0, y0, x1, y1);
-        gl.glPopMatrix();
-
+        DrawGL.drawString(fontSize, 0, y, 0, Color.white, s2);
+        return y - lineH * OVERLAY_LINE_SPACING;
     }
 
     public boolean isAnalogClock() {
@@ -1059,6 +1109,21 @@ public class Info extends EventFilter2D implements FrameAnnotater, PropertyChang
     public void setResetTimeOnRewind(boolean resetTimeOnRewind) {
         this.resetTimeOnRewind = resetTimeOnRewind;
         putBoolean("resetTimeOnRewind", resetTimeOnRewind);
+    }
+
+    /**
+     * @return the showPacketTimestampStats
+     */
+    public boolean isShowPacketTimestampStats() {
+        return showPacketTimestampStats;
+    }
+
+    /**
+     * @param showPacketTimestampStats the showPacketTimestampStats to set
+     */
+    public void setShowPacketTimestampStats(boolean showPacketTimestampStats) {
+        this.showPacketTimestampStats = showPacketTimestampStats;
+        putBoolean("showPacketTimestampStats", showPacketTimestampStats);
     }
 
     /**

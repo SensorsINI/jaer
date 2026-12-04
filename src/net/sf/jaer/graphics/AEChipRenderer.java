@@ -10,9 +10,15 @@ import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.swing.AbstractAction;
 import javax.swing.Action;
@@ -36,6 +42,8 @@ import net.sf.jaer.event.TypedEvent;
 import net.sf.jaer.util.EngineeringFormat;
 import net.sf.jaer.util.filter.LowpassFilter;
 import org.apache.commons.collections4.queue.CircularFifoQueue;
+import net.sf.jaer.event.PacketBundle;
+import net.sf.jaer.event.TypedDataPacket;
 
 /**
  * Superclass for classes that render DVS and other sensor/chip AEs to a memory
@@ -80,13 +88,15 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
     public enum ColorMode {
 
         GrayLevel("Each event causes linear change in brightness", .5f),
+        LeftRight("FlyEye: left events green; right events red; polarity ignored; black background (overlap/alignment)", 0),
         //        Contrast("Each event causes multiplicative change in brightness to produce logarithmic scale"),
         RedGreen("ON events are green; OFF events are red, black background", 0),
+        RedBlue("ON events are light blue; OFF events are red, black background", 0),
         //        FadingActivity("Events are accumulated (without polarity) and are faded away according to color scale", 0),
         //        SlidingWindow("Events are accumulated in overlapping windows", 0),
         ColorTime("Events are colored according to time within displayed slice, with red coding old events and green coding new events", 0f),
         GrayTime("Events are colored according to time within displayed slice, with white coding old events and black coding new events", 1f),
-        HotCode("Events counts are colored blue to red, blue=0, red=full scale", 0),
+        HotCode("Event counts colored blue→red (levels span full ramp), white at full scale", 0),
         WhiteBackground("ON events are green; OFF events are red, white background", 1), //		ComplementaryFilter("Events are reconstructed using bandpass event filter")
         ;
         public String description;
@@ -104,6 +114,16 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
 
         public float getBackgroundGrayLevel() {
             return backgroundGrayLevel;
+        }
+
+        /**
+         * {@link #LeftRight} is only offered for {@link ch.unizh.ini.jaer.chip.flyeye.FlyEye}.
+         */
+        public boolean isAvailableFor(AEChip chip) {
+            if (this == LeftRight) {
+                return chip instanceof ch.unizh.ini.jaer.chip.flyeye.FlyEye;
+            }
+            return true;
         }
     };
 
@@ -170,15 +190,38 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
      */
     protected boolean subsamplingEnabled = prefs.getBoolean("ChipRenderer.subsamplingEnabled", false);
     protected float[][] timeColors;
+    /**
+     * HotCode color LUT: blue→red hue sweep. Distinct from {@link #timeColors}
+     * so ColorTime is unchanged. Full-scale white is applied in {@link #setHotCodeColor},
+     * which also remaps counts by {@code colorScale} so discrete event levels span the full ramp.
+     */
+    protected float[][] hotCodeColors;
+    /**
+     * White mix added to R and G for {@link ColorMode#RedBlue} ON (blue) events,
+     * so blue is more visible on a dark background (pure blue is perceptually dim).
+     */
+    protected static final float RED_BLUE_BLUE_WHITE_MIX = 0.30f;
+    /**
+     * Per-pixel event count (0–1) for {@link ColorMode#HotCode} on RGB pixmaps
+     * that have no alpha channel (unlike {@link DavisRenderer}).
+     */
+    protected float[] eventCountMap;
     protected int specialCount = 0;
 
     private EngineeringFormat fmt = new EngineeringFormat();
 
     
     // number of packets to skip over rendering, used to speed up real time processing
+    private static final String PREF_SKIP_PACKETS_RENDERING_MAX = "AEViewer.skipPacketsRenderingNumberMax";
+    private static final String PREF_ADAPTIVE_RENDER_SKIPPING_ENABLED = "AEViewer.adaptiveRenderSkippingEnabled";
+    /** Default ARS maximum when enabled and no preference is stored yet. */
+    public static final int DEFAULT_SKIP_PACKETS_RENDERING_MAX = 10;
+    private int configuredSkipFrameRenderingNumberMax;
     private int skipFrameRenderingNumberMax, skipFrameRenderingNumberCurrent = 0;
     protected int skipFramesCounter = 0; // this is counter for skipping rendering cycles; set to zero to render first packet always
-            private LowpassFilter skipFrameRenderingLPFilter = null;
+    private LowpassFilter skipFrameRenderingLPFilter = null;
+    /** Set once per ViewLoop packet when advanceSkipRenderSlot() runs; read by skipFrame() in render(). */
+    private Boolean packetRenderSkipDecision = null;
 
     
     public AEChipRenderer(AEChip chip) {
@@ -187,8 +230,11 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
             throw new Error("tried to build ChipRenderer with null chip");
         }
         setChip(chip);
+        colorModes = colorModesForChip();
+        if (colorMode == null || !colorMode.isAvailableFor(chip)) {
+            colorMode = ColorMode.GrayLevel;
+        }
         timeColors = new float[NUM_TIME_COLORS][3];
-        float s = 1f / NUM_TIME_COLORS;
         for (int i = 0; i < NUM_TIME_COLORS; i++) {
             int rgb = Color.HSBtoRGB((0.66f * (NUM_TIME_COLORS - i)) / NUM_TIME_COLORS, 1f, 1f);
             Color c = new Color(rgb);
@@ -198,21 +244,112 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
             timeColors[i][1] = comp[1];
             // System.out.println(String.format("%.2f %.2f %.2f",comp[0],comp[1],comp[2]));
         }
+        // HotCode LUT: pure blue (H=0.66) → pure red (H=0). Indexing by colorScale
+        // (so every discrete level is used) is done in setHotCodeColor.
+        hotCodeColors = new float[NUM_TIME_COLORS][3];
+        for (int i = 0; i < NUM_TIME_COLORS; i++) {
+            final float hue = 0.66f * (1f - ((float) i / (NUM_TIME_COLORS - 1)));
+            int rgb = Color.HSBtoRGB(hue, 1f, 1f);
+            Color c = new Color(rgb);
+            float[] comp = c.getRGBColorComponents(null);
+            hotCodeColors[i][0] = comp[0];
+            hotCodeColors[i][1] = comp[1];
+            hotCodeColors[i][2] = comp[2];
+        }
         setColorScale(prefs.getInt("colorScale", 2)); // tobi changed default to 2 events full scale Apr 2013
-        skipFrameRenderingNumberMax = prefs.getInt("AEViewer.skipPacketsRenderingNumberMax", 0);
+        final int legacyMax = prefs.getInt(PREF_SKIP_PACKETS_RENDERING_MAX,
+                prefs.getInt("skipPacketsRenderingNumberMax", 0));
+        configuredSkipFrameRenderingNumberMax = legacyMax > 0
+                ? legacyMax : DEFAULT_SKIP_PACKETS_RENDERING_MAX;
+        skipFrameRenderingNumberMax = prefs.getBoolean(
+                PREF_ADAPTIVE_RENDER_SKIPPING_ENABLED, legacyMax > 0)
+                ? configuredSkipFrameRenderingNumberMax : 0;
         slidingWindowPacketFifo = new SlidingWindowEventPacketFifo();
         updateContrastActions();
 
         colorModeMenu = contructColorModeMenu();
         getSupport().addPropertyChangeListener(this);
-        // Set grayValue from colorMode without calling setGrayValue(), which would
-        // trigger resetPixmapGrayLevel(). In subclasses like DavisRenderer, that
-        // overridden method accesses fields (textureWidth, canvas, etc.) not yet
-        // initialized, causing NPE during construction. The pixmap will be properly
-        // reset later when the subclass constructor or first render call runs.
-        if (colorMode != null) {
-            grayValue = colorMode.backgroundGrayLevel;
+        // DavisRenderer re-initializes after pixmap allocation (power-of-2 texture size).
+        if (!(this instanceof DavisRenderer)) {
+            initializeGrayLevelFromColorMode();
         }
+    }
+
+    @Override
+    public float getGrayValue() {
+        if (colorMode != null) {
+            return colorMode.getBackgroundGrayLevel();
+        }
+        return super.getGrayValue();
+    }
+
+    /**
+     * Applies {@link ColorMode#getBackgroundGrayLevel()} to grayValue and pixmap.
+     * Called from the constructor and whenever the user selects a color mode.
+     */
+    protected void initializeGrayLevelFromColorMode() {
+        if (colorMode != null) {
+            setGrayValue(colorMode.getBackgroundGrayLevel());
+        }
+    }
+
+    /**
+     * Ensures pixmap size matches the chip. Does not reset pixel values here;
+     * {@link #setGrayValue(float)} clears the histogram and must not run on every
+     * OpenGL paint or events drawn by {@link #render} are wiped before display.
+     */
+    @Override
+    public void ensurePixmapReadyForDisplay() {
+        checkPixmapAllocation();
+    }
+
+    @Override
+    protected void checkPixmapAllocation() {
+        syncSizeFromChip();
+        final int n = 3 * chip.getSizeX() * chip.getSizeY();
+        final boolean allocating = n > 0 && (pixmap == null || pixmap.capacity() != n);
+        if (allocating && colorMode != null) {
+            grayValue = colorMode.getBackgroundGrayLevel();
+        }
+        super.checkPixmapAllocation();
+    }
+
+    /**
+     * jAER 3.0: render a typed packet bundle. Default renders the first
+     * {@link EventPacket}; subclasses (e.g. DavisRenderer) also handle frames/IMU.
+     */
+    public synchronized void render(PacketBundle bundle) {
+        if (bundle == null || bundle.isEmpty()) {
+            return;
+        }
+        EventPacket polarity = bundle.getFirstPolarityPacket();
+        if (polarity == null) {
+            for (TypedDataPacket p : bundle) {
+                if (p instanceof EventPacket) {
+                    polarity = (EventPacket) p;
+                    break;
+                }
+            }
+        }
+        if (polarity != null) {
+            render(polarity);
+        }
+    }
+
+    /**
+     * Canvas column used to index the pixmap. Subclasses may tile several
+     * sensors without changing {@link BasicEvent#x}.
+     */
+    protected int displayX(BasicEvent e) {
+        return e.x;
+    }
+
+    /**
+     * Canvas row used to index the pixmap. Subclasses may tile several
+     * sensors without changing {@link BasicEvent#y}.
+     */
+    protected int displayY(BasicEvent e) {
+        return e.y;
     }
 
     /**
@@ -234,6 +371,9 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
         if (packet == null) {
             return;
         }
+        if (skipFrame()) {
+            return;
+        }
         colorContrastAdditiveStep = computeColorContrastAdditiveStep();
         this.packet = packet;
         int numEvents = packet.getSize();
@@ -244,6 +384,9 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
             }
         }
         checkPixmapAllocation();
+        if (pixmap == null) {
+            return;
+        }
         float[] f = getPixmapArray();
         float a;
         resetSelectedPixelEventCount(); // init it for this packet
@@ -252,17 +395,17 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
         if (isSlidingWindowEnabled()) {
             slidingWindowPacketFifo.add(packet);
         }
-        Collection<EventPacket> packets = isSlidingWindowEnabled() ? slidingWindowPacketFifo : Collections.singletonList(packet);
+        Iterable<EventPacket> packets = isSlidingWindowEnabled() ? slidingWindowPacketFifo : Collections.singletonList(packet);
+        preparePixmapForIncomingEvents(packet);
 
         try {
             for (EventPacket pkt : packets) {
+                if (pkt == null) {
+                    continue;
+                }
 
                 if (pkt.getNumCellTypes() > 2) {
                     checkTypeColors(pkt.getNumCellTypes());
-                    if (resetAccumulationFlag || !accumulateEnabled && !externalRenderer) {
-                        resetFrame(0);
-                        resetAccumulationFlag = false;
-                    }
                     for (Object obj : pkt) {
                         BasicEvent e = (BasicEvent) obj;
                         if (e.isSpecial()) {
@@ -270,10 +413,13 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
                             continue;
                         }
                         int type = e.getType();
-                        if ((e.x == xsel) && (e.y == ysel)) {
+                        if ((displayX(e) == xsel) && (displayY(e) == ysel)) {
                             playSpike(type);
                         }
-                        int ind = getPixMapIndex(e.x, e.y);
+                        int ind = getPixMapIndex(displayX(e), displayY(e));
+                        if (ind < 0) {
+                            continue;
+                        }
                         // float[] f = fr[e.y][e.x];
                         // setPixmapPosition(e.x, e.y);
                         float[] c = typeColorRGBComponents[type];
@@ -291,10 +437,6 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
                 } else {
                     switch (colorMode) {
                         case GrayLevel:
-                            if (resetAccumulationFlag || !accumulateEnabled && !externalRenderer) {
-                                resetFrame(getGrayValue()); // also sets grayValue
-                                resetAccumulationFlag = false;
-                            }
                             colorContrastAdditiveStep = 2f / (colorScale + 1);
                             // colorScale=1,2,3; colorContrastAdditiveStep = 1, 1/2, 1/3, 1/4, ;
                             // later type-grayValue gives -.5 or .5 for spike value, when
@@ -308,10 +450,13 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
                                     setSpecialCount(specialCount + 1); // TODO optimate special count increment
                                     continue;
                                 }
-                                if ((e.x == xsel) && (e.y == ysel)) {
+                                if ((displayX(e) == xsel) && (displayY(e) == ysel)) {
                                     playSpike(type);
                                 }
-                                int ind = getPixMapIndex(e.x, e.y);
+                                int ind = getPixMapIndex(displayX(e), displayY(e));
+                                if (ind < 0) {
+                                    continue;
+                                }
                                 a = f[ind];
                                 if (!ignorePolarity) {
                                     a += colorContrastAdditiveStep * (type - grayValue); // type-.5 = -.5 or .5; colorContrastAdditiveStep*type= -.5, .5, (cs=1) or
@@ -326,10 +471,6 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
                             }
                             break;
                         case RedGreen:
-                            if (resetAccumulationFlag || !accumulateEnabled && !externalRenderer) {
-                                resetFrame(getGrayValue());
-                                resetAccumulationFlag = false;
-                            }
                             colorContrastAdditiveStep = 1f / (colorScale); // cs=1, colorContrastAdditiveStep=1, cs=2, colorContrastAdditiveStep=.5
                             for (Object obj : pkt) {
                                 BasicEvent e = (BasicEvent) obj;
@@ -340,18 +481,45 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
                                     continue;
                                 }
                                 // System.out.println("x: " + e.x + " y:" + e.y);
-                                if ((e.x == xsel) && (e.y == ysel)) {
+                                if ((displayX(e) == xsel) && (displayY(e) == ysel)) {
                                     playSpike(type);
                                 }
-                                int ind = getPixMapIndex(e.x, e.y);
+                                int ind = getPixMapIndex(displayX(e), displayY(e));
+                                if (ind < 0) {
+                                    continue;
+                                }
                                 f[ind + type] += colorContrastAdditiveStep;
                             }
                             break;
-                        case ColorTime:
-                            if (resetAccumulationFlag || !accumulateEnabled && !externalRenderer) {
-                                resetFrame(getGrayValue());
-                                resetAccumulationFlag = false;
+                        case RedBlue:
+                            colorContrastAdditiveStep = 1f / (colorScale); // cs=1, colorContrastAdditiveStep=1, cs=2, colorContrastAdditiveStep=.5
+                            for (Object obj : pkt) {
+                                BasicEvent e = (BasicEvent) obj;
+
+                                int type = e.getType();
+                                if (e.isSpecial()) {
+                                    setSpecialCount(specialCount + 1); // TODO optimate special count increment
+                                    continue;
+                                }
+                                if ((displayX(e) == xsel) && (displayY(e) == ysel)) {
+                                    playSpike(type);
+                                }
+                                int ind = getPixMapIndex(displayX(e), displayY(e));
+                                if (ind < 0) {
+                                    continue;
+                                }
+                                // type 0=OFF -> red; type 1=ON -> lightened blue (mix white into R/G)
+                                if (type == 0) {
+                                    f[ind] += colorContrastAdditiveStep;
+                                } else {
+                                    final float white = RED_BLUE_BLUE_WHITE_MIX * colorContrastAdditiveStep;
+                                    f[ind] += white;
+                                    f[ind + 1] += white;
+                                    f[ind + 2] += colorContrastAdditiveStep;
+                                }
                             }
+                            break;
+                        case ColorTime:
                             if (numEvents == 0) {
                                 return;
                             }
@@ -366,10 +534,13 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
                                     setSpecialCount(getSpecialCount() + 1); // TODO optimate special count increment
                                     continue;
                                 }
-                                if ((e.x == xsel) && (e.y == ysel)) {
+                                if ((displayX(e) == xsel) && (displayY(e) == ysel)) {
                                     playSpike(type);
                                 }
-                                int index = getPixMapIndex(e.x, e.y);
+                                int index = getPixMapIndex(displayX(e), displayY(e));
+                                if (index < 0) {
+                                    continue;
+                                }
                                 int ind = (int) Math.floor(((NUM_TIME_COLORS - 1) * (e.timestamp - ts0)) / dt);
                                 if (ind < 0) {
                                     ind = 0;
@@ -387,13 +558,101 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
                                 }
                             }
                             break;
+                        case GrayTime: {
+                            if (numEvents == 0) {
+                                return;
+                            }
+                            final int grayTs0 = pkt.getFirstTimestamp();
+                            final float grayDt = pkt.getDurationUs();
+                            for (Object obj : pkt) {
+                                BasicEvent e = (BasicEvent) obj;
+
+                                int type = e.getType();
+                                if (e.isSpecial()) {
+                                    setSpecialCount(getSpecialCount() + 1);
+                                    continue;
+                                }
+                                if ((displayX(e) == xsel) && (displayY(e) == ysel)) {
+                                    playSpike(type);
+                                }
+                                int index = getPixMapIndex(displayX(e), displayY(e));
+                                if (index < 0) {
+                                    continue;
+                                }
+                                final float v = grayDt <= 0 ? 0.95f
+                                        : (0.95f - (0.95f * ((e.timestamp - grayTs0) / grayDt)));
+                                f[index] = v;
+                                f[index + 1] = v;
+                                f[index + 2] = v;
+                            }
+                        }
+                        break;
+                        case HotCode: {
+                            checkEventCountMapAllocation();
+                            colorContrastAdditiveStep = 1f / (colorScale);
+                            final int width = getWidth();
+                            for (Object obj : pkt) {
+                                BasicEvent e = (BasicEvent) obj;
+
+                                int type = e.getType();
+                                if (e.isSpecial()) {
+                                    setSpecialCount(specialCount + 1);
+                                    continue;
+                                }
+                                if ((displayX(e) == xsel) && (displayY(e) == ysel)) {
+                                    playSpike(type);
+                                }
+                                int index = getPixMapIndex(displayX(e), displayY(e));
+                                if (index < 0) {
+                                    continue;
+                                }
+                                final int pix = e.x + (e.y * width);
+                                float count = eventCountMap[pix] + colorContrastAdditiveStep;
+                                if (count > 1f) {
+                                    count = 1f;
+                                }
+                                eventCountMap[pix] = count;
+                                setHotCodeColor(f, index, count);
+                            }
+                        }
+                        break;
+                        case WhiteBackground:
+                            colorContrastAdditiveStep = 1f / (colorScale);
+                            for (Object obj : pkt) {
+                                BasicEvent e = (BasicEvent) obj;
+
+                                int type = e.getType();
+                                if (e.isSpecial()) {
+                                    setSpecialCount(specialCount + 1);
+                                    continue;
+                                }
+                                if ((displayX(e) == xsel) && (displayY(e) == ysel)) {
+                                    playSpike(type);
+                                }
+                                int ind = getPixMapIndex(displayX(e), displayY(e));
+                                if (ind < 0) {
+                                    continue;
+                                }
+                                if ((type != 0) || ignorePolarity) { // ON (or ignore polarity)
+                                    f[ind + 1] += colorContrastAdditiveStep; // green up
+                                    f[ind] -= colorContrastAdditiveStep;
+                                    f[ind + 2] -= colorContrastAdditiveStep;
+                                } else { // OFF
+                                    f[ind] += colorContrastAdditiveStep; // red up
+                                    f[ind + 1] -= colorContrastAdditiveStep;
+                                    f[ind + 2] -= colorContrastAdditiveStep;
+                                }
+                            }
+                            break;
+                        case LeftRight:
+                            // DavisRenderer / FlyEyeRenderer paints this mode.
+                            break;
                         default:
                             // rendering method unknown, reset to default value
                             log.warning("colorMode " + colorMode + " unknown, reset to default value 0");
                             setColorMode(ColorMode.GrayLevel);
                     }
                 }
-                fadeFrame();
             }
 
         } catch (ArrayIndexOutOfBoundsException e) {
@@ -404,7 +663,7 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
             }
         }
         pixmap.rewind();
-
+        adaptRenderSkipping();
     }
 
     /**
@@ -585,7 +844,10 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
      * @param forwards true for forwards, false for backwards
      */
     public synchronized void cycleColorMode(boolean forwards) {
-        int m = colorMode.ordinal();
+        int m = indexOfColorMode(colorMode);
+        if (m < 0) {
+            m = 0;
+        }
         if (forwards) {
             if (++m >= colorModes.length) {
                 m = 0;
@@ -596,9 +858,29 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
             }
         }
         setColorMode(colorModes[m]);
-        // method++;
-        // if (method > NUM_METHODS-1) method = 0;
-        // setColorMode(method); // store preferences
+    }
+
+    private int indexOfColorMode(ColorMode mode) {
+        for (int i = 0; i < colorModes.length; i++) {
+            if (colorModes[i] == mode) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Color modes shown in the menu and cycled with the keyboard. FlyEye-only
+     * modes are omitted for other chips.
+     */
+    protected ColorMode[] colorModesForChip() {
+        List<ColorMode> list = new ArrayList<>();
+        for (ColorMode m : ColorMode.values()) {
+            if (m.isAvailableFor(chip)) {
+                list.add(m);
+            }
+        }
+        return list.toArray(new ColorMode[0]);
     }
 
     /**
@@ -723,9 +1005,15 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
      * encoded.
      */
     public synchronized void setColorMode(ColorMode colorMode) {
+        if (colorMode == null || !colorMode.isAvailableFor(chip)) {
+            colorMode = ColorMode.GrayLevel;
+        }
         ColorMode old = this.colorMode;
         this.colorMode = colorMode;
-        colorModeButtonMap.get(colorMode).setSelected(true);
+        JMenuItem item = colorModeButtonMap.get(colorMode);
+        if (item != null) {
+            item.setSelected(true);
+        }
         prefs.put("ChipRenderer.colorMode", colorMode.name());
         log.info(this.getClass().getSimpleName() + ": colorMode=" + colorMode);
         getSupport().firePropertyChange(EVENT_COLOR_MODE_CHANGE, old, colorMode);
@@ -733,19 +1021,13 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
     }
 
     /**
-     * Shows the color mode and its properties for a short time. Intended for
-     * use after opening a new file and playing it, to remind users about the
-     * current mode.
+     * After opening a recording, show the Tab View/Playback overlay
+     * (color and accumulation method, plus c / t accelerators).
      */
     public void showRenderingModeTextOnAeViewer() {
-        if (chip.getAeViewer() != null) {
-            String s = String.format("Color Mode: %s", colorMode.toString());
-            if (fadingEnabled) {
-                s += "; " + getFadingDescription();
-            } else if (slidingWindowEnabled) {
-                s += "; " + getSlidingWindowDescription();
-            }
-            chip.getAeViewer().showActionText(s);
+        AEViewer viewer = chip.getAeViewer();
+        if (viewer != null) {
+            viewer.showViewAndPlaybackOverlay(AEViewer.FILE_OPEN_VIEW_PLAYBACK_OVERLAY_MS);
         }
     }
 
@@ -870,12 +1152,109 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
     }
 
     /**
-     * fades frame data
-     *
-     * @param fr the frame rgb data pixmap
+     * True when the pixmap should be cleared before drawing the next packet(s).
+     * Sliding window always rebuilds from the FIFO; fading and accumulation keep
+     * prior values (fading attenuates them in {@link #preparePixmapForIncomingEvents}).
+     */
+    protected boolean shouldResetPixmapBeforeRender() {
+        if (externalRenderer) {
+            return false;
+        }
+        if (resetAccumulationFlag) {
+            return true;
+        }
+        if (isSlidingWindowEnabled()) {
+            return true;
+        }
+        return !accumulateEnabled && !isFadingEnabled();
+    }
+
+    /**
+     * Resets or fades the pixmap once per render call, before events are drawn.
+     * Matches {@link DavisRenderer} behavior for pure DVS chips.
+     */
+    protected void preparePixmapForIncomingEvents(EventPacket packet) {
+        if (shouldResetPixmapBeforeRender()) {
+            final float bg = packet.getNumCellTypes() > 2 ? 0f : getGrayValue();
+            resetFrame(bg);
+            resetAccumulationFlag = false;
+        } else if (isFadingEnabled() && !isSlidingWindowEnabled()) {
+            fadeFrame();
+        }
+    }
+
+    @Override
+    synchronized public void resetFrame(float value) {
+        super.resetFrame(value);
+        resetEventCountMap();
+    }
+
+    /** Allocates {@link #eventCountMap} to match current chip size. */
+    protected void checkEventCountMapAllocation() {
+        final int n = getWidth() * getHeight();
+        if (n <= 0) {
+            return;
+        }
+        if ((eventCountMap == null) || (eventCountMap.length != n)) {
+            eventCountMap = new float[n];
+        }
+    }
+
+    /** Clears HotCode per-pixel counts (called when the pixmap is reset). */
+    protected void resetEventCountMap() {
+        if (eventCountMap != null) {
+            Arrays.fill(eventCountMap, 0f);
+        }
+    }
+
+    /**
+     * Maps a HotCode event-count fraction in [0,1] into RGB at pixmap {@code index}.
+     * Full scale (1) is white. Below that, counts are remapped by {@code colorScale} so
+     * the first event is blue and the last step before full scale is red — otherwise with
+     * moderate FS the first discrete step already skips past blue.
+     */
+    protected void setHotCodeColor(float[] map, int index, float count) {
+        if (count >= 1f) {
+            map[index] = 1f;
+            map[index + 1] = 1f;
+            map[index + 2] = 1f;
+            return;
+        }
+        // count = k/colorScale for integer event levels k.
+        // Remap so k=1 → blue (t=0) and k=colorScale-1 → red (t=1).
+        final int scale = Math.max(1, getColorScale());
+        final float t;
+        if (scale <= 2) {
+            // Only one color before white: use mid-ramp (green/yellow).
+            t = 0.5f;
+        } else {
+            float tr = (count * scale - 1f) / (scale - 2f);
+            if (tr < 0f) {
+                tr = 0f;
+            } else if (tr > 1f) {
+                tr = 1f;
+            }
+            t = tr;
+        }
+        int ind = (int) Math.floor(((NUM_TIME_COLORS - 1) * t));
+        if (ind < 0) {
+            ind = 0;
+        } else if (ind >= hotCodeColors.length) {
+            ind = hotCodeColors.length - 1;
+        }
+        map[index] = hotCodeColors[ind][0];
+        map[index + 1] = hotCodeColors[ind][1];
+        map[index + 2] = hotCodeColors[ind][2];
+    }
+
+    /**
+     * Fades frame data toward the background gray level.
      */
     protected void fadeFrame() {
-        if (!isFadingEnabled() || (chip.getAeViewer() != null && !chip.getAeViewer().isPaused())) {
+        if (!isFadingEnabled()) {
+            return;
+        }
+        if (chip.getAeViewer() != null && chip.getAeViewer().isPaused()) {
             return;
         }
         float fadeBy = computeFadingFactor();
@@ -883,7 +1262,13 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
         float[] fr = getPixmapArray();
         for (int i = 0; i < fr.length; i++) {
 
-            fr[i] = fadeToGray(fr[i], fadeBy, grayValue); //fadeBy * fr[i]);
+            fr[i] = fadeToGray(fr[i], fadeBy, grayValue);
+        }
+        // HotCode stores counts separately (no alpha channel); fade them toward 0.
+        if ((colorMode == ColorMode.HotCode) && (eventCountMap != null)) {
+            for (int i = 0; i < eventCountMap.length; i++) {
+                eventCountMap[i] *= fadeBy;
+            }
         }
     }
 
@@ -961,9 +1346,28 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
             fadingOrSlidingFrames = 64;
         }
         this.fadingOrSlidingFrames = fadingOrSlidingFrames;
-        log.info(String.format("Set fading or sliding frames to %d which multiples past frame by %.2f when fading, or renders %d past frames if slidingWindowEnabled", fadingOrSlidingFrames, computeFadingFactor(), fadingOrSlidingFrames));
+        if (isSpaceTimeRollingDisplayActive()) {
+            log.info("Space-time rolling: " + SpaceTimeRollingEventDisplayMethod.formatStatusLog((AEChip) chip, fadingOrSlidingFrames));
+        } else {
+            log.info(String.format("Set fading or sliding frames to %d which multiples past frame by %.2f when fading, or renders %d past frames if slidingWindowEnabled", fadingOrSlidingFrames, computeFadingFactor(), fadingOrSlidingFrames));
+        }
         prefs.putInt("fadingFrames", fadingOrSlidingFrames);
-        slidingWindowPacketFifo = new SlidingWindowEventPacketFifo();
+        slidingWindowPacketFifo.setWindowSize(fadingOrSlidingFrames);
+    }
+
+    private boolean isSpaceTimeRollingDisplayActive() {
+        if (chip.getCanvas() == null) {
+            return false;
+        }
+        DisplayMethod displayMethod = chip.getCanvas().getDisplayMethod();
+        return displayMethod instanceof SpaceTimeRollingEventDisplayMethod;
+    }
+
+    /**
+     * Refreshes Up/Down contrast menu labels after display method changes.
+     */
+    public void refreshContrastActionLabels() {
+        updateContrastActions();
     }
 
     /**
@@ -1055,7 +1459,10 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
     }
 
     private void updateContrastActions() {
-        if (!isFadingEnabled() && !isSlidingWindowEnabled()) {
+        if (isSpaceTimeRollingDisplayActive()) {
+            increaseContrastAction.setName("Lengthen time window");
+            decreaseContrastAction.setName("Shorten time window");
+        } else if (!isFadingEnabled() && !isSlidingWindowEnabled()) {
             increaseContrastAction.setName("Increase event contrast");
             decreaseContrastAction.setName("Decrease event contrast");
         } else if (isFadingEnabled()) {
@@ -1174,7 +1581,7 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
             putValue(ACCELERATOR_KEY,
                     javax.swing.KeyStroke.getKeyStroke(
                             java.awt.event.KeyEvent.VK_P,
-                            java.awt.event.InputEvent.CTRL_DOWN_MASK + java.awt.event.InputEvent.SHIFT_DOWN_MASK
+                            java.awt.event.InputEvent.CTRL_DOWN_MASK | java.awt.event.InputEvent.ALT_DOWN_MASK
                     )
             );
             putValue(Action.SELECTED_KEY, isSlidingWindowEnabled());
@@ -1223,7 +1630,9 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
 
         @Override
         protected void showAction() {
-            if (!isFadingEnabled() && !isSlidingWindowEnabled()) {
+            if (isSpaceTimeRollingDisplayActive()) {
+                showAction(SpaceTimeRollingEventDisplayMethod.formatStatusOverlay((AEChip) chip, getFadingOrSlidingFrames()));
+            } else if (!isFadingEnabled() && !isSlidingWindowEnabled()) {
                 showAction(String.format("Increase DVS contrast to %d events full scale", getColorScale()));
             } else if (isFadingEnabled()) {
                 showAction(String.format("Lengthen fading to %s", getFadingDescription()));
@@ -1258,7 +1667,9 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
 
         @Override
         protected void showAction() {
-            if (!isFadingEnabled() && !isSlidingWindowEnabled()) {
+            if (isSpaceTimeRollingDisplayActive()) {
+                showAction(SpaceTimeRollingEventDisplayMethod.formatStatusOverlay((AEChip) chip, getFadingOrSlidingFrames()));
+            } else if (!isFadingEnabled() && !isSlidingWindowEnabled()) {
                 showAction(String.format("Decrease DVS contrast to %d events full scale", getColorScale()));
             } else if (isFadingEnabled()) {
                 showAction(String.format("Shorten fading to %s", getFadingDescription()));
@@ -1269,52 +1680,144 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
     }
 
     /**
-     * A fifo to hold copies of recent event packets
+     * Ring buffer of {@link EventPacket} references for sliding-window rendering.
+     * <p>
+     * Each slot permanently holds one reusable {@link EventPacket} buffer (with
+     * prefilled {@link BasicEvent} objects). On each frame the live packet from
+     * the extractor is <em>not</em> stored by reference: jAER reuses the same
+     * packet and the same event object instances every frame
+     * ({@link net.sf.jaer.chip.TypedEventExtractor#out}), so
+     * {@link EventPacket#appendCopyOfEventReferences} would alias mutable
+     * objects and corrupt history on the next extract. Instead, event
+     * <em>fields</em> are copied into the slot's owned prefilled events via
+     * {@link BasicEvent#copyFrom} — the standard jAER output-packet idiom with
+     * no per-event allocation.
      *
      * @param <E> the type of events the packets hold
      */
-    protected class SlidingWindowEventPacketFifo<E extends BasicEvent> extends CircularFifoQueue<EventPacket> {
+    protected class SlidingWindowEventPacketFifo<E extends BasicEvent> implements Iterable<EventPacket> {
 
-        /**
-         * Make a new FIFO, sizing it to the sliding window number of frames
-         */
+        private EventPacket[] slots;
+        /** Index of the next slot to overwrite (oldest entry when full). */
+        private int writeIndex;
+        /** Number of valid slots, at most {@link #slots}.length. */
+        private int count;
+
         public SlidingWindowEventPacketFifo() {
-            super(fadingOrSlidingFrames);
+            setWindowSize(fadingOrSlidingFrames);
         }
 
         /**
-         * Overrides super.add() make deep copies of all events to the evicted
-         * packet from this FIFO, then puts this packet at the tail of the FIFO,
-         * to be retrieved last when rendering.
-         * <p>
-         * If the FIFO already has enough packets that one is evicted, then it
-         * is used, otherwise a new EventPacket of the correct type (EventPacket
-         * or ApsDvsEventPacket) is constructed and allocated to hold at least
-         * the number of events in the incoming packet.
-         *
-         * @param element the packet to add
-         * @return true always
+         * Resizes the window while keeping existing slot buffers (and their
+         * capacities) when possible.
          */
-        @Override
+        public void setWindowSize(int windowSize) {
+            windowSize = Math.max(1, windowSize);
+            if (slots != null && windowSize == slots.length) {
+                return;
+            }
+            final EventPacket[] newSlots = new EventPacket[windowSize];
+            if (slots != null) {
+                System.arraycopy(slots, 0, newSlots, 0, Math.min(slots.length, windowSize));
+            }
+            slots = newSlots;
+            if (writeIndex >= windowSize) {
+                writeIndex = 0;
+            }
+            count = countPopulatedSlots();
+        }
+
+        public void clear() {
+            writeIndex = 0;
+            count = 0;
+        }
+
+        /**
+         * Retains this frame in the next ring slot. The slot {@link EventPacket}
+         * reference is reused; only event fields are transferred from the live
+         * input packet.
+         */
         public boolean add(EventPacket element) {
-            EventPacket packetCopy = null;
-            if (size() >= fadingOrSlidingFrames) {
-                packetCopy = remove();
-                packetCopy.clear();
-            } else {
-                if (element.getEventClass().isAssignableFrom(ApsDvsEvent.class)) {
-                    packetCopy = new ApsDvsEventPacket(ApsDvsEvent.class);
-                } else {
-                    packetCopy = new EventPacket(element.getEventClass());
+            EventPacket slot = slots[writeIndex];
+            if (slot == null || !usesSameEventClass(slot, element)) {
+                slot = createPacketForElement(element);
+                slots[writeIndex] = slot;
+            }
+            transferEventFields(slot, element);
+            writeIndex = (writeIndex + 1) % slots.length;
+            count = countPopulatedSlots();
+            return true;
+        }
+
+        /** Slots that have been allocated at least once. */
+        private int countPopulatedSlots() {
+            if (slots == null) {
+                return 0;
+            }
+            int n = 0;
+            for (EventPacket slot : slots) {
+                if (slot != null) {
+                    n++;
                 }
             }
-            packetCopy.allocate(element.getSize());
-            for (Object e : element) {
-                packetCopy.appendCopyOfEvent((E) e);
-            }
-            return super.add(packetCopy);
+            return n;
         }
 
+        /**
+         * Copies event fields from {@code source} into {@code slot}'s prefilled
+         * event objects. Does not allocate new event instances.
+         */
+        private void transferEventFields(EventPacket slot, EventPacket source) {
+            slot.clear();
+            final int n = source.getSize();
+            if (n == 0) {
+                return;
+            }
+            slot.allocate(n);
+            final BasicEvent[] src = source.getElementData();
+            final BasicEvent[] dst = slot.getElementData();
+            for (int i = 0; i < n; i++) {
+                dst[i].copyFrom(src[i]);
+            }
+            slot.setSize(n);
+        }
+
+        private EventPacket createPacketForElement(EventPacket element) {
+            if (ApsDvsEvent.class.isAssignableFrom(element.getEventClass())) {
+                return new ApsDvsEventPacket<>(ApsDvsEvent.class);
+            }
+            return new EventPacket<>(element.getEventClass());
+        }
+
+        private boolean usesSameEventClass(EventPacket slot, EventPacket element) {
+            return slot.getEventClass() == element.getEventClass();
+        }
+
+        @Override
+        public Iterator<EventPacket> iterator() {
+            return new Iterator<EventPacket>() {
+                private int remaining = count;
+                private int index = count < slots.length ? 0 : writeIndex;
+
+                @Override
+                public boolean hasNext() {
+                    return remaining > 0;
+                }
+
+                @Override
+                public EventPacket next() {
+                    while (remaining > 0) {
+                        final EventPacket packet = slots[index];
+                        index = (index + 1) % slots.length;
+                        remaining--;
+                        if (packet != null) {
+                            return packet;
+                        }
+                    }
+                    throw new NoSuchElementException();
+                }
+            };
+        }
     }
 
 //    protected void addSlidingWindowPacket(EventPacket pkt) {
@@ -1327,67 +1830,186 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
 //    }
     
     /**
+     * Clears per-packet skip state; call at start of each ViewLoop iteration.
+     */
+    public void clearPacketRenderSkipDecision() {
+        packetRenderSkipDecision = null;
+    }
+
+    /**
+     * True when adaptive render skipping is enabled (max skip &gt; 0).
+     */
+    public boolean isAdaptiveRenderSkippingEnabled() {
+        return skipFrameRenderingNumberMax > 0;
+    }
+
+    /**
+     * True when the ViewLoop should decide skip once per packet (pure DVS and
+     * non-frame Davis display). APS frame display uses per-frame skip in
+     * updateFrameBuffer(). Playback never skips pixmap frames; ARS thins events
+     * in AEDAT-4 extract instead.
+     */
+    public boolean isPacketLevelRenderSkipping() {
+        return isAdaptiveRenderSkippingEnabled() && !isPlaybackPlayMode();
+    }
+
+    /**
+     * Advance skip state once per packet in ViewLoop. Returns true if extract
+     * and render should be skipped for this packet.
+     */
+    public boolean advanceSkipRenderSlot() {
+        if (isPlaybackPlayMode()) {
+            packetRenderSkipDecision = Boolean.FALSE;
+            return false;
+        }
+        final boolean skip = computeAndAdvanceSkipRenderSlot();
+        packetRenderSkipDecision = skip;
+        return skip;
+    }
+
+    /**
      * Skips frames if enabled in AEViewer
      *
      * @return true to skip rendering this frame
      */
     protected boolean skipFrame() {
-        if (skipFrameRenderingNumberCurrent > 0) {
-            if (skipFramesCounter-- > 0) {
-                    log.fine(String.format("Skipping rendering this frame (count=%d is positive)", skipFramesCounter));
-                    return true;
-            }
+        if (isPlaybackPlayMode()) {
+            return false;
         }
-        skipFramesCounter=skipFrameRenderingNumberCurrent;
+        if (packetRenderSkipDecision != null) {
+            return packetRenderSkipDecision;
+        }
+        return computeAndAdvanceSkipRenderSlot();
+    }
+
+    private boolean isPlaybackPlayMode() {
+        return chip.getAeViewer() != null
+                && chip.getAeViewer().getPlayMode() == AEViewer.PlayMode.PLAYBACK;
+    }
+
+    private boolean computeAndAdvanceSkipRenderSlot() {
+        if (skipFrameRenderingNumberCurrent > 0 && skipFramesCounter > 0) {
+            skipFramesCounter--;
+            return true;
+        }
+        skipFramesCounter = skipFrameRenderingNumberCurrent;
         return false;
     }
     
     
     protected boolean skipApsEvent(){
+        if (isPlaybackPlayMode()) {
+            return false;
+        }
         return skipFramesCounter>0;
     }
     
     protected void adaptRenderSkipping() {
-            if (skipFrameRenderingNumberMax==0) {
-                skipFrameRenderingNumberCurrent = 0;
-                return;
-            }
-            //  handled now by DavisRenderer internally (tobi)
-//            if ((renderer instanceof DavisRenderer) && ((DavisRenderer) renderer).isDisplayFrames()) {
-//                return; // don't skip rendering frames since this will chop frames up and corrupt them
-//            }
-            if (skipFrameRenderingLPFilter == null) {
-                skipFrameRenderingLPFilter = new LowpassFilter(AEViewer.FPS_LOWPASS_FILTER_TIMECONSTANT_MS);
-            }
-            int oldSkip = getSkipFrameRenderingNumberCurrent();
-            int newSkip = oldSkip;
-
-            final float averageFPS = chip.getAeViewer().getFrameRater().getAverageFPS();
-            final int desiredFrameRate = chip.getAeViewer().getDesiredFrameRate();
-            boolean skipMore = averageFPS < (int) (0.75f * desiredFrameRate);
-            boolean skipLess = averageFPS > (int) (0.25f * desiredFrameRate);
-            if (skipMore) {
-                newSkip = (Math.round((2 * getSkipFrameRenderingNumberCurrent()) + 1));
-                if (newSkip > getSkipFrameRenderingNumberMax()) {
-                    newSkip = getSkipFrameRenderingNumberMax();
-                }
-            } else if (skipLess) {
-                newSkip = (int) (0.5f * getSkipFrameRenderingNumberCurrent());
-                if (newSkip < 0) {
-                    newSkip = 0;
-                }
-            }
-            skipFrameRenderingNumberCurrent = Math.round(skipFrameRenderingLPFilter.filter(newSkip, (int) System.currentTimeMillis() * 1000));
-//            if (oldSkip != skipFrameRenderingNumberCurrent) {
-//                log.info("now skipping rendering " + skipFrameRenderingNumberCurrent + " packets");
-//            }
+        if (skipFrameRenderingNumberMax == 0) {
+            skipFrameRenderingNumberCurrent = 0;
+            return;
         }
+        final AEViewer viewer = chip.getAeViewer();
+        if (viewer == null || viewer.isPaused()) {
+            return;
+        }
+        // Reverse playback is for inspection; pack every event.
+        if (viewer.getPlayMode() == AEViewer.PlayMode.PLAYBACK
+                && (viewer.getAePlayer() == null || !viewer.getAePlayer().isPlayingForwards())) {
+            skipFrameRenderingNumberCurrent = 0;
+            skipFramesCounter = 0;
+            return;
+        }
+        if (skipFrameRenderingLPFilter == null) {
+            skipFrameRenderingLPFilter = new LowpassFilter(AEViewer.FPS_LOWPASS_FILTER_TIMECONSTANT_MS);
+        }
+        int oldSkip = getSkipFrameRenderingNumberCurrent();
+        int newSkip = oldSkip;
+
+        final float loopLoad = viewer.getFrameRater().getLastLoopLoad();
+        if (!viewer.getFrameRater().isPeriodFilterInitialized()) {
+            return;
+        }
+        // Use loop load only; comparing average FPS to desired FPS falsely overloads when
+        // the pipeline intentionally runs below target (e.g. 30/48 fps with low event rate).
+        final boolean overloaded = loopLoad > 1.05f;
+        final boolean underloaded = loopLoad < 0.80f;
+        if (overloaded) {
+            if (oldSkip == 0) {
+                newSkip = loopLoad > 1.5f ? 2 : 1;
+            } else {
+                newSkip = Math.round((2 * oldSkip) + 1);
+            }
+            if (newSkip > getSkipFrameRenderingNumberMax()) {
+                newSkip = getSkipFrameRenderingNumberMax();
+            }
+        } else if (underloaded) {
+            if (loopLoad < 0.35f) {
+                newSkip = 0;
+            } else if (oldSkip <= 1) {
+                newSkip = 0;
+            } else {
+                newSkip = (oldSkip + 1) / 2;
+            }
+        }
+        skipFrameRenderingNumberCurrent = Math.round(skipFrameRenderingLPFilter.filter(newSkip,
+                (int) (System.nanoTime() / 1000L)));
+        if (log.isLoggable(Level.FINE)
+                && viewer.getPlayMode() == AEViewer.PlayMode.PLAYBACK
+                && skipFrameRenderingNumberCurrent != oldSkip) {
+            log.fine(String.format("ARS adapt playback skip %d -> %d (want %d load=%.2f max=%d)",
+                    oldSkip, skipFrameRenderingNumberCurrent, newSkip, loopLoad,
+                    getSkipFrameRenderingNumberMax()));
+        }
+    }
     
         /**
      * @return the skipFrameRenderingNumberMax
      */
     public int getSkipFrameRenderingNumberMax() {
         return skipFrameRenderingNumberMax;
+    }
+
+    /**
+     * Returns the persistent ARS maximum, including while ARS is disabled.
+     */
+    public int getConfiguredSkipFrameRenderingNumberMax() {
+        return configuredSkipFrameRenderingNumberMax;
+    }
+
+    /**
+     * Changes and persists the ARS maximum without changing its enabled state.
+     */
+    public void setConfiguredSkipFrameRenderingNumberMax(int maximum) {
+        configuredSkipFrameRenderingNumberMax = Math.max(1, maximum);
+        prefs.putInt(PREF_SKIP_PACKETS_RENDERING_MAX, configuredSkipFrameRenderingNumberMax);
+        if (isAdaptiveRenderSkippingEnabled()) {
+            skipFrameRenderingNumberMax = configuredSkipFrameRenderingNumberMax;
+        }
+    }
+
+    /**
+     * Enables/disables ARS while retaining the configured maximum.
+     */
+    public void setAdaptiveRenderSkippingEnabled(boolean enabled) {
+        prefs.putBoolean(PREF_ADAPTIVE_RENDER_SKIPPING_ENABLED, enabled);
+        skipFrameRenderingNumberMax = enabled ? configuredSkipFrameRenderingNumberMax : 0;
+        if (!enabled) {
+            skipFrameRenderingNumberCurrent = 0;
+            skipFramesCounter = 0;
+        }
+    }
+
+    /**
+     * Jump skip to max so the next packets skip pixmap render (recording / overload).
+     * {@link #adaptRenderSkipping()} can lower it again if the loop is idle.
+     */
+    public void boostSkipToMaximum() {
+        if (skipFrameRenderingNumberMax <= 0) {
+            return;
+        }
+        skipFrameRenderingNumberCurrent = skipFrameRenderingNumberMax;
+        skipFramesCounter = skipFrameRenderingNumberCurrent;
     }
 
     /**
@@ -1415,8 +2037,26 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
      * @param skipFrameRenderingNumberMax the skipFrameRenderingNumberMax to set
      */
     public void setSkipFrameRenderingNumberMax(int skipFrameRenderingNumberMax) {
-        this.skipFrameRenderingNumberMax = skipFrameRenderingNumberMax;
-        prefs.putInt("skipPacketsRenderingNumberMax",skipFrameRenderingNumberMax);
+        setSkipFrameRenderingNumberMax(skipFrameRenderingNumberMax, true);
+    }
+
+    /**
+     * @param skipFrameRenderingNumberMax the skipFrameRenderingNumberMax to set
+     * @param persist when false, only changes runtime state (e.g. temporary on for recording)
+     */
+    public void setSkipFrameRenderingNumberMax(int skipFrameRenderingNumberMax, boolean persist) {
+        if (persist) {
+            if (skipFrameRenderingNumberMax > 0) {
+                configuredSkipFrameRenderingNumberMax = skipFrameRenderingNumberMax;
+                prefs.putInt(PREF_SKIP_PACKETS_RENDERING_MAX, configuredSkipFrameRenderingNumberMax);
+            }
+            prefs.putBoolean(PREF_ADAPTIVE_RENDER_SKIPPING_ENABLED, skipFrameRenderingNumberMax > 0);
+        }
+        this.skipFrameRenderingNumberMax = Math.max(0, skipFrameRenderingNumberMax);
+        if (skipFrameRenderingNumberMax == 0) {
+            skipFrameRenderingNumberCurrent = 0;
+            skipFramesCounter = 0;
+        }
     }
 
 

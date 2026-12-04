@@ -25,9 +25,12 @@ import net.sf.jaer.aemonitor.EventRaw;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.MultiCameraApsDvsEvent;
 import net.sf.jaer.event.MultiCameraEvent;
+import net.sf.jaer.hardwareinterface.CompositeHardwareInterface;
+import net.sf.jaer.hardwareinterface.HardwareInterface;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceFactory;
 import net.sf.jaer.hardwareinterface.usb.ReaderBufferControl;
+import net.sf.jaer.hardwareinterface.usb.UsbAsyncBulkReaderLifecycle;
 import net.sf.jaer.hardwareinterface.usb.cypressfx2.CypressFX2;
 import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CypressFX3;
 
@@ -49,7 +52,7 @@ from the devices owing to buffering.
  *
  * @author tobi
  */
-public class MultiCameraHardwareInterface implements AEMonitorInterface, ReaderBufferControl, PropertyChangeListener {
+public class MultiCameraHardwareInterface implements AEMonitorInterface, ReaderBufferControl, PropertyChangeListener, CompositeHardwareInterface {
 
     final static Logger log = Logger.getLogger("net.sf.jaer");  // define Logger first in case exception thrown in constructor that needs to log the error
     private PropertyChangeSupport support = new PropertyChangeSupport(this);
@@ -87,6 +90,13 @@ public class MultiCameraHardwareInterface implements AEMonitorInterface, ReaderB
             this.aemons[i] = aemons[i];
             aeFifos[i] = new AEFifo(null);
         }
+    }
+
+    @Override
+    public HardwareInterface[] getComponentInterfaces() {
+        HardwareInterface[] out = new HardwareInterface[aemons.length];
+        System.arraycopy(aemons, 0, out, 0, aemons.length);
+        return out;
     }
 
     /**
@@ -423,6 +433,37 @@ public class MultiCameraHardwareInterface implements AEMonitorInterface, ReaderB
         }
     }
 
+    @Override
+    public boolean isUsbBufferReconfigPending() {
+        if (!hasBufferControl()) {
+            return false;
+        }
+        for (AEMonitorInterface aemon : aemons) {
+            if (aemon instanceof ReaderBufferControl
+                    && ((ReaderBufferControl) aemon).isUsbBufferReconfigPending()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public UsbAsyncBulkReaderLifecycle.Status getUsbBufferConfigStatus() {
+        if (!hasBufferControl()) {
+            return null;
+        }
+        for (AEMonitorInterface aemon : aemons) {
+            if (aemon instanceof ReaderBufferControl) {
+                final UsbAsyncBulkReaderLifecycle.Status status =
+                        ((ReaderBufferControl) aemon).getUsbBufferConfigStatus();
+                if (status != null) {
+                    return status;
+                }
+            }
+        }
+        return null;
+    }
+
     /** sets both eyes to acquire events */
     public void setEventAcquisitionEnabled(boolean enable) throws HardwareInterfaceException {
 //        log.info("Stereo setEventAcquisitionEnabled="+enable);
@@ -578,7 +619,7 @@ public class MultiCameraHardwareInterface implements AEMonitorInterface, ReaderB
      * <p>
      * Setting this flag true will save substantial computation and decrease the average
      * latency, but
-     * Playback of logged data will likely not work well since there is an
+     * Playback of recorded data will likely not work well since there is an
      * integral (and natural) assumption that time increases monotonically
      * in much of jAER event processing.
      * 

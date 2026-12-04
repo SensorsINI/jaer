@@ -25,6 +25,18 @@ public interface AEMonitorInterface extends HardwareInterface{
      * .
      */
     public AEPacketRaw acquireAvailableEventsFromDriver() throws HardwareInterfaceException ;
+
+    /**
+     * jAER 3.0: acquire a typed {@link net.sf.jaer.event.PacketBundle} demuxed at the
+     * USB / hardware interface (Polarity / Frame / IMU / External). Default returns
+     * {@code null} so callers fall back to {@link #acquireAvailableEventsFromDriver()}
+     * plus chip {@code extractBundle}.
+     *
+     * @return typed bundle, or {@code null} if this interface does not supply USB-level demux
+     */
+    default net.sf.jaer.event.PacketBundle acquireAvailablePacketBundle() throws HardwareInterfaceException {
+        return null;
+    }
     
 //    /** Gets available events from driver. {@link HardwareInterfaceException} is thrown if there is an error.
 //     *{@link #overrunOccurred} will be true if these was an overrun of the host driver buffers.
@@ -56,10 +68,31 @@ public interface AEMonitorInterface extends HardwareInterface{
      * @return true if there was an overrun.
      */
     public boolean overrunOccurred();
+
+    /**
+     * Data-loss state for the last {@link #acquireAvailableEventsFromDriver()}
+     * (or typed {@link #acquireAvailablePacketBundle()}) call. Sample <em>after</em>
+     * that acquire so the swapped read buffer holds this frame's flag.
+     * Default maps {@link #overrunOccurred()} to {@link DroppedDataInfo#hostBufferOverrun()}.
+     */
+    default DroppedDataInfo getDroppedDataInfo() {
+        return overrunOccurred() ? DroppedDataInfo.hostBufferOverrun() : DroppedDataInfo.none();
+    }
     
     /** Returns the size of the host buffer.
      * @return the size of the buffer in events */
     public int getAEBufferSize() ;
+
+    /**
+     * When false, {@link net.sf.jaer.aemonitor.AEPacketRawPool} still swaps and
+     * holds {@code overrunOccuredFlag}, but it does not allocate address and
+     * timestamp arrays. NRV and Prophesee USB demux store the frame in a
+     * {@link net.sf.jaer.event.PacketBundle} and leave those arrays unused.
+     * The raw kill-switch path returns true and allocates them.
+     */
+    default boolean allocatesRawEventArrays() {
+        return true;
+    }
     
     /** Sets the size in events of the host buffer. Default is AE_BUFFER_SIZE. You can set this larger if you
      *have overruns because your host processing (e.g. rendering) is taking too long.

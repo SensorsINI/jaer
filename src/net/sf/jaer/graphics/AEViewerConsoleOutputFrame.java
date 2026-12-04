@@ -179,7 +179,9 @@ public class AEViewerConsoleOutputFrame extends javax.swing.JFrame {
 
         });
 
-        Level currentLevel = log.getLevel();
+        // net.sf.jaer.level is the logger (file log can be FINE). The console window
+        // is filtered by AEViewerLoggingHandler, usually INFO.
+        Level currentLevel = AEViewerLoggingHandler.configuredConsoleLevel();
         loggingLevelMenu = new JPopupMenu("Level");
         Level[] loggingLevels = {Level.OFF, Level.SEVERE, Level.WARNING, Level.INFO, Level.FINE, Level.FINER, Level.FINEST, Level.ALL};
         ButtonGroup loggingLevelButtonGroup = new ButtonGroup();
@@ -248,6 +250,15 @@ public class AEViewerConsoleOutputFrame extends javax.swing.JFrame {
                 }
             }
         });
+    }
+
+    /** Current console document text (for issue reports). */
+    public String getText() {
+        try {
+            return doc.getText(0, doc.getLength());
+        } catch (BadLocationException e) {
+            return "";
+        }
     }
 
     public void clear() {
@@ -504,6 +515,10 @@ public class AEViewerConsoleOutputFrame extends javax.swing.JFrame {
                 public void actionPerformed(ActionEvent e) {
                     log.info(String.format("Setting logging level of logger %s to %s", log.getName(), level.getName()));
                     log.setLevel(level);
+                    Logger topLogger = Logger.getLogger("");
+                    for (java.util.logging.Handler handler : topLogger.getHandlers()) {
+                        handler.setLevel(level);
+                    }
                 }
             });
         }
