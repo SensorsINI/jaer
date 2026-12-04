@@ -40,10 +40,11 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
     /** CX3 ({@code 04b4:00f1}) and offline default. FX20 uses {@link #DEFAULT_SETTINGS_FILENAME_FX20}. */
     public static final String DEFAULT_SETTINGS_FILENAME = "S5KRC1S_300_CX3.txt";
     /**
-     * FX20 ({@code 04b4:00f0}) first-open preset. The CX3 PLL/DPHY block does not
-     * stream on this bridge, and a later file load does not recover until replug.
+     * FX20 ({@code 04b4:00f0}) first-open preset. NRV 2200 FPS script (Update 10.20)
+     * with the sensor PLL divider block left commented. The CX3 PLL/DPHY block does
+     * not stream on this bridge, and a later file load does not recover until replug.
      */
-    public static final String DEFAULT_SETTINGS_FILENAME_FX20 = "Delta_10_2000FPS.txt";
+    public static final String DEFAULT_SETTINGS_FILENAME_FX20 = "Delta10.txt";
 
     public static final int I2C_SLAVE = 0x20;
     /** EVTH MSB range bits: REF[4], ON[3], OFF[2] (SDK: CRGS Setting). */
