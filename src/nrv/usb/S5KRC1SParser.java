@@ -6,11 +6,12 @@ import java.util.logging.Logger;
  * Decodes S5KRC1S AER USB packets into jAER raw addresses and timestamps.
  * Port of PacketParser::S5KRC1SDataProcess and AnalyzeData from the NRV SDK.
  *
- * <p>NRV timestamps are absolute device time: 22-bit reference milliseconds plus
- * 10-bit sub-microsecond offset. Unlike DAVIS (15-bit timestamps plus explicit
- * wrap events in the USB stream), NRV time must be assembled in software. Internal
- * math uses {@code long} because {@code refMs * 1000} overflows signed 32-bit int
- * above ~35 minutes and the 22-bit reference rolls over about every 70 minutes.
+ * <p>NRV timestamps are absolute device time: a 22-bit reference count plus a
+ * 10-bit sub-count. Unlike DAVIS (15-bit timestamps plus explicit wrap events in
+ * the USB stream), NRV time must be assembled in software. Internal math uses
+ * {@code long} because {@code ref * 1000} overflows signed 32-bit int above ~35
+ * minutes at the nominal scale, and the 22-bit reference rolls over about every
+ * 70 minutes when one count is 1003 µs.
  *
  * <p>jAER output timestamps are {@code int} microseconds relative to {@link #timestampOriginUs},
  * starting at 0. When relative time exceeds {@link Integer#MAX_VALUE} (~2147 s), output wraps
@@ -28,8 +29,11 @@ import java.util.logging.Logger;
  *
  * <p>Hardware timestamp cadence is controlled by I2C registers
  * {@code TSTAMP_SUB_UNIT_VAL} (0x32B1:32B2) and {@code TSTAMP_REF_UNIT_VAL} (0x32B3:32B4).
- * Samsung factory presets scale SUB with output rate (e.g. 100→0x0B, 1000→0x7D); lower SUB
- * generally yields more frequent sub-timestamp packets in the USB stream.
+ * One reference count is 1003.189 µs of host time at {@code SUB=0x7D} and {@code REF=0x03E7}
+ * (FX20 Delta10, 2026-12-04). Other values change the count length as
+ * {@code (SUB+1)/126 × REF/999}. The parser scales the SDK {@code ref×1000+sub}
+ * reconstruction by that factor and by {@link #HOST_TICK_NUM}/{@link #HOST_TICK_DEN}.
+ * Lower SUB also inserts sub-timestamp packets more often.
  *
  * @see https://nrv.kr/
  */
@@ -38,10 +42,25 @@ public class S5KRC1SParser {
     public static final int WIDTH = 960;
     public static final int HEIGHT = 720;
     public static final int DEFAULT_SKIP_PERIOD_MS = 10;
-    /** 22-bit reference timestamp field (milliseconds). */
+    /** 22-bit reference timestamp field. One count is 1003.189 µs at the nominal SUB/REF below. */
     private static final long REF_MS_MASK = 0x3FFFFFL;
-    /** Microseconds added when the 22-bit reference millisecond counter wraps. */
-    private static final long REF_WRAP_US = (REF_MS_MASK + 1L) * 1000L;
+    /**
+     * {@code TSTAMP_SUB} where the SUB/REF scale is 1 (qualified 2000 FPS step).
+     * {@code TSTAMP_REF} at that point is {@link #TIMESTAMP_NOMINAL_REF}.
+     */
+    private static final int TIMESTAMP_NOMINAL_SUB = 0x7D;
+    private static final int TIMESTAMP_NOMINAL_REF = 999;
+    /** Denominator of {@code (SUB+1) × REF / ((0x7D+1) × 999)}. */
+    private static final long TIMESTAMP_SCALE_DENOM =
+            (TIMESTAMP_NOMINAL_SUB + 1L) * TIMESTAMP_NOMINAL_REF;
+    /**
+     * Host-time length of one nominal reference count, as a reduced fraction of 1000 µs.
+     * FX20 Delta10, {@code Delta10.txt}, 2026-12-04: after the SUB/REF scale, a 590 s fit of
+     * unstretched device time against {@code System.nanoTime()} was {@code device = 0.99682074 × host}
+     * (SE 0.6 ppm, no extra-ms bumps). {@code 5015947/5000000 = 1/0.99682074}.
+     */
+    private static final long HOST_TICK_NUM = 5_015_947L;
+    private static final long HOST_TICK_DEN = 5_000_000L;
     /** Full span of signed {@code int} timestamps in microseconds (~4295 s). */
     private static final long OUTPUT_INT_US_SPAN = (long) Integer.MAX_VALUE - (long) Integer.MIN_VALUE + 1L;
     private static final int SENSOR_COUNT = 2;
@@ -85,10 +104,12 @@ public class S5KRC1SParser {
     private int skipPeriodMs = DEFAULT_SKIP_PERIOD_MS;
     private boolean mirrorFlag = false;
     private boolean droppedEventsBeforeColumnAddress;
-    /** {@code TSTAMP_REF_UNIT_VAL} (0x32B3:32B4); factory presets use 0x03E7 (999). */
-    private int tstampRefUnitVal = 999;
-    /** {@code TSTAMP_SUB_UNIT_VAL} LSB (0x32B2); scales 10-bit sub fields to µs within each ref ms. */
-    private int tstampSubUnitVal = 0x7D;
+    /** Combined {@code TSTAMP_REF_UNIT_VAL} (0x32B3:32B4). Nominal {@code 0x03E7}. */
+    private int tstampRefUnitVal = TIMESTAMP_NOMINAL_REF;
+    /** Combined {@code TSTAMP_SUB_UNIT_VAL} (0x32B1:32B2). Nominal {@code 0x7D}. */
+    private int tstampSubUnitVal = TIMESTAMP_NOMINAL_SUB;
+    /** Raw reference count that produced {@link #fullTimeStampUs}, or {@code -1} if none. */
+    private final long[] fullRefCount = new long[SENSOR_COUNT];
     /**
      * Absolute device time (µs) subtracted from output; jAER time 0 = this value.
      * Negative after a sensor-clock restart that keeps output continuous, so unset is
@@ -183,6 +204,7 @@ public class S5KRC1SParser {
             refTimeStampMs[i] = 0;
             refWrapUs[i] = 0;
             fullTimeStampUs[i] = 0;
+            fullRefCount[i] = -1;
         }
         frameStartTimeMs = 0;
         NRVTrace.logTimingResync(regAddr, reason, savedOrigin, savedLastOut, savedPosX0);
@@ -202,6 +224,7 @@ public class S5KRC1SParser {
             refTimeStampMs[i] = 0;
             refWrapUs[i] = 0;
             fullTimeStampUs[i] = 0;
+            fullRefCount[i] = -1;
             posX[i] = -1;
         }
         frameStartTimeMs = 0;
@@ -322,13 +345,45 @@ public class S5KRC1SParser {
     }
 
     /**
-     * Updates sub-timestamp scaling from I2C {@code TSTAMP_REF_UNIT_VAL} / {@code TSTAMP_SUB_UNIT_VAL}.
-     * Reserved for future use; the USB parser matches NRV SDK {@code PacketParser.cpp} and treats
-     * 10-bit sub fields on dedicated ref/sub packets as microseconds within each ref ms.
+     * Combined {@code TSTAMP_REF} (0x32B3:32B4) and {@code TSTAMP_SUB} (0x32B1:32B2).
+     * One raw reference count is 1003.189 µs at SUB {@code 0x7D} and REF {@code 999}.
+     * A non-positive value keeps that nominal pair.
      */
-    public void setTimestampScale(int refUnitVal, int subUnitVal) {
-        this.tstampRefUnitVal = Math.max(0, refUnitVal);
-        this.tstampSubUnitVal = Math.max(0, subUnitVal);
+    public synchronized void setTimestampScale(int refUnitVal, int subUnitVal) {
+        final int ref = refUnitVal > 0 ? refUnitVal : TIMESTAMP_NOMINAL_REF;
+        final int sub = subUnitVal > 0 ? subUnitVal : TIMESTAMP_NOMINAL_SUB;
+        if (ref == tstampRefUnitVal && sub == tstampSubUnitVal) {
+            return;
+        }
+        tstampRefUnitVal = ref;
+        tstampSubUnitVal = sub;
+        final long usPerCount = scaleTimestampUs(1000L);
+        Logger.getLogger("net.sf.jaer").info(String.format(
+                "NRV timestamp scale: SUB=%d REF=%d, one reference count = %d.%03d ms",
+                sub, ref, usPerCount / 1000L, usPerCount % 1000L));
+    }
+
+    /**
+     * SDK microseconds ({@code ref×1000+sub}) times {@code (SUB+1)/126 × REF/999},
+     * then times {@link #HOST_TICK_NUM}/{@link #HOST_TICK_DEN}.
+     * At the nominal pair the first product is 1 and one reference count is 1003.189 µs.
+     */
+    private long scaleTimestampUs(long rawUs) {
+        if (rawUs <= 0) {
+            return rawUs;
+        }
+        final long mul = (tstampSubUnitVal + 1L) * (long) tstampRefUnitVal;
+        final long den = TIMESTAMP_SCALE_DENOM;
+        final long scaled = mul == den
+                ? rawUs
+                : (rawUs / den) * mul + ((rawUs % den) * mul) / den;
+        return (scaled / HOST_TICK_DEN) * HOST_TICK_NUM
+                + ((scaled % HOST_TICK_DEN) * HOST_TICK_NUM) / HOST_TICK_DEN;
+    }
+
+    /** Microseconds represented by one full 22-bit reference cycle at the current scale. */
+    private long scaledRefCycleUs() {
+        return scaleTimestampUs((REF_MS_MASK + 1L) * 1000L);
     }
 
     /** Column packet embeds a 10-bit sub field (unused — SDK does not apply it to {@code mFullTimeStamp}). */
@@ -508,8 +563,8 @@ public class S5KRC1SParser {
         }
     }
 
-    private long absoluteRefUs(int sensorID) {
-        return refWrapUs[sensorID] + refTimeStampMs[sensorID] * 1000L;
+    private long timestampUs(int sensorID, long refCount, int subTs) {
+        return refWrapUs[sensorID] + scaleTimestampUs(refCount * 1000L + subTs);
     }
 
     private void applyReferenceTimestamp(int sensorID, long newRefMs) {
@@ -517,7 +572,7 @@ public class S5KRC1SParser {
         final long prevRefMs = refTimeStampMs[sensorID];
         boolean wrapAdded = false;
         if (prevRefMs != 0 && newRefMs < prevRefMs && (prevRefMs - newRefMs) > (REF_MS_MASK >> 1)) {
-            refWrapUs[sensorID] += REF_WRAP_US;
+            refWrapUs[sensorID] += scaledRefCycleUs();
             wrapAdded = true;
         }
         if (prevRefMs != 0 && newRefMs < prevRefMs) {
@@ -551,28 +606,28 @@ public class S5KRC1SParser {
         for (int s = 0; s < SENSOR_COUNT; s++) {
             if (s != source && fullTimeStampUs[s] < newTs) {
                 fullTimeStampUs[s] = newTs;
+                fullRefCount[s] = fullRefCount[source];
             }
         }
     }
 
     private void applySubTimestamp(int sensorID, int subTs) {
-        // Match NRV SDK PacketParser::S5KRC1SDataProcess: 10-bit sub field is µs within ref ms.
-        long newTs = absoluteRefUs(sensorID) + subTs;
+        // SDK assembles ref×1000+sub. Scale that by TSTAMP_SUB and TSTAMP_REF so one
+        // reference count matches a millisecond at SUB=0x7D, REF=999.
+        long newTs = timestampUs(sensorID, refTimeStampMs[sensorID], subTs);
         if (newTs <= fullTimeStampUs[sensorID]) {
             final long prevFullUs = fullTimeStampUs[sensorID];
-            final long prevRefMs = prevFullUs / 1000L;
-            final long currentRefBucketMs = absoluteRefUs(sensorID) / 1000L;
             boolean bumped = false;
-            if (prevRefMs == currentRefBucketMs) {
+            if (fullRefCount[sensorID] == refTimeStampMs[sensorID]) {
                 refTimeStampMs[sensorID]++;
                 extraMsBumps++;
                 bumped = true;
                 if (refTimeStampMs[sensorID] > REF_MS_MASK) {
                     refTimeStampMs[sensorID] = 0;
-                    refWrapUs[sensorID] += REF_WRAP_US;
+                    refWrapUs[sensorID] += scaledRefCycleUs();
                     NRVTrace.logRefWrappedOnSubBump(sensorID, refWrapUs[sensorID]);
                 }
-                newTs = absoluteRefUs(sensorID) + subTs;
+                newTs = timestampUs(sensorID, refTimeStampMs[sensorID], subTs);
             }
             final long dropUs = prevFullUs - newTs;
             if (dropUs >= NRVTrace.BACKWARD_REF_LOG_MIN_DROP_MS * 1000L) {
@@ -580,6 +635,7 @@ public class S5KRC1SParser {
             }
         }
         fullTimeStampUs[sensorID] = newTs;
+        fullRefCount[sensorID] = refTimeStampMs[sensorID];
         lastReconstructedUs = newTs;
         maybeReleaseTimestampHold(newTs);
         syncFullTimestampToOtherSensors(sensorID, newTs);

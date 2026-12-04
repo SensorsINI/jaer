@@ -14288,6 +14288,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 setting.setValue(value);
                 setting.setApplied(true);
             }
+            if (NRVConfig.isTimingRegister(addr)) {
+                hw.notifyTimingRegisterChanged(addr, "setnrvreg");
+            }
         }
         return String.format("wrote 20:%04X=%02X\n", addr, value);
     }

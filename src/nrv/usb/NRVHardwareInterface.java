@@ -351,7 +351,7 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
         if (chip != null && chip.getBiasgen() instanceof NRVConfig config) {
             aeReader.getParser().setTimestampScale(
                     config.getTstampRefUnitVal(),
-                    config.getTimestampSubUnit());
+                    config.getTimestampSubUnitCombined());
             aeReader.getParser().setHostTimeStretchEnabled(config.isHostTimeStretchEnabled());
         } else {
             aeReader.getParser().setHostTimeStretchEnabled(S5KRC1SParser.defaultHostTimeStretchEnabled());
