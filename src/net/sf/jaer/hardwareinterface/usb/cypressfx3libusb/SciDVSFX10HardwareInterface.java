@@ -3,7 +3,7 @@
  *
  * Hardware interface for the SciDVS-FX10 camera board: Infineon EZ-USB FX10
  * (CYUSB4014) USB controller + XC7S50 FPGA running the SciDVS logic,
- * VID 0x152A PID 0x841E.
+ * VID 0x152A PID 0x8415 (0x841E with firmware before 2026-12-04).
  */
 package net.sf.jaer.hardwareinterface.usb.cypressfx3libusb;
 
@@ -59,7 +59,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
  * <p>
  * Moving to jAER main: main has no FX10 classes; copy this class,
  * {@link SciDVSFX10WordConverter}, {@link SciDVSFX10LibcaerDecoder}, the chip
- * class {@code SciDVSFX10} and the factory line for PID 0x841E. On main the
+ * class {@code SciDVSFX10} and the factory lines for PID 0x8415 and 0x841E. On main the
  * decoder can be replaced by its {@code SciDVSGaerDecoder} (same libcaer rules)
  * fed with the converter output.
  * </p>
@@ -68,8 +68,23 @@ import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
  */
 public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 
-	/** USB product ID of the SciDVS-FX10 board (VID is the Thesycon 0x152A). */
-	static public final short PID_FX10 = (short) 0x841E;
+	/**
+	 * USB product ID of the SciDVS-FX10 board (VID is the Thesycon 0x152A). Cameras
+	 * with this ID also report a serial number string (16 hexadecimal digits).
+	 */
+	static public final short PID_FX10 = (short) 0x8415;
+
+	/**
+	 * Pre-release product ID: firmware before 2026-12-04 enumerates with it and
+	 * without a serial number. It is the DVS132S in libcaer, so it is kept only
+	 * until every camera carries the new firmware.
+	 */
+	static public final short PID_FX10_PRERELEASE = (short) 0x841E;
+
+	/** True for both product IDs of the SciDVS-FX10 board. */
+	public static boolean isFx10Pid(final short pid) {
+		return (pid == PID_FX10) || (pid == PID_FX10_PRERELEASE);
+	}
 
 	public static final byte VR_RUN_STOP = SciDVSFX10StreamControl.VR_RUN_STOP;
 	public static final byte VR_MODE_SELECT = SciDVSFX10StreamControl.VR_MODE_SELECT;

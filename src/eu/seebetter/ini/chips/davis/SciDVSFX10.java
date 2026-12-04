@@ -10,7 +10,8 @@ import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10HardwareInte
 
 /**
  * SciDVS sensor on the SciDVS-FX10 camera board (Infineon EZ-USB FX10 + XC7S50
- * FPGA running the SciDVS logic; VID 0x152A, PID 0x841E).
+ * FPGA running the SciDVS logic; VID 0x152A, PID 0x8415, or 0x841E with the
+ * pre-release firmware).
  *
  * <p>
  * The board's FPGA produces the same libcaer stream as the FX3/ECP3 SciDVS
@@ -26,7 +27,8 @@ import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10HardwareInte
 @Description("SciDVS 126x112 DVS sensor on the SciDVS-FX10 board (FX10 + FPGA)")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
 @UsbDevices({
-    @UsbDevice(vid = CypressFX3.VID, pid = SciDVSFX10HardwareInterface.PID_FX10)
+    @UsbDevice(vid = CypressFX3.VID, pid = SciDVSFX10HardwareInterface.PID_FX10),
+    @UsbDevice(vid = CypressFX3.VID, pid = SciDVSFX10HardwareInterface.PID_FX10_PRERELEASE)
 })
 public class SciDVSFX10 extends SciDVS {
 

@@ -406,7 +406,7 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             if (pid == DAViSFX3HardwareInterface.PID_FX3 || pid == DAViSFX3HardwareInterface.PID_FX2) {
                 return "Davis / SciDVS";
             }
-            if (pid == SciDVSFX10HardwareInterface.PID_FX10) {
+            if (SciDVSFX10HardwareInterface.isFx10Pid(pid)) {
                 return "SciDVS-FX10";
             }
             if (pid == SciDVSHardwareInterface.PID_FX2_GAER) {

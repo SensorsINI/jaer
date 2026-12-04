@@ -2,7 +2,11 @@
 
 jAER hardware interface for the SciDVS-FX10 camera board: Infineon EZ-USB FX10
 (CYUSB4014) USB controller + XC7S50 FPGA running the SciDVS logic (the ECP3
-logic re-hosted). VID `0x152A`, PID `0x841E`.
+logic re-hosted). VID `0x152A`, PID `0x8415` with a serial number string of 16
+hexadecimal digits (firmware from 2026-12-04). Cameras with the pre-release
+firmware enumerate as PID `0x841E` without serial number; jAER accepts both.
+`0x841E` is the DVS132S in libcaer, so it goes when every camera carries the
+new firmware.
 
 ## Classes
 
@@ -13,10 +17,10 @@ logic re-hosted). VID `0x152A`, PID `0x841E`.
 | `...cypressfx3libusb.SciDVSFX10LibcaerDecoder` | libcaer words -> jAER raw addresses, same format as `SciDVSHardwareInterface` (hardware-free) |
 | `...cypressfx3libusb.SciDVSFX10DecoderSelfTest` | offline test of converter + decoder (`main`, no USB) |
 | `...cypressfx3libusb.SciDVSFX10StreamControl` | start and stop sequences as ordered vendor requests (hardware-free) |
-| `...cypressfx3libusb.SciDVSFX10ControlSelfTest` | offline test of the request order on start, stop and every close path against a fake device, and of the chip class for PID 0x841E (`main`, no USB) |
+| `...cypressfx3libusb.SciDVSFX10ControlSelfTest` | offline test of the request order on start, stop and every close path against a fake device, and of the chip class for PID 0x8415 and 0x841E (`main`, no USB) |
 | `eu.seebetter.ini.chips.davis.SciDVSFrameModePanelSelfTest` | offline test of the Frame Mode tab (`main`, needs a display, no USB) |
 | `eu.seebetter.ini.chips.davis.SciDVSFX10` | chip class: `SciDVS` unchanged, own name/preferences |
-| `LibUsb3HardwareInterfaceFactory` | registers PID 0x841E |
+| `LibUsb3HardwareInterfaceFactory` | registers PID 0x8415 and the pre-release PID 0x841E |
 
 ## Stream
 
@@ -83,7 +87,7 @@ Config, APS Config and Bias Current Config tabs; defaults are unchanged.
 
 ```sh
 ant jar                    # JDK 25 or newer
-ant run                    # or scripts/run-jaer.sh; the SciDVSFX10 chip class is offered for PID 0x841E
+ant run                    # or scripts/run-jaer.sh; the SciDVSFX10 chip class is offered for PID 0x8415 and 0x841E
 java -cp "dist/jAER.jar:jars/*:lib/*" \
   net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSFX10DecoderSelfTest [VECTOR_DIR] [--bench]
 java -Djava.awt.headless=true -Djava.util.prefs.userRoot=/tmp/jprefs -cp "dist/jAER.jar:jars/*:lib/*" \
@@ -98,7 +102,7 @@ word 5 = mode | FPGA present bit 31 | link up bit 30).
 ## Relation to jAER main
 
 This branch contains jAER main (3.8.2) plus the FX10 classes above, the
-`@UsbDevices` entry on `SciDVSFX10`, the factory line for PID 0x841E and the
+`@UsbDevices` entry on `SciDVSFX10`, the factory lines for PID 0x8415 and 0x841E and the
 `dataEndpointAddress()` hook of `CypressFX3.AEReader` (endpoint 0x81). The
 reader uses the transfer session handling of main's `CypressFX3.AEReader`. To
 move the board to main, copy those; the decoder can be replaced by main's

@@ -4,8 +4,8 @@
  * Hardware-free test of the request order of the SciDVS-FX10 board: stream
  * start, stream stop, and the close paths of SciDVSFX10HardwareInterface
  * against a fake device that records every vendor request and every cancel of
- * the bulk reads. Also checks that USB ID 152A:841E selects the SciDVSFX10
- * chip class whatever class is stored.
+ * the bulk reads. Also checks that USB IDs 152A:8415 and 152A:841E (pre-release
+ * firmware) select the SciDVSFX10 chip class whatever class is stored.
  *
  * Run (after `ant jar`), with a private preferences root:
  *   java -Djava.awt.headless=true -Djava.util.prefs.userRoot=/tmp/jprefs -cp "dist/jAER.jar:jars/*:lib/*" \
@@ -285,21 +285,33 @@ public final class SciDVSFX10ControlSelfTest {
 		check((r.getNumBuffers() == 48) && (r.getFifoSize() == (256 * 1024)), "a new reader takes the board's transfer sizing");
 	}
 
-	// ------------------------------------------------------------ chip class for USB ID 152A:841E
+	// ------------------------------------------------------------ chip class for USB IDs 152A:8415 and 152A:841E
 
 	static void testChipClassSelection() {
-		final short vid = CypressFX3.VID, pid = SciDVSFX10HardwareInterface.PID_FX10;
+		check((SciDVSFX10HardwareInterface.PID_FX10 == (short) 0x8415) && (SciDVSFX10HardwareInterface.PID_FX10_PRERELEASE == (short) 0x841E),
+			"product IDs: 0x8415, and 0x841E for the pre-release firmware");
+		check(SciDVSFX10HardwareInterface.isFx10Pid((short) 0x8415) && SciDVSFX10HardwareInterface.isFx10Pid((short) 0x841E)
+			&& !SciDVSFX10HardwareInterface.isFx10Pid(DAViSFX3HardwareInterface.PID_FX3) && !SciDVSFX10HardwareInterface.isFx10Pid(SciDVSHardwareInterface.PID_FX2_GAER),
+			"isFx10Pid accepts both product IDs and no other board");
+		for (final short pid : new short[] { SciDVSFX10HardwareInterface.PID_FX10, SciDVSFX10HardwareInterface.PID_FX10_PRERELEASE }) {
+			testChipClassSelection(pid);
+		}
+	}
+
+	static void testChipClassSelection(final short pid) {
+		final short vid = CypressFX3.VID;
+		final String id = String.format("152A:%04X", pid & 0xFFFF);
 		final List<Class<? extends AEChip>> fromDefaults = LiveDeviceChipDetector.findMatches(vid, pid,
 			Arrays.asList(AEViewer.DEFAULT_CHIP_CLASS_NAMES));
 		check((fromDefaults.size() == 1) && (fromDefaults.get(0) == SciDVSFX10.class),
-			"152A:841E has exactly one chip class among the default classes: SciDVSFX10 (got " + fromDefaults + ")");
+			id + " has exactly one chip class among the default classes: SciDVSFX10 (got " + fromDefaults + ")");
 		check(LiveDeviceChipDetector.findMatches(vid, pid, Arrays.asList(DAVIS240C.class.getName())).isEmpty(),
-			"a stored viewer list naming only DAVIS240C has no match, so the default list is searched");
+			id + ": a stored viewer list naming only DAVIS240C has no match, so the default list is searched");
 		check(LiveDeviceChipDetector.declaresAnyUsbDevices(DAVIS240C.class) && !LiveDeviceChipDetector.declaresVidPid(DAVIS240C.class, vid, pid),
-			"DAVIS240C declares USB IDs but not 152A:841E: the viewer refuses to bind the camera to it");
-		check(!LiveDeviceChipDetector.declaresVidPid(SciDVS.class, vid, pid), "SciDVS (FX3 board) does not claim 152A:841E");
+			"DAVIS240C declares USB IDs but not " + id + ": the viewer refuses to bind the camera to it");
+		check(!LiveDeviceChipDetector.declaresVidPid(SciDVS.class, vid, pid), "SciDVS (FX3 board) does not claim " + id);
 		check(LiveDeviceChipDetector.detectUnique(vid, pid, Arrays.asList(DAVIS240C.class.getName(), SciDVSFX10.class.getName())) == SciDVSFX10.class,
-			"unique match with both classes in the viewer list");
+			id + ": unique match with both classes in the viewer list");
 	}
 
 	public static void main(final String[] args) throws Exception {

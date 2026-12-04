@@ -72,8 +72,10 @@ public class LibUsb3HardwareInterfaceFactory implements HardwareInterfaceFactory
         // SciDVS board with FX2 and G-AER read-out (own PID, so no ambiguity with Davis346).
         addDeviceToMap(CypressFX3.VID, SciDVSHardwareInterface.PID_FX2_GAER, SciDVSHardwareInterface.class);
 
-        // SciDVS camera on Infineon EZ-USB FX10 controller (VID 152A / PID 841E)
+        // SciDVS camera on Infineon EZ-USB FX10 controller: VID 152A / PID 8415,
+        // and PID 841E for cameras with the pre-release firmware.
         addDeviceToMap(CypressFX3.VID, SciDVSFX10HardwareInterface.PID_FX10, SciDVSFX10HardwareInterface.class);
+        addDeviceToMap(CypressFX3.VID, SciDVSFX10HardwareInterface.PID_FX10_PRERELEASE, SciDVSFX10HardwareInterface.class);
 
         addDeviceToMap(CypressFX3.VID, CochleaFX3HardwareInterface.PID_FX3, CochleaFX3HardwareInterface.class);
 
