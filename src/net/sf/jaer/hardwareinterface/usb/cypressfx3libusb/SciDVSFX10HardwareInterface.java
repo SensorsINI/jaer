@@ -8,7 +8,6 @@
 package net.sf.jaer.hardwareinterface.usb.cypressfx3libusb;
 
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 
 
 import org.usb4java.Device;
@@ -43,9 +42,19 @@ import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
  * <p>
  * Requests used: 0xBF, 0xC0, 0xC1 (only mode 3 with divider 5, and only when
  * the firmware statistics do not already report mode 3), 0xC2 (timestamp
- * reset pulse 0/2), 0xC4. Never sent: modes 0-2 (they stop the FPGA clock and
- * lose the chip configuration), other dividers, 0xB2 device reset, the dev-kit
- * emulator test-pattern writes.
+ * reset pulse 0/2), 0xC4, 0xCB (raw FPGA access, only for the chip hold 9/43
+ * and for frames off 2/4 and event readout off 1/3 on close). Never sent:
+ * modes 0-2 (they stop the FPGA clock and lose the chip configuration), other
+ * dividers, 0xB2 device reset, the dev-kit emulator test-pattern writes.
+ * </p>
+ * <p>
+ * Start and stop order ({@link SciDVSFX10StreamControl}): wide link, chip hold
+ * released, bulk reads queued, then the run request. On every path that
+ * cancels the bulk reads (viewer close, chip class change, interface close,
+ * pause for playback, buffer resize, device error, JVM shutdown) the stop
+ * request goes out first, with the reads still in flight; on the close paths
+ * frames and event readout are switched off and the chip is put in hold as
+ * well. No USB reset is issued on open or close.
  * </p>
  * <p>
  * Moving to jAER main: main has no FX10 classes; copy this class,
@@ -62,14 +71,18 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 	/** USB product ID of the SciDVS-FX10 board (VID is the Thesycon 0x152A). */
 	static public final short PID_FX10 = (short) 0x841E;
 
-	public static final byte VR_RUN_STOP = (byte) 0xC0;
-	public static final byte VR_MODE_SELECT = (byte) 0xC1;
-	public static final byte VR_STATISTICS = (byte) 0xC4;
+	public static final byte VR_RUN_STOP = SciDVSFX10StreamControl.VR_RUN_STOP;
+	public static final byte VR_MODE_SELECT = SciDVSFX10StreamControl.VR_MODE_SELECT;
+	public static final byte VR_STATISTICS = SciDVSFX10StreamControl.VR_STATISTICS;
 
 	/** Wide-link capture mode of request 0xC1. */
-	public static final int MODE_WIDE_LINK = 3;
+	public static final int MODE_WIDE_LINK = SciDVSFX10StreamControl.MODE_WIDE_LINK;
 	/** 480 MHz / 5 = 96 MHz: the FPGA needs 95-105 MHz on its clock input. */
-	public static final int CLOCK_DIVIDER = 5;
+	public static final int CLOCK_DIVIDER = SciDVSFX10StreamControl.CLOCK_DIVIDER;
+	/** Wait after a wide-link start before the statistics are read again. */
+	private static final long LINK_SETTLE_MS = 300;
+	/** Longest time the JVM shutdown waits for the stop sequence. */
+	private static final long SHUTDOWN_STOP_TIMEOUT_MS = 3000;
 	/** FPGA logic revision (6/0) of the SciDVS logic. */
 	public static final int REQUIRED_LOGIC_REVISION = 18;
 
@@ -84,6 +97,37 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 	private int usbBufferBytes = CypressFX3.prefs.getInt("SciDVSFX10.usbBufferBytes", 256 * 1024);
 
 	private boolean updatedRealClockValues = false;
+
+	/** False from a run request until the next completed stop request. */
+	volatile boolean streamStopped = true;
+	/** Set when a stop sequence got no answer at its first request: no further stop attempt until the next open. */
+	private volatile boolean controlDead = false;
+	private Thread shutdownHook = null;
+
+	/** The vendor requests of the start and stop sequences, on this device. */
+	private final SciDVSFX10StreamControl.Port usbPort = new SciDVSFX10StreamControl.Port() {
+		@Override
+		public void out(final byte request, final short value, final short index, final byte[] data)
+			throws HardwareInterfaceException {
+			if ((data == null) || (data.length == 0)) {
+				sendVendorRequest(request, value, index);
+			}
+			else {
+				sendVendorRequest(request, value, index, data);
+			}
+		}
+
+		@Override
+		public byte[] in(final byte request, final short value, final short index, final int length)
+			throws HardwareInterfaceException {
+			final ByteBuffer buf = sendVendorRequestIN(request, value, index, length);
+			final byte[] b = new byte[length];
+			for (int i = 0; i < length; i++) {
+				b[i] = buf.get(i);
+			}
+			return b;
+		}
+	};
 	public float logicClockFreq = 100.0f;
 	public float adcClockFreq = 60.0f;
 	public float usbClockFreq = 96.0f;
@@ -119,51 +163,68 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 		setSessionUsbBuffers(usbBufferBytes, usbBuffers);
 	}
 
+	/** The port the start and stop sequences use; a test replaces it with a fake device. */
+	protected SciDVSFX10StreamControl.Port controlPort() {
+		return usbPort;
+	}
+
 	/** Reads the 32-byte statistics block (request 0xC4) as 8 little-endian uint32 words. */
 	public synchronized int[] getStatistics() throws HardwareInterfaceException {
-		final ByteBuffer buf = sendVendorRequestIN(SciDVSFX10HardwareInterface.VR_STATISTICS, (short) 0, (short) 0, 32);
-		buf.order(ByteOrder.LITTLE_ENDIAN);
-		final int[] stats = new int[8];
-		for (int i = 0; i < 8; i++) {
-			stats[i] = buf.getInt(i * 4);
-		}
-		return stats;
+		return SciDVSFX10StreamControl.statistics(controlPort());
 	}
 
 	/**
 	 * Makes sure the FX10 runs the wide link, so that the FPGA has its clock
-	 * before any configuration is sent. The firmware also starts it by itself on
-	 * the first configuration request.
+	 * before any configuration or run request, and releases a chip hold left by
+	 * a previous close or by another host.
 	 */
-	private void ensureWideLink() throws HardwareInterfaceException {
-		int[] st = getStatistics();
-		final int mode = st[5] & 0xFF;
-		if (mode != SciDVSFX10HardwareInterface.MODE_WIDE_LINK) {
-			CypressFX3.log.info("SciDVSFX10: starting the wide link (mode " + mode + " -> 3, divider "
-				+ SciDVSFX10HardwareInterface.CLOCK_DIVIDER + ")");
-			sendVendorRequest(SciDVSFX10HardwareInterface.VR_MODE_SELECT, (short) SciDVSFX10HardwareInterface.MODE_WIDE_LINK,
-				(short) SciDVSFX10HardwareInterface.CLOCK_DIVIDER);
-			try {
-				Thread.sleep(300);
-			}
-			catch (final InterruptedException e) {
-				// continue
-			}
-			st = getStatistics();
+	private void ensureWideLinkAndChipReleased() throws HardwareInterfaceException {
+		SciDVSFX10StreamControl.ensureWideLink(controlPort(), CypressFX3.log, SciDVSFX10HardwareInterface.LINK_SETTLE_MS);
+		try {
+			SciDVSFX10StreamControl.releaseHold(controlPort(), CypressFX3.log);
 		}
-		final boolean fpgaPresent = (st[5] & 0x80000000) != 0;
-		final boolean linkUp = (st[5] & 0x40000000) != 0;
-		CypressFX3.log.info(String.format("SciDVSFX10: firmware statistics: mode %d, FPGA present %b, link up %b, port overflow count %d",
-			st[5] & 0xFF, fpgaPresent, linkUp, st[2]));
-		if (!fpgaPresent) {
-			throw new HardwareInterfaceException(
-				"SciDVSFX10: the firmware reports no FPGA logic (statistics word 5 bit 31 = 0); load the SciDVS FPGA image");
+		catch (final HardwareInterfaceException e) {
+			// Firmware without the raw FPGA request: it releases the hold itself at the first configuration write.
+			CypressFX3.log.warning("SciDVSFX10: chip hold state not read (" + e.getMessage() + ")");
 		}
+	}
+
+	/** True while control requests can reach the device. */
+	protected boolean canSendControl() {
+		return isOpen() && !isUsbLinkDead() && !controlDead;
+	}
+
+	/**
+	 * Stop request, to be called BEFORE the bulk reads are cancelled. Never
+	 * throws; ends at the first request that fails.
+	 *
+	 * @param quiesceChip true on close: frames off, event readout off and chip hold as well.
+	 * @return true when the stream is stopped (now or already).
+	 */
+	protected synchronized boolean stopStream(final boolean quiesceChip, final String why) {
+		if (!canSendControl()) {
+			CypressFX3.log.info("SciDVSFX10: no stop sequence on " + why + ": device not open or not answering");
+			return false;
+		}
+		if (streamStopped && !quiesceChip) {
+			return true;
+		}
+		final int steps = quiesceChip ? SciDVSFX10StreamControl.STOP_STEPS_CLOSE : SciDVSFX10StreamControl.STOP_STEPS_PAUSE;
+		final int done = SciDVSFX10StreamControl.stop(controlPort(), quiesceChip, CypressFX3.log);
+		if (done >= 1) {
+			streamStopped = true;
+		}
+		else {
+			controlDead = true; // device gone or control endpoint not answering: one attempt only
+		}
+		CypressFX3.log.info(String.format("SciDVSFX10: stop sequence on %s: %d of %d requests (stop request%s)", why, done, steps,
+			quiesceChip ? ", frames off, event readout off, chip hold" : ""));
+		return done >= 1;
 	}
 
 	@Override
 	synchronized public void sendConfiguration(final net.sf.jaer.biasgen.Biasgen biasgen) throws HardwareInterfaceException {
-		ensureWideLink();
+		ensureWideLinkAndChipReleased();
 		if ((biasgen != null) && (biasgen instanceof DavisConfig)) {
 			((DavisConfig) biasgen).sendConfiguration();
 		}
@@ -172,14 +233,23 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 	/**
 	 * Modules 3 and 9 never leave the host: the FPGA has no IMU, and module 9
 	 * is the FPGA's FX10 bridge on this board (a stray write could switch the
-	 * lanes off). USB.Run (9/0) becomes request 0xC0.
+	 * lanes off). USB.Run (9/0) becomes request 0xC0: stop always, run only
+	 * while the bulk reads are in flight (the reader start sends the run
+	 * request itself, after it has queued the reads).
 	 */
 	@Override
 	public synchronized void spiConfigSend(final short moduleAddr, final short paramAddr, final int param)
 		throws HardwareInterfaceException {
 		if (moduleAddr == CypressFX3.FPGA_USB) {
 			if (paramAddr == 0) {
-				sendVendorRequest(SciDVSFX10HardwareInterface.VR_RUN_STOP, (short) ((param != 0) ? 1 : 0), (short) 0);
+				if (param == 0) {
+					controlPort().out(SciDVSFX10HardwareInterface.VR_RUN_STOP, (short) 0, (short) 0, null);
+					streamStopped = true;
+				}
+				else if (isAeReaderTransferAlive()) {
+					controlPort().out(SciDVSFX10HardwareInterface.VR_RUN_STOP, (short) 1, (short) 0, null);
+					streamStopped = false;
+				}
 			}
 			return;
 		}
@@ -222,17 +292,178 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 	}
 
 	@Override
+	synchronized public void open() throws HardwareInterfaceException {
+		final boolean wasOpen = isOpen();
+		super.open();
+		if (!wasOpen && isOpen()) {
+			streamStopped = true;
+			controlDead = false;
+			installShutdownHook();
+		}
+	}
+
+	/**
+	 * A JVM that ends (TERM, exit) with the camera open stops the stream and
+	 * puts the chip in hold before the process releases the device.
+	 */
+	private void installShutdownHook() {
+		if (shutdownHook != null) {
+			return;
+		}
+		final Thread hook = new Thread(() -> {
+			final Thread worker = new Thread(() -> {
+				final boolean ok = stopStream(true, "JVM shutdown");
+				// The logging handlers may already be closed at this point.
+				System.err.println("SciDVSFX10: JVM shutdown stop sequence " + (ok ? "sent" : "not sent"));
+			}, "SciDVSFX10-shutdown-stop");
+			worker.setDaemon(true);
+			worker.start();
+			try {
+				worker.join(SciDVSFX10HardwareInterface.SHUTDOWN_STOP_TIMEOUT_MS);
+			}
+			catch (final InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		}, "SciDVSFX10-shutdown-hook");
+		try {
+			Runtime.getRuntime().addShutdownHook(hook);
+			shutdownHook = hook;
+		}
+		catch (final IllegalStateException | SecurityException e) {
+			CypressFX3.log.warning("SciDVSFX10: shutdown hook not installed: " + e);
+		}
+	}
+
+	private void removeShutdownHook() {
+		if (shutdownHook == null) {
+			return;
+		}
+		try {
+			Runtime.getRuntime().removeShutdownHook(shutdownHook);
+		}
+		catch (final IllegalStateException | SecurityException e) {
+			// JVM already shutting down: the hook runs or has run.
+		}
+		shutdownHook = null;
+	}
+
+	/**
+	 * Close: stop request, frames off, event readout off and chip hold while the
+	 * bulk reads are still in flight; only then the base class cancels the reads
+	 * and releases the device. No USB reset.
+	 */
+	@Override
 	synchronized public void close() {
+		final AEReader reader = getAeReader();
+		if ((reader != null) && (reader.usbTransfer == Thread.currentThread())) {
+			// The base class defers the close off the reader thread and calls close() again from there.
+			super.close();
+			return;
+		}
+		if (isOpen()) {
+			stopStream(true, "close");
+			// Already stopped: the base class must not send its own disable sequence after the reads are gone.
+			inEndpointEnabled = false;
+			removeShutdownHook();
+		}
 		updatedRealClockValues = false;
 		super.close();
 	}
 
+	/** Every cancel of the bulk reads is preceded by the stop request. */
 	@Override
-	public void startAEReader() throws HardwareInterfaceException {
-		ensureWideLink(); // one statistics read; the FPGA must be clocked before the reader reads its geometry
-		setAeReader(new Fx10AEReader(this));
-		allocateAEBuffers();
-		getAeReader().startThread();
+	public boolean stopAEReader() {
+		if (getAeReader() != null) {
+			stopStream(false, "reader stop");
+		}
+		return super.stopAEReader();
+	}
+
+	/** Buffer resize: the base class cancels and requeues the reads around these two calls. */
+	@Override
+	protected void quiesceStreamingForUsbRestart() {
+		stopStream(false, "transfer session restart");
+	}
+
+	@Override
+	protected void resumeStreamingAfterUsbRestart() {
+		try {
+			synchronized (this) {
+				SciDVSFX10StreamControl.run(controlPort());
+				streamStopped = false;
+			}
+		}
+		catch (final HardwareInterfaceException e) {
+			CypressFX3.log.warning("SciDVSFX10: stream not resumed after the transfer session restart: " + e);
+		}
+	}
+
+	/** A USB reset from the Interface menu is preceded by the stop sequence. */
+	@Override
+	public void resetUSB() {
+		stopStream(true, "USB reset");
+		super.resetUSB();
+	}
+
+	/**
+	 * Link first, chip hold released, multiplexer on. The run request is not
+	 * sent here: {@link #startAEReader()} sends it after the reads are queued.
+	 */
+	@Override
+	protected synchronized void enableINEndpoint() throws HardwareInterfaceException {
+		if (deviceHandle == null) {
+			CypressFX3.log.warning("SciDVSFX10: enableINEndpoint(): device not open");
+			return;
+		}
+		ensureWideLinkAndChipReleased();
+		spiConfigSend(CypressFX3.FPGA_MUX, (short) 3, 1); // bias generator enable
+		spiConfigSend(CypressFX3.FPGA_MUX, (short) 1, 1); // timestamps
+		spiConfigSend(CypressFX3.FPGA_MUX, (short) 0, 1); // multiplexer
+		inEndpointEnabled = true;
+	}
+
+	/**
+	 * Stop request only; chip and configuration are left as they are, so that
+	 * acquisition can be enabled again (pause for playback or a dialog).
+	 */
+	@Override
+	protected synchronized void disableINEndpoint() {
+		stopStream(false, "acquisition disable");
+		inEndpointEnabled = false;
+	}
+
+	/**
+	 * Starts the reader: wide link, chip hold released, bulk reads queued, then
+	 * the run request. A failure stops the stream and the reader again; nothing
+	 * is retried here.
+	 */
+	@Override
+	public synchronized void startAEReader() throws HardwareInterfaceException {
+		if (isAeReaderTransferAlive()) {
+			return;
+		}
+		final Fx10AEReader[] started = new Fx10AEReader[1];
+		try {
+			SciDVSFX10StreamControl.start(controlPort(), CypressFX3.log, SciDVSFX10HardwareInterface.LINK_SETTLE_MS, () -> {
+				// The FPGA is clocked here: the reader reads its geometry from it.
+				final Fx10AEReader reader = new Fx10AEReader(SciDVSFX10HardwareInterface.this);
+				setAeReader(reader);
+				started[0] = reader;
+				allocateAEBuffers();
+				reader.startThread(); // returns with the reads in flight
+			});
+			streamStopped = false;
+		}
+		catch (final HardwareInterfaceException e) {
+			CypressFX3.log.warning("SciDVSFX10: stream start failed: " + e.getMessage());
+			if (started[0] != null) {
+				SciDVSFX10StreamControl.stop(controlPort(), false, CypressFX3.log);
+				streamStopped = true;
+				started[0].stopThread();
+				setAeReader(null);
+			}
+			throw e;
+		}
 		HardwareInterfaceException.clearException();
 	}
 
