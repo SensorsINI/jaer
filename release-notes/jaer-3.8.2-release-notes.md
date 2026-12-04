@@ -1,14 +1,14 @@
 <!--
-  Draft for public jAER 3.8.1. Paste-ready once you are happy with the wording.
-  The Release workflow requires this filename (jaer-3.8.1-release-notes.md)
-  and VERSION.txt equal to 3.8.1.
+  Draft for public jAER 3.8.2. Paste-ready once you are happy with the wording.
+  The Release workflow requires this filename (jaer-3.8.2-release-notes.md)
+  and VERSION.txt equal to 3.8.2.
 
-  Download links point at tag 3.8.1. They 404 until that Release is published.
+  Download links point at tag 3.8.2. They 404 until that Release is published.
   Install steps stay the website guide.
   Image links use raw.githubusercontent.com so they render in the Release body.
   They render after these files are on master.
 
-  Shots in this draft (release-notes/3.8.1/):
+  Shots in this draft (release-notes/3.8.2/):
     unknown-delta10-camera.png
     zadig-prompt.png
     zadig-site.png
@@ -19,24 +19,24 @@
   The Davis user-friendly slider layout still wants a look on Linux.
 -->
 
-**jAER 3.8.1** follows **[3.8.0](https://github.com/SensorsINI/jaer/releases/tag/3.8.0)**. This is a bug-fix and speed release. Synchronized playback survives a sparkline drag, a repeated activity jump moves on, and cluster-tracker logging no longer drags two-camera playback down to a few frames per second. An NRV DELTA10 keeps its timestamps when you reload settings, and a camera with no Windows driver gets a WinUSB prompt. On Linux, menus and dialogs follow the desktop scale, and moving a window while a dialog is open no longer throws.
+**jAER 3.8.2** follows **[3.8.0](https://github.com/SensorsINI/jaer/releases/tag/3.8.0)**. This is a bug-fix and speed release. Synchronized playback survives a sparkline drag, a repeated activity jump moves on, and cluster-tracker logging no longer drags two-camera playback down to a few frames per second. An NRV DELTA10 keeps its timestamps when you reload settings, and a camera with no Windows driver gets a WinUSB prompt. On Linux, menus and dialogs follow the desktop scale, and moving a window while a dialog is open no longer throws. After an NVIDIA driver upgrade, jAER asks for a reboot and quits instead of dying in OpenGL startup.
 
 ## Download
 
 | You have | CPU | Download |
 |---|---|---|
-| Windows 10 / 11 | x64 | [jAER_windows-x64_3_8_1.exe](https://github.com/SensorsINI/jaer/releases/download/3.8.1/jAER_windows-x64_3_8_1.exe) |
-| macOS | Apple Silicon (M1–M4) | [jAER_macos_aarch64_3_8_1.dmg](https://github.com/SensorsINI/jaer/releases/download/3.8.1/jAER_macos_aarch64_3_8_1.dmg) |
-| macOS | Intel | [jAER_macos_3_8_1.dmg](https://github.com/SensorsINI/jaer/releases/download/3.8.1/jAER_macos_3_8_1.dmg) |
-| Linux | x64 | [jAER_unix_3_8_1.sh](https://github.com/SensorsINI/jaer/releases/download/3.8.1/jAER_unix_3_8_1.sh) |
-| Linux | x64 `.deb` | [jAER_linux-amd64_3_8_1.deb](https://github.com/SensorsINI/jaer/releases/download/3.8.1/jAER_linux-amd64_3_8_1.deb) |
-| Any OS | Sample data (~995 MB) | [jaer-sample-data.zip](https://github.com/SensorsINI/jaer/releases/download/3.8.1/jaer-sample-data.zip) ([README](https://github.com/SensorsINI/jaer/blob/master/jaerSampleData/README.md)) |
+| Windows 10 / 11 | x64 | [jAER_windows-x64_3_8_2.exe](https://github.com/SensorsINI/jaer/releases/download/3.8.2/jAER_windows-x64_3_8_2.exe) |
+| macOS | Apple Silicon (M1–M4) | [jAER_macos_aarch64_3_8_2.dmg](https://github.com/SensorsINI/jaer/releases/download/3.8.2/jAER_macos_aarch64_3_8_2.dmg) |
+| macOS | Intel | [jAER_macos_3_8_2.dmg](https://github.com/SensorsINI/jaer/releases/download/3.8.2/jAER_macos_3_8_2.dmg) |
+| Linux | x64 | [jAER_unix_3_8_2.sh](https://github.com/SensorsINI/jaer/releases/download/3.8.2/jAER_unix_3_8_2.sh) |
+| Linux | x64 `.deb` | [jAER_linux-amd64_3_8_2.deb](https://github.com/SensorsINI/jaer/releases/download/3.8.2/jAER_linux-amd64_3_8_2.deb) |
+| Any OS | Sample data (~995 MB) | [jaer-sample-data.zip](https://github.com/SensorsINI/jaer/releases/download/3.8.2/jaer-sample-data.zip) ([README](https://github.com/SensorsINI/jaer/blob/master/jaerSampleData/README.md)) |
 
-Each installer includes a bundled [Eclipse Temurin](https://adoptium.net/) JDK 25. You do not install Java yourself. GitHub lists the same files again under **Assets**. These links work after the `3.8.1` Release is published.
+Each installer includes a bundled [Eclipse Temurin](https://adoptium.net/) JDK 25. You do not install Java yourself. GitHub lists the same files again under **Assets**. These links work after the `3.8.2` Release is published.
 
 Install, update, and uninstall steps are in the **[Install Guide](https://jaerproject.org/install/)**.
 
-On Windows, `winget install SensorsINI.jAER` installs jAER from the Microsoft catalog. The catalog moves to 3.8.1 after this release is published.
+On Windows, `winget install SensorsINI.jAER` installs jAER from the Microsoft catalog. The catalog moves to 3.8.2 after this release is published.
 
 ## Playback
 
@@ -59,19 +59,20 @@ On Windows, `winget install SensorsINI.jAER` installs jAER from the Microsoft ca
 5. The shipped 2000 FPS script was adjusted to reduce flashing. [`deviceSettings/NRV/Delta_10_2200FPS.txt`](https://github.com/SensorsINI/jaer/blob/master/deviceSettings/NRV/Delta_10_2200FPS.txt) is included and streams (free-run set, PLL block left commented). ([768dc4e15](https://github.com/SensorsINI/jaer/commit/768dc4e15))
 6. On Windows, a DELTA10 with no driver shows in Device Manager as **EZ-USB FX20** (error 28) and never appears in libusb, so the old WinUSB dialog never ran. After startup, jAER asks Windows and offers the Zadig page. Choose **WinUSB**, then unplug and replug. ([c17f3029c](https://github.com/SensorsINI/jaer/commit/c17f3029c))
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.1/unknown-delta10-camera.png" alt="Device Manager with EZ-USB FX20 under Other devices and a yellow bang" width="55%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.2/unknown-delta10-camera.png" alt="Device Manager with EZ-USB FX20 under Other devices and a yellow bang" width="55%" />
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.1/zadig-prompt.png" alt="jAER dialog: Windows WinUSB driver required for an NRV DELTA10 with no driver, and a button that opens the Zadig website" width="80%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.2/zadig-prompt.png" alt="jAER dialog: Windows WinUSB driver required for an NRV DELTA10 with no driver, and a button that opens the Zadig website" width="80%" />
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.1/zadig-site.png" alt="Zadig website, with the Zadig window set to install WinUSB" width="70%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.2/zadig-site.png" alt="Zadig website, with the Zadig window set to install WinUSB" width="70%" />
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.1/delta10-winusb-correct-driver.png" alt="EZ-USB FX20 Driver tab after Zadig: provider libwdi, WinUSB 6.1.7600.16385, device listed under Universal Serial Bus devices" width="70%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.2/delta10-winusb-correct-driver.png" alt="EZ-USB FX20 Driver tab after Zadig: provider libwdi, WinUSB 6.1.7600.16385, device listed under Universal Serial Bus devices" width="70%" />
 
 ## Linux and the bias panel
 
 1. On Linux, menus and dialogs follow the desktop scale. A high-resolution screen was leaving Swing text at the 12 px Metal size, because current JDKs on X11 take the UI scale only from `GDK_SCALE`, which GNOME does not set. jAER sets the scale from the desktop before the toolkit starts. An explicit `-Dsun.java2d.uiScale` or `GDK_SCALE` is left unchanged. `-Dsun.java2d.uiScale=1` restores the old size. This was confirmed on a high-resolution Ubuntu desktop. ([1aa088346](https://github.com/SensorsINI/jaer/commit/1aa088346))
 2. Moving or closing a window on Linux while one modal dialog blocked another threw an uncaught `IllegalStateException` (`Trying to unblock window blocked by another dialog`). The first-run **New jAER release** offer is modeless, so it no longer sits in front of another startup dialog as a second modal blocker. Confirmed fixed on Linux. ([1aa088346](https://github.com/SensorsINI/jaer/commit/1aa088346))
 3. Davis **User-Friendly Controls** use the row width, and the slider captions sit under the track. The tab scrolls, and the window is kept on the screen so the lower controls stay reachable. ([87fc571d4](https://github.com/SensorsINI/jaer/commit/87fc571d4))
+4. On Linux, an apt NVIDIA upgrade can leave the old kernel module loaded while the GL libraries on disk are already the new version. OpenGL startup then fails (`Profile GL_DEFAULT is not available`, and `nvidia-smi` reports a driver/library mismatch) until reboot. jAER shows **Reboot required**, with the loaded module version and the library version, and **OK** quits. ([85ad5dba8](https://github.com/SensorsINI/jaer/commit/85ad5dba8))
 
 ## Filters and the view
 
