@@ -47,6 +47,7 @@ import net.sf.jaer.eventprocessing.EventFilter;
 import net.sf.jaer.eventprocessing.FilterChain;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 import net.sf.jaer.util.DrawGL;
+import net.sf.jaer.util.NvidiaDriverMismatch;
 import net.sf.jaer.util.StartupProfiler;
 
 import com.jogamp.opengl.GL;
@@ -327,6 +328,14 @@ public class ChipCanvas implements GLEventListener, Observer {
              * GL_VERSION: 2.1 Chromium 1.9
              * OpenGL Warning: No pincher, please call crStateSetCurrentPointers() in your SPU
              */
+        } catch (final GLException e) {
+            // apt upgraded userspace NVIDIA libraries while the old kernel module
+            // is still loaded. GLXCreateNewContext fails until reboot.
+            final NvidiaDriverMismatch.Mismatch nvidia = NvidiaDriverMismatch.detect();
+            if (nvidia != null) {
+                NvidiaDriverMismatch.showRebootDialogAndExit(nvidia);
+            }
+            throw e;
         } catch (final UnsatisfiedLinkError e) {
             e.printStackTrace();
             System.err.println("java.libary.path=" + System.getProperty("java.library.path"));
