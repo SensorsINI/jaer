@@ -988,8 +988,9 @@ public class RectangularClusterTracker extends EventFilter2D
                 // clusters.append(new Cluster(c1, c2)); // No good for cluster-class overriding!
                 Cluster cNew = createCluster(c1, c2);
                 addCluster(cNew);
-                if (isFineLoggingLevel()) {
-                    log.fine(String.format("Merged clusters \nc1=%s and\nc2=%s\nto c3=%s", c1.toString(), c2.toString(), cNew.toString()));
+                // One-event clusters are not logged. toString runs only when FINER is enabled.
+                if ((c1.getNumEvents() > 1 || c2.getNumEvents() > 1) && log.isLoggable(Level.FINER)) {
+                    log.log(Level.FINER, "Merged clusters \nc1={0} and\nc2={1}\nto c3={2}", new Object[]{c1, c2, cNew});
                 }
 
                 // System.out.println("merged "+c1+" and "+c2);
@@ -1015,11 +1016,6 @@ public class RectangularClusterTracker extends EventFilter2D
         fastClusterFinder.update(cNew);
     }
 
-    private static boolean isFineLoggingLevel() {
-        if (log.getLevel()==null) return false;
-        return log.getLevel().intValue() < Level.INFO.intValue();
-    }
-
     /**
      * Prunes out old clusters that don't have support or that should be purged
      * for some other reason.
@@ -1027,13 +1023,19 @@ public class RectangularClusterTracker extends EventFilter2D
      * @param t the timestamp of the purge operation
      */
     protected void pruneClusters(int t) {
-        if (isFineLoggingLevel()) {
-            if (!pruneList.isEmpty()) {
-                StringBuilder sb = new StringBuilder("Pruning clusters from merging:\n");
-                for (Cluster c : pruneList) {
-                    sb.append(c.toString() + "\n");
+        if (log.isLoggable(Level.FINER) && !pruneList.isEmpty()) {
+            StringBuilder sb = null;
+            for (Cluster c : pruneList) {
+                if ((c == null) || (c.getNumEvents() <= 1)) {
+                    continue;
                 }
-                log.fine(sb.toString());
+                if (sb == null) {
+                    sb = new StringBuilder("Pruning clusters from merging:\n");
+                }
+                sb.append(c).append('\n');
+            }
+            if (sb != null) {
+                log.finer(sb.toString());
             }
         }
         for (Cluster c : clusters) {
@@ -1074,8 +1076,9 @@ public class RectangularClusterTracker extends EventFilter2D
                 // it if there
                 // is something funny about the timestamps
                 pruneList.add(c);
-                if (isFineLoggingLevel()) {
-                    String reason = null;
+                // One-event clusters are not logged. Reason text and toString run only at FINER.
+                if ((c.getNumEvents() > 1) && log.isLoggable(Level.FINER)) {
+                    String reason;
                     if (t0 > t) {
                         reason = "time went backwards";
                     } else if (massTooSmall) {
@@ -1086,8 +1089,10 @@ public class RectangularClusterTracker extends EventFilter2D
                         reason = "timeSinceSupport is negative";
                     } else if (hitEdge) {
                         reason = "cluster hit edge";
+                    } else {
+                        reason = "unspecified";
                     }
-                    log.fine("pruning " + c + " because " + reason);
+                    log.log(Level.FINER, "pruning {0} because {1}", new Object[]{c, reason});
                 }
             }
             // if(t0>t1){
@@ -1122,7 +1127,7 @@ public class RectangularClusterTracker extends EventFilter2D
         // FINE after every prune. With net.sf.jaer at FINE this built toString() for every
         // cluster and flushed a line on each update. Two cameras dropped 2 s-slice playback
         // from about 40 FPS to about 6 FPS. Restore only for a short debug session.
-        // if (isFineLoggingLevel()) {
+        // if (log.isLoggable(Level.FINER)) {
         //     StringBuilder sb = new StringBuilder("after pruning, have clusters\n");
         //     for (Cluster c : clusters) {
         //         sb.append(c.toString() + "\n");
@@ -1296,7 +1301,10 @@ public class RectangularClusterTracker extends EventFilter2D
                 } else {
                     newCluster = createCluster(ev);
                 }
-                log.fine(String.format("Created %s", newCluster));
+                // Birth is one event, so this does not log a new cluster. toString runs only at FINER.
+                if (newCluster.getNumEvents() > 1) {
+                    log.log(Level.FINER, "Created {0}", newCluster);
+                }
                 addCluster(newCluster);
             }
 
