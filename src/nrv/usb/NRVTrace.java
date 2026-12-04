@@ -109,12 +109,12 @@ final class NRVTrace {
     }
 
     /**
-     * A live settings apply restarted the sensor clock. Output time continues at {@code continuedOutUs}
-     * instead of waiting for the new clock to catch {@code previousHoldUs}.
+     * A live settings apply or {@code MODE_SELECT} start restarted the sensor clock. Output time
+     * continues at {@code continuedOutUs} instead of waiting for the new clock to catch {@code previousHoldUs}.
      */
     static void logTimestampHoldReleased(long liveUs, long previousHoldUs, long continuedOutUs) {
         LOG.info(String.format(
-                "NRV settings restarted the sensor clock; released %d us timestamp hold"
+                "NRV sensor clock restarted; released %d us timestamp hold"
                         + " (liveUs=%d, output continues at %d)",
                 previousHoldUs - liveUs, liveUs, continuedOutUs));
     }

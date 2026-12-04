@@ -123,8 +123,10 @@ import org.apache.commons.io.FileUtils;
 import ch.unizh.ini.jaer.chip.flyeye.FlyEye;
 import ch.unizh.ini.jaer.chip.flyeye.FlyEyeHardwareInterface;
 import ch.unizh.ini.jaer.chip.retina.*;
+import nrv.chip.NRVConfig;
 import nrv.chip.NRVS5KRC1S;
 import nrv.usb.NRVHardwareInterface;
+import nrv.usb.NRVRegisterSetting;
 import net.sf.jaer.eventio.dsec.DsecHdf5AEInputStream;
 import prophesee.chip.PropheseeIMX636HD;
 import prophesee.usb.PropheseeHardwareInterface;
@@ -415,6 +417,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     public final String REMOTE_REWIND = "rewind";
     public final String REMOTE_SET_MARK_IN = "setmarkin";
     public final String REMOTE_SET_MARK_OUT = "setmarkout";
+    /** Load an NRV {@code .txt} register script and write it to the open camera. */
+    public final String REMOTE_LOAD_NRV_SETTINGS = "loadnrvsettings";
+    /** Write one NRV I2C register. Does not reload a settings file or pulse other registers. */
+    public final String REMOTE_SET_NRV_REG = "setnrvreg";
 
     /**
      * Modes of viewing: WAITING means waiting for device or for playback or
@@ -1605,6 +1611,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     remoteControl.addCommandListener(this, REMOTE_REWIND, "rewind player");
                     remoteControl.addCommandListener(this, REMOTE_SET_MARK_IN + " <timestamp_us>", "set mark IN timestamp");
                     remoteControl.addCommandListener(this, REMOTE_SET_MARK_OUT + " <timestamp_us>", "set mark OUT timestamp");
+                    remoteControl.addCommandListener(this, REMOTE_LOAD_NRV_SETTINGS + " <filename>", "load an NRV settings .txt and write it to the camera");
+                    remoteControl.addCommandListener(this, REMOTE_SET_NRV_REG + " <addr> <value>", "write one NRV I2C register (hex or decimal); does not pulse other registers");
                     log.info("created " + remoteControl + " for remote control of some AEViewer functions");
                 }
             } catch (Exception ex) {
@@ -14214,11 +14222,83 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 } else {
                     return String.format("No file is playing, cannot set mark\n");
                 }
+            } else if (command.getCmdName().equals(REMOTE_LOAD_NRV_SETTINGS)) {
+                return loadNrvSettingsFromRemote(command, line);
+            } else if (command.getCmdName().equals(REMOTE_SET_NRV_REG)) {
+                return setNrvRegFromRemote(command, line);
             }
         } catch (Exception e) {
             return e.toString() + "\n";
         }
         return null;
+    }
+
+    /**
+     * UDP {@code loadnrvsettings &lt;filename&gt;}. Parses the script and writes it through
+     * {@link NRVConfig#loadSettingsFile}. The running jAER must have remote control enabled.
+     */
+    private String loadNrvSettingsFromRemote(RemoteControlCommand command, String line) {
+        if (line.length() <= command.getCmdName().length() + 1) {
+            return "not enough arguments, need a settings file\n";
+        }
+        final String filename = line.substring(command.getCmdName().length() + 1).trim();
+        if (!(chip != null && chip.getBiasgen() instanceof NRVConfig config)) {
+            return "current chip has no NRV settings\n";
+        }
+        try {
+            config.loadSettingsFile(new File(filename));
+            return "loaded " + filename + "\n";
+        } catch (Exception e) {
+            return "load failed: " + (e.getMessage() == null ? e.toString() : e.getMessage()) + "\n";
+        }
+    }
+
+    /**
+     * UDP {@code setnrvreg <addr> <value>}. One I2C write. A {@code MODE_SELECT} write does not
+     * drain URBs and does not pulse the register back.
+     */
+    private String setNrvRegFromRemote(RemoteControlCommand command, String line) {
+        final String rest = line.substring(command.getCmdName().length()).trim();
+        final String[] tok = rest.split("\\s+");
+        if (tok.length < 2) {
+            return "usage: setnrvreg <addr> <value>\n";
+        }
+        final int addr;
+        final int value;
+        try {
+            addr = parseRemoteInt(tok[0]);
+            value = parseRemoteInt(tok[1]);
+        } catch (NumberFormatException e) {
+            return "addr and value must be hex (0x0100) or decimal\n";
+        }
+        if (addr < 0 || addr > 0xffff || value < 0 || value > 0xff) {
+            return "addr must fit in 16 bits and value in 8 bits\n";
+        }
+        if (!(aemon instanceof NRVHardwareInterface hw) || !hw.isOpen()) {
+            return "no NRV camera is open\n";
+        }
+        try {
+            hw.writeI2cRegister(addr, value);
+        } catch (Exception e) {
+            return "write failed: " + (e.getMessage() == null ? e.toString() : e.getMessage()) + "\n";
+        }
+        if (chip != null && chip.getBiasgen() instanceof NRVConfig config) {
+            final NRVRegisterSetting setting = config.findRegisterSetting(addr);
+            if (setting != null && !setting.isWait()) {
+                setting.setValue(value);
+                setting.setApplied(true);
+            }
+        }
+        return String.format("wrote 20:%04X=%02X\n", addr, value);
+    }
+
+    /** Hex with a {@code 0x} prefix, otherwise decimal. {@code 0100} is 100, not {@code 0x0100}. */
+    private static int parseRemoteInt(String text) {
+        final String t = text.trim();
+        if (t.startsWith("0x") || t.startsWith("0X")) {
+            return Integer.parseInt(t.substring(2), 16);
+        }
+        return Integer.parseInt(t, 10);
     }
 
     /**

@@ -101,9 +101,10 @@ public class S5KRC1SParser {
     /** Latest reconstructed device time (µs) from a sub-timestamp packet, before the output clamp. */
     private long lastReconstructedUs = -1;
     /**
-     * {@link System#nanoTime()} deadline for accepting a sensor-clock restart after a live settings apply.
-     * {@code -1} when no apply is in progress. A restart of a few seconds is not a 22-bit wrap, so the
-     * output hold would otherwise keep event time at the pre-restart value until that clock caught up.
+     * {@link System#nanoTime()} deadline for accepting a sensor-clock restart after a live
+     * settings apply or a {@code MODE_SELECT} start. {@code -1} when no restart is expected.
+     * A restart of a few seconds is not a 22-bit wrap, so the output hold would otherwise
+     * keep event time at the pre-restart value until that clock caught up.
      */
     private long releaseHoldUntilNanos = -1;
     /** {@link System#nanoTime()} when {@link #lastDeviceAbsoluteUs} last increased. */
@@ -131,7 +132,7 @@ public class S5KRC1SParser {
 
     /** USB data with no reference or sub-timestamp packet for this long raises a throttled warning. */
     private static final long TIMESTAMP_PACKET_GAP_WARN_MS = 1000L;
-    /** How long after a live settings apply a backward sensor clock may replace the output hold. */
+    /** How long after a live settings apply or {@code MODE_SELECT=1} a backward sensor clock may replace the output hold. */
     private static final long SETTINGS_HOLD_RELEASE_WINDOW_NS = 2_000_000_000L;
     /** Drops smaller than this are timestamp jitter, not a settings-triggered clock restart. */
     private static final long SETTINGS_HOLD_RELEASE_MIN_DROP_US = 1_000_000L;
@@ -267,7 +268,7 @@ public class S5KRC1SParser {
     }
 
     /**
-     * A live settings apply can restart the sensor timestamp counter near 0.
+     * A live settings apply or {@code MODE_SELECT=1} can restart the sensor timestamp counter near 0.
      * For the next {@link #SETTINGS_HOLD_RELEASE_WINDOW_NS}, a reconstructed time at least
      * {@link #SETTINGS_HOLD_RELEASE_MIN_DROP_US} behind the output hold replaces that hold
      * and keeps jAER output time continuous. Column position and reference wrap state stay.

@@ -297,6 +297,30 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
     }
 
     /**
+     * One slave-{@link NRVConfig#I2C_SLAVE} write. Does not load a settings file and does not
+     * pulse other registers. A {@link #REG_MODE_SELECT} write updates the streaming flags and
+     * leaves bulk IN queued.
+     */
+    public void writeI2cRegister(int regAddr, int value) throws HardwareInterfaceException {
+        final int v = value & 0xff;
+        writeRegister(NRVConfig.I2C_SLAVE, regAddr, v);
+        if (regAddr == REG_MODE_SELECT) {
+            final boolean streaming = v != MODE_SELECT_STANDBY;
+            sensorStreaming = streaming;
+            sensorHeldInStandby = !streaming;
+            log.info("NRV MODE_SELECT=" + v + " (single register write)");
+            // Starting the sensor resets its timestamp counter near 0. Arm the same
+            // output-hold release a live settings apply uses, or the display stays
+            // on the pre-stop timestamp.
+            if (streaming && aeReader != null) {
+                aeReader.getParser().releaseTimestampHoldAfterSettings();
+            }
+        } else {
+            log.info(String.format("NRV register 0x%04X=%02X", regAddr, v));
+        }
+    }
+
+    /**
      * Writes one I2C register without modifying the loaded settings file.
      */
     public void writeRegister(int slaveAddr, int regAddr, int value) throws HardwareInterfaceException {
