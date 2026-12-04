@@ -557,6 +557,7 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
         configTabbedPane.addTab("Video Control", scrollWrap(videoControlPanel, ufPref));
         getVideoControl().addObserver(videoParameterControlPanel);
         getVideoControl().getContrastContoller().addObserver(videoParameterControlPanel);
+        addChipSpecificTabs(configTabbedPane, ufPref);
 
         // Always open on User-Friendly Controls. Restoring
         // DavisBaseCamera.bgTabbedPaneSelectedIndex from prefs or shipped XML
@@ -572,8 +573,17 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
         });
     }
 
+    /**
+     * Hook for tabs of one chip class, added after the standard tabs. Default: none.
+     *
+     * @param tabbedPane the configuration tabs.
+     * @param preferredSize the size the other tabs are wrapped to.
+     */
+    protected void addChipSpecificTabs(final JTabbedPane tabbedPane, final Dimension preferredSize) {
+    }
+
     /** Wraps a tab panel in a scroll pane sized to the user-friendly controls preferred size. */
-    private static JScrollPane scrollWrap(final JPanel panel, final Dimension preferred) {
+    static JScrollPane scrollWrap(final JPanel panel, final Dimension preferred) {
         final JScrollPane sp = new JScrollPane(panel);
         sp.setPreferredSize(preferred);
         sp.getVerticalScrollBar().setUnitIncrement(16);

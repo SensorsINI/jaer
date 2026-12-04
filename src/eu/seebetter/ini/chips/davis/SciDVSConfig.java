@@ -6,6 +6,10 @@
 package eu.seebetter.ini.chips.davis;
 
 import java.awt.BorderLayout;
+import java.awt.Dimension;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.beans.PropertyChangeSupport;
@@ -18,9 +22,13 @@ import java.util.StringTokenizer;
 import java.util.logging.Level;
 
 import javax.swing.BoxLayout;
+import javax.swing.JCheckBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JSpinner;
 import javax.swing.JTabbedPane;
+import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingUtilities;
 
 import ch.unizh.ini.jaer.chip.retina.DVSTweaks;
 import ch.unizh.ini.jaer.config.spi.SPIConfigBit;
@@ -67,6 +75,12 @@ public class SciDVSConfig extends DavisConfig implements DavisDisplayConfigInter
     /** On-chip chip-control bit mirroring APS.GlobalShutter on the SciDVS package (FPGA_CHIPBIAS/147). */
     protected SPIConfigBit chipGlobalShutter;
 
+    /** ADC references of the frame readout (voltage DACs at bias addresses 2 and 3). */
+    protected TowerOnChip6BitVDAC adcRefHigh, adcRefLow;
+
+    /** The "Frame Mode" tab; built once, see {@link #getFrameModePanel()}. */
+    private JPanel frameModePanel;
+
     public SciDVSConfig(final Chip chip) {
         super(chip);
         setName("SciDVSConfig");
@@ -86,8 +100,10 @@ public class SciDVSConfig extends DavisConfig implements DavisDisplayConfigInter
 			"Gate voltage of the photoreceptor feedback transistor."));
 		ipots.addPot(new TowerOnChip6BitVDAC(this, "VCascPr", 1, 0,
 			"Gate voltage of Photoreceptor feedback amplifier cascode transistor."));
-		ipots.addPot(new TowerOnChip6BitVDAC(this, "ADC_RefHigh", 2, 0, "on-chip column-parallel APS ADC upper conversion limit"));
-		ipots.addPot(new TowerOnChip6BitVDAC(this, "ADC_RefLow", 3, 0, "on-chip column-parallel APS ADC ADC lower limit"));
+		adcRefHigh = new TowerOnChip6BitVDAC(this, "ADC_RefHigh", 2, 0, "on-chip column-parallel APS ADC upper conversion limit");
+		ipots.addPot(adcRefHigh);
+		adcRefLow = new TowerOnChip6BitVDAC(this, "ADC_RefLow", 3, 0, "on-chip column-parallel APS ADC ADC lower limit");
+		ipots.addPot(adcRefLow);
 		ipots.addPot(new TowerOnChip6BitVDAC(this, "apsOverflowLevel", 4, 0,
 			"Sets reset level gate voltage of APS reset FET to prevent overflow causing DVS events"));
 		ipots.addPot(new TowerOnChip6BitVDAC(this, "AdcTestVoltage", 5, 0, "Voltage supply for testing the ADC"));
@@ -256,6 +272,156 @@ public class SciDVSConfig extends DavisConfig implements DavisDisplayConfigInter
 				Biasgen.log.warning("On update() caught " + e.toString());
 			}
 		}
+	}
+
+	/** Adds the "Frame Mode" tab after the standard tabs. */
+	@Override
+	protected void addChipSpecificTabs(final JTabbedPane tabbedPane, final Dimension preferredSize) {
+		tabbedPane.addTab("Frame Mode", DavisConfig.scrollWrap(getFrameModePanel(), preferredSize));
+	}
+
+	/**
+	 * The settings the frame readout depends on, in one place and in the units
+	 * of the bench reports: frames on/off (APS.Run), event readout on/off
+	 * (DVS.Run), exposure and frame interval in microseconds, and the ADC
+	 * references as DAC codes (0-63) with their buffer current codes (0-7).
+	 * The controls act on the same configuration objects as the other tabs;
+	 * no default value is changed.
+	 */
+	JPanel getFrameModePanel() {
+		if (frameModePanel != null) {
+			return frameModePanel;
+		}
+		final JPanel p = new JPanel(new GridBagLayout());
+		p.setName("SciDVSFrameModePanel");
+		final GridBagConstraints c = new GridBagConstraints();
+		c.gridy = 0;
+		c.anchor = GridBagConstraints.WEST;
+		c.insets = new Insets(3, 6, 3, 6);
+
+		c.gridx = 0;
+		c.gridwidth = 2;
+		p.add(new JLabel("<html>Frame readout settings. A frame is valid only when its reset and signal reads lie inside the ADC ramp:<br>"
+			+ "set the upper ADC reference to the die, keep the exposure short in bright light, and switch the event readout off<br>"
+			+ "when the frame resets make events (second camera: upper reference 43, exposure 100 &micro;s, event readout off)."), c);
+		c.gridwidth = 1;
+
+		addFrameModeBit(p, c, "frameMode.captureFrames", "Capture frames (APS.Run)", apsRun);
+		addFrameModeBit(p, c, "frameMode.eventReadout", "Event readout (DVS.Run)", dvsRun);
+		addFrameModeBit(p, c, "frameMode.globalShutter", "Global shutter (APS.GlobalShutter)", globalShutter);
+		addFrameModeInt(p, c, "frameMode.exposureUs", "Exposure (\u00b5s)", apsExposure, 1, (1 << 22) - 1, 100);
+		addFrameModeInt(p, c, "frameMode.frameIntervalUs", "Frame interval (\u00b5s)", apsFrameInterval, 0, (1 << 23) - 1, 1000);
+		addFrameModeVdac(p, c, "frameMode.adcRefHigh", "Upper ADC reference (ADC_RefHigh)", adcRefHigh);
+		addFrameModeVdac(p, c, "frameMode.adcRefLow", "Lower ADC reference (ADC_RefLow)", adcRefLow);
+
+		c.gridy++;
+		c.gridx = 0;
+		c.gridwidth = 2;
+		c.weighty = 1;
+		p.add(new JLabel(" "), c);
+		frameModePanel = p;
+		return p;
+	}
+
+	private static void runOnEdt(final Runnable r) {
+		if (SwingUtilities.isEventDispatchThread()) {
+			r.run();
+		}
+		else {
+			SwingUtilities.invokeLater(r);
+		}
+	}
+
+	private void addFrameModeBit(final JPanel p, final GridBagConstraints c, final String name, final String label,
+		final SPIConfigBit bit) {
+		final JCheckBox cb = new JCheckBox(label, bit.isSet());
+		cb.setName(name);
+		cb.setToolTipText(bit.getDescription());
+		cb.addActionListener(e -> bit.set(cb.isSelected()));
+		bit.addObserver((o, arg) -> SciDVSConfig.runOnEdt(() -> {
+			if (cb.isSelected() != bit.isSet()) {
+				cb.setSelected(bit.isSet());
+			}
+		}));
+		c.gridy++;
+		c.gridx = 0;
+		c.gridwidth = 2;
+		p.add(cb, c);
+		c.gridwidth = 1;
+	}
+
+	private void addFrameModeInt(final JPanel p, final GridBagConstraints c, final String name, final String label,
+		final SPIConfigInt cfg, final int min, final int max, final int step) {
+		final int v0 = Math.max(min, Math.min(max, cfg.get()));
+		final JSpinner sp = new JSpinner(new SpinnerNumberModel(v0, min, max, step));
+		sp.setName(name);
+		sp.setToolTipText(cfg.getDescription());
+		sp.addChangeListener(e -> {
+			final int v = ((Number) sp.getValue()).intValue();
+			if (v != cfg.get()) {
+				cfg.set(v);
+			}
+		});
+		cfg.addObserver((o, arg) -> SciDVSConfig.runOnEdt(() -> {
+			final int v = Math.max(min, Math.min(max, cfg.get()));
+			if (((Number) sp.getValue()).intValue() != v) {
+				sp.setValue(v);
+			}
+		}));
+		c.gridy++;
+		c.gridx = 0;
+		p.add(new JLabel(label), c);
+		c.gridx = 1;
+		p.add(sp, c);
+	}
+
+	private void addFrameModeVdac(final JPanel p, final GridBagConstraints c, final String name, final String label,
+		final TowerOnChip6BitVDAC pot) {
+		final JSpinner code = new JSpinner(new SpinnerNumberModel(pot.getVdacBitValue(), 0, pot.maxVdacBitValue, 1));
+		code.setName(name + ".code");
+		code.setToolTipText("DAC code, 0 to " + pot.maxVdacBitValue + " (the value named in the bench reports)");
+		final JSpinner buf = new JSpinner(new SpinnerNumberModel(pot.getBufferBitValue(), 0, pot.maxBufBitValue, 1));
+		buf.setName(name + ".buffer");
+		buf.setToolTipText("Buffer current code, 0 to " + pot.maxBufBitValue);
+		final JLabel word = new JLabel();
+		word.setName(name + ".word");
+		final Runnable show = () -> word.setText(String.format("bias word %d, %.3f V", pot.computeBinaryRepresentation(),
+			pot.getVdacVoltage()));
+		show.run();
+		code.addChangeListener(e -> {
+			final int v = ((Number) code.getValue()).intValue();
+			if (v != pot.getVdacBitValue()) {
+				pot.setVdacBitValue(v);
+			}
+		});
+		buf.addChangeListener(e -> {
+			final int v = ((Number) buf.getValue()).intValue();
+			if (v != pot.getBufferBitValue()) {
+				pot.setBufferBitValue(v);
+			}
+		});
+		pot.addObserver((o, arg) -> SciDVSConfig.runOnEdt(() -> {
+			if (((Number) code.getValue()).intValue() != pot.getVdacBitValue()) {
+				code.setValue(pot.getVdacBitValue());
+			}
+			if (((Number) buf.getValue()).intValue() != pot.getBufferBitValue()) {
+				buf.setValue(pot.getBufferBitValue());
+			}
+			show.run();
+		}));
+		c.gridy++;
+		c.gridx = 0;
+		p.add(new JLabel(label + ", code"), c);
+		c.gridx = 1;
+		p.add(code, c);
+		c.gridy++;
+		c.gridx = 0;
+		p.add(new JLabel(label + ", buffer current code"), c);
+		c.gridx = 1;
+		p.add(buf, c);
+		c.gridy++;
+		c.gridx = 1;
+		p.add(word, c);
 	}
 
 	/**
