@@ -9,7 +9,9 @@
  * Created on Mar 27, 2009, 9:46:12 PM
  */
 package net.sf.jaer.biasgen;
+import java.awt.BorderLayout;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.util.Hashtable;
@@ -18,8 +20,9 @@ import java.util.Observer;
 import java.util.logging.Logger;
 
 import javax.swing.BorderFactory;
-import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.SwingConstants;
 import javax.swing.border.TitledBorder;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
@@ -91,22 +94,85 @@ public class PotTweaker extends javax.swing.JPanel implements Observer,ChangeLis
     StateEdit edit = null;
     UndoableEditSupport editSupport = new UndoableEditSupport();
     private boolean addedUndoListener = false;
-    private Hashtable<Integer,JComponent> labelTable = new Hashtable();
     private boolean ignoreNextChange=false;
+    private EndLabelRow endLabels;
 
     public PotTweaker (){
         initComponents();
         setBorder(border);
         maxSlider = getSlider().getMaximum();
         halfMaxSlider = maxSlider / 2;
+        // The form's 100x20 slider and 300x30 panel crush ticks and end labels,
+        // and JSlider label tables make GTK shrink the track until the labels overlap.
+        slider.setPaintLabels(false);
+        slider.setPreferredSize(null);
+        slider.setMinimumSize(null);
+        Dimension sliderPref = slider.getPreferredSize();
+        slider.setMinimumSize(new Dimension(120, Math.max(28, sliderPref.height)));
+        endLabels = new EndLabelRow();
+        add(endLabels, BorderLayout.SOUTH);
+        setPreferredSize(null);
+        setLabels();
     }
 
+    /**
+     * End captions sit under the track. Painting them as {@code JSlider} labels
+     * lets the GTK/Synth UI inset the track until "Lower &amp; More events" and
+     * "Higher &amp; Fewer events" pile up on a short bar.
+     */
     private void setLabels (){
-        labelTable.put(0,new JLabel(lessDescription));
-        labelTable.put(100,new JLabel(moreDescription));
-        labelTable.put(50,new JLabel("Nominal"));
-        slider.setLabelTable(labelTable);
-        slider.setPaintLabels(true);
+        slider.setPaintLabels(false);
+        slider.setLabelTable(null);
+        if (endLabels != null) {
+            endLabels.setTexts(lessDescription, "Nominal", moreDescription);
+        }
+    }
+
+    /** Left / center / right captions that do not inset the slider track. */
+    private static final class EndLabelRow extends JPanel {
+        private final JLabel less = new JLabel();
+        private final JLabel nominal = new JLabel("", SwingConstants.CENTER);
+        private final JLabel more = new JLabel("", SwingConstants.RIGHT);
+
+        EndLabelRow() {
+            setOpaque(false);
+            add(less);
+            add(nominal);
+            add(more);
+        }
+
+        void setTexts(String lessText, String nominalText, String moreText) {
+            less.setText(lessText == null ? "" : lessText);
+            nominal.setText(nominalText == null ? "" : nominalText);
+            more.setText(moreText == null ? "" : moreText);
+            revalidate();
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension a = less.getPreferredSize();
+            Dimension b = nominal.getPreferredSize();
+            Dimension c = more.getPreferredSize();
+            return new Dimension(a.width + b.width + c.width + 12,
+                    Math.max(a.height, Math.max(b.height, c.height)));
+        }
+
+        @Override
+        public Dimension getMinimumSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public void doLayout() {
+            int w = getWidth();
+            int h = getHeight();
+            Dimension a = less.getPreferredSize();
+            Dimension b = nominal.getPreferredSize();
+            Dimension c = more.getPreferredSize();
+            less.setBounds(0, 0, a.width, h);
+            nominal.setBounds(Math.max(0, (w - b.width) / 2), 0, b.width, h);
+            more.setBounds(Math.max(0, w - c.width), 0, c.width, h);
+        }
     }
 
     private void reset(){
@@ -413,7 +479,9 @@ public class PotTweaker extends javax.swing.JPanel implements Observer,ChangeLis
      */
     public void setTweakDescription (String tweakDescription){
         this.tweakDescription = tweakDescription;
-        tweakDescriptionLabel.setText(tweakDescription);
+        boolean show = tweakDescription != null && !tweakDescription.isBlank();
+        tweakDescriptionLabel.setText(show ? tweakDescription : "");
+        tweakDescriptionLabel.setVisible(show);
     }
     //**********************************************************************************************/
     // undo support

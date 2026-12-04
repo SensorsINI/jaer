@@ -6,6 +6,7 @@ package eu.seebetter.ini.chips.davis;
 
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.event.MouseWheelEvent;
 import java.awt.event.MouseWheelListener;
@@ -15,6 +16,7 @@ import java.util.Observable;
 import java.util.Observer;
 import java.util.logging.Logger;
 
+import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
@@ -58,6 +60,9 @@ public class DavisUserControlPanel extends javax.swing.JPanel implements Propert
         // FlowLayout preferred size is a single row of all children; with three ~500px
         // panels that makes BiasgenFrame pack ~1500px wide. Stack them vertically.
         stackDvsPanelVertically();
+        // GroupLayout locks each PotTweaker to ~63px and a preferred width that GTK
+        // then shrinks around the end labels. Let the track use the row width.
+        widenTweakers();
         // code must be after initComponents so that these components exist
         final PotTweaker[] tweakers = {thresholdTweaker, onOffBalanceTweaker, maxFiringRateTweaker, bandwidthTweaker};
         for (final PotTweaker tweaker : tweakers) {
@@ -152,6 +157,46 @@ public class DavisUserControlPanel extends javax.swing.JPanel implements Propert
         }
         if (header.getParent() == null) {
             dvsPanel.add(header);
+        }
+    }
+
+    /**
+     * Drops the form's fixed tweaker sizes so each slider is as wide as its row
+     * and tall enough for the track, ticks, and end captions.
+     */
+    private void widenTweakers() {
+        final PotTweaker[] tweakers = {thresholdTweaker, onOffBalanceTweaker, maxFiringRateTweaker, bandwidthTweaker};
+        for (final PotTweaker tweaker : tweakers) {
+            tweaker.setPreferredSize(null);
+            tweaker.setMinimumSize(null);
+            final Dimension natural = tweaker.getPreferredSize();
+            // Keep the track about as wide as the old 500px form row, and tall
+            // enough that GTK tick painting is not squeezed into the caption line.
+            final int width = Math.max(natural.width, 520);
+            final int height = Math.max(natural.height, 84);
+            tweaker.setPreferredSize(new Dimension(width, height));
+            tweaker.setMinimumSize(new Dimension(width, height));
+            tweaker.setMaximumSize(new Dimension(Integer.MAX_VALUE, height));
+            tweaker.setAlignmentX(LEFT_ALIGNMENT);
+        }
+        stackVertical(bwPanel, bandwidthTweaker, bwEstimatePanel);
+        stackVertical(thrPanel, thresholdTweaker, onOffBalanceTweaker, jPanel4);
+        stackVertical(refrPanel, maxFiringRateTweaker, refrEstimatePanel);
+    }
+
+    private static void stackVertical(final JPanel panel, final JComponent... children) {
+        panel.setPreferredSize(null);
+        panel.setMinimumSize(null);
+        panel.removeAll();
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        boolean first = true;
+        for (final JComponent child : children) {
+            if (!first) {
+                panel.add(Box.createVerticalStrut(6));
+            }
+            first = false;
+            child.setAlignmentX(Component.LEFT_ALIGNMENT);
+            panel.add(child);
         }
     }
 

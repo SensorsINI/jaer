@@ -7,6 +7,8 @@ package eu.seebetter.ini.chips.davis;
 
 import java.awt.BorderLayout;
 import java.awt.Dimension;
+import java.awt.GraphicsEnvironment;
+import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.beans.PropertyChangeSupport;
@@ -468,7 +470,7 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
     private void makeDualViewPanel() {
         dualViewPanel = new JPanel();
         dualViewPanel.setLayout(new BoxLayout(dualViewPanel, BoxLayout.X_AXIS));
-        dualViewPanel.add(userFriendlyControls); // removes it from configTabbedPane
+        dualViewPanel.add(scrollWrap(userFriendlyControls, fitOnScreen(userFriendlyControls.getPreferredSize())));
         JScrollPane biasesSP = new JScrollPane(combinedBiasShiftedSourcePanel);
         dualViewPanel.add(biasesSP); // removes it from configTabbedPane
     }
@@ -479,8 +481,9 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
         userFriendlyControls = new DavisUserControlPanel(getChip());
         // JTabbedPane preferred size is the max of all tabs; size expert tabs to the
         // user-friendly panel so BiasgenFrame.pack() does not open far too wide.
-        final Dimension ufPref = userFriendlyControls.getPreferredSize();
-        configTabbedPane.addTab("<html><strong><font color=\"red\">User-Friendly Controls", userFriendlyControls);
+        final Dimension ufPref = fitOnScreen(userFriendlyControls.getPreferredSize());
+        configTabbedPane.addTab("<html><strong><font color=\"red\">User-Friendly Controls",
+                scrollWrap(userFriendlyControls, ufPref));
         DVSAutoControllerPanel.addTab(configTabbedPane, getChip() instanceof AEChip ae ? ae : null);
         // biasgen
         combinedBiasShiftedSourcePanel = new JPanel();
@@ -574,7 +577,19 @@ public class DavisConfig extends Biasgen implements DavisDisplayConfigInterface,
         final JScrollPane sp = new JScrollPane(panel);
         sp.setPreferredSize(preferred);
         sp.getVerticalScrollBar().setUnitIncrement(16);
+        sp.getHorizontalScrollBar().setUnitIncrement(16);
         return sp;
+    }
+
+    /**
+     * Keeps {@code BiasgenFrame.pack()} on screen. A taller user-friendly tab
+     * then scrolls instead of leaving the lower sliders off the bottom of the display.
+     */
+    private static Dimension fitOnScreen(final Dimension preferred) {
+        final Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        final int maxW = Math.max(420, screen.width - 48);
+        final int maxH = Math.max(360, screen.height - 160);
+        return new Dimension(Math.min(preferred.width, maxW), Math.min(preferred.height, maxH));
     }
 
     @Override

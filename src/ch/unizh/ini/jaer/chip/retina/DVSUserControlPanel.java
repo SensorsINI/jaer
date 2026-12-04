@@ -176,9 +176,8 @@ public class DVSUserControlPanel extends JPanel implements PropertyChangeListene
         tweaker.setLessDescription(less);
         tweaker.setMoreDescription(more);
         tweaker.setTweakDescription(desc);
-        tweaker.getSlider().setPaintLabels(true);
-        tweaker.setPreferredSize(new Dimension(200, 88));
-        tweaker.setMinimumSize(new Dimension(0, 80));
+        tweaker.setPreferredSize(null);
+        tweaker.setMinimumSize(new Dimension(0, 72));
         tweaker.setAlignmentX(Component.LEFT_ALIGNMENT);
     }
 
