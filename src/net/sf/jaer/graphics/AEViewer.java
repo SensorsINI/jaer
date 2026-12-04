@@ -6161,6 +6161,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 if (aemon instanceof PropheseeHardwareInterface) {
                     PropheseeHardwareInterface.maybeShowLinuxUdevAccessDialog(this, e);
                 }
+                if (aemon instanceof NRVHardwareInterface) {
+                    NRVHardwareInterface.maybeShowLinuxUdevAccessDialog(this, e);
+                }
                 if (!isNotSupportedDuringUsbResettle(e)) {
                     WinUsbDriverHelp.maybeShowDialog(this, aemon, e);
                 }

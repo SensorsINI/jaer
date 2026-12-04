@@ -456,6 +456,12 @@ byte (`DEVICE_TYPE_CX3_MIPI = 4`). Classic SPI is not used on this type.
 - Factory: `NRVHardwareInterfaceFactory` → `NRVHardwareInterface`. Scan is
   VID/PID only; device-list merge is `UsbIds.mergeLibUsbDeviceScan` (same as
   FX3/Prophesee) so a WAITING sibling scan does not unref a LIVE NRV `Device`.
+- Linux `LIBUSB_ERROR_ACCESS`: once per session, a dialog shows the
+  `sudo tee` commands for `/etc/udev/rules.d/99-jaer-nrv.rules`
+  (`04b4:00f0` and `04b4:00f1`, `MODE="0666"`, same tags as the iniVation
+  `00f1` line). The shipped iniVation rules file lists `00f1` and not FX20
+  `00f0`, so a first DELTA10 plug-in stays `root:root` and libusb returns
+  `EACCES`. Unplug and replug after running the commands.
 - After Linux hotplug, `LibUsb.open` can succeed while the CX3 is still
   **config 0**; `claimInterface(0)` then returns `LIBUSB_ERROR_NOT_FOUND`.
   `acquireDevice` sets configuration 1 (same as Cypress FX3) and retries for 2 s.

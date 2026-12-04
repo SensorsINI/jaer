@@ -1,11 +1,29 @@
 package nrv.usb;
 
+import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeSupport;
 import java.nio.IntBuffer;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 import java.util.prefs.Preferences;
+
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.JButton;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
+import javax.swing.SwingUtilities;
 
 import org.usb4java.BufferUtils;
 import org.usb4java.ConfigDescriptor;
@@ -74,6 +92,17 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
             + " Queue more chunks with Buffers.</html>";
     /** After hotplug, Linux can list the CX3 before config 1 / iface 0 exist. */
     private static final long CLAIM_RETRY_MS = 2000L;
+    /** Shown at most once per JVM; ViewLoop retries open every few hundred ms. */
+    private static final AtomicBoolean LINUX_UDEV_DIALOG_SHOWN = new AtomicBoolean();
+    static final String LINUX_UDEV_RULES_FILE = "/etc/udev/rules.d/99-jaer-nrv.rules";
+    /**
+     * Same attributes as the iniVation {@code 00f1} line. That file does not
+     * list FX20 {@code 00f0} (DELTA10), so the node stays {@code root:root}
+     * and libusb gets {@code EACCES}.
+     */
+    static final String LINUX_UDEV_RULE =
+            "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"04b4\", ATTR{idProduct}==\"00f0\", MODE=\"0666\", GROUP=\"video\", TAG+=\"uaccess\", TAG+=\"udev-acl\"\n"
+            + "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"04b4\", ATTR{idProduct}==\"00f1\", MODE=\"0666\", GROUP=\"video\", TAG+=\"uaccess\", TAG+=\"udev-acl\"";
     /**
      * S5KRC1S {@code MODE_SELECT_r}. Settings files write {@code 20:0100=01} (stream on).
      * 0 is software standby. {@code USBTransferThread} resubmits while the sensor fills
@@ -393,6 +422,85 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
             return " Close other jAER/SDK instances, or check udev permissions for 04b4:00f0/00f1.";
         }
         return " Close other processes using the camera.";
+    }
+
+    static String linuxUdevInstallCommands() {
+        return "sudo tee " + LINUX_UDEV_RULES_FILE + " >/dev/null <<'EOF'\n"
+                + LINUX_UDEV_RULE + "\n"
+                + "EOF\n"
+                + "sudo udevadm control --reload-rules\n"
+                + "sudo udevadm trigger\n";
+    }
+
+    /**
+     * Once per JVM, on Linux {@code LIBUSB_ERROR_ACCESS}, post a udev how-to dialog on the EDT.
+     * Safe to call from ViewLoop.
+     */
+    public static void maybeShowLinuxUdevAccessDialog(final Component parent, final Throwable error) {
+        if (error == null || error.getMessage() == null
+                || !error.getMessage().contains("LIBUSB_ERROR_ACCESS")) {
+            return;
+        }
+        if (!System.getProperty("os.name", "").contains("Linux")) {
+            return;
+        }
+        if (!LINUX_UDEV_DIALOG_SHOWN.compareAndSet(false, true)) {
+            return;
+        }
+        final Runnable r = () -> showLinuxUdevAccessDialog(parent);
+        if (SwingUtilities.isEventDispatchThread()) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
+    private static void showLinuxUdevAccessDialog(final Component parent) {
+        final String commands = linuxUdevInstallCommands();
+        final JPanel panel = new JPanel();
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        final JLabel intro = new JLabel("<html>"
+                + "jAER cannot open the NRV camera (USB <code>04b4:00f0</code> DELTA10 / FX20"
+                + " or <code>04b4:00f1</code> CX3)."
+                + " Linux denied libusb access (<code>LIBUSB_ERROR_ACCESS</code>).<br><br>"
+                + "<b>1.</b> Copy the commands below.<br>"
+                + "<b>2.</b> Paste them into a terminal and run them (enter your sudo password).<br>"
+                + "<b>3.</b> Unplug the camera, plug it back in, then choose it again from the"
+                + " Interface menu (or restart jAER).<br><br>"
+                + "If it still fails, close another jAER, the NRV SDK, flashy, or caer."
+                + "</html>");
+        intro.setAlignmentX(Component.LEFT_ALIGNMENT);
+        panel.add(intro);
+        panel.add(Box.createVerticalStrut(8));
+
+        final JTextArea area = new JTextArea(commands);
+        area.setEditable(false);
+        area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+        area.setLineWrap(false);
+        area.setTabSize(4);
+        area.selectAll();
+        final JScrollPane scroll = new JScrollPane(area);
+        scroll.setAlignmentX(Component.LEFT_ALIGNMENT);
+        scroll.setPreferredSize(new Dimension(640, 140));
+        panel.add(scroll);
+        panel.add(Box.createVerticalStrut(8));
+
+        final JButton copy = new JButton("Copy commands");
+        copy.setAlignmentX(Component.LEFT_ALIGNMENT);
+        copy.addActionListener(e -> {
+            Toolkit.getDefaultToolkit().getSystemClipboard()
+                    .setContents(new StringSelection(area.getText()), null);
+            copy.setText("Copied");
+        });
+        panel.add(copy);
+
+        final JPanel wrap = new JPanel(new BorderLayout());
+        wrap.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
+        wrap.add(panel, BorderLayout.CENTER);
+
+        JOptionPane.showMessageDialog(parent, wrap,
+                "Linux USB permission for NRV camera",
+                JOptionPane.WARNING_MESSAGE);
     }
 
     /**
