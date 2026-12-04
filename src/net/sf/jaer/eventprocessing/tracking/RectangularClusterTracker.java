@@ -1119,13 +1119,16 @@ public class RectangularClusterTracker extends EventFilter2D
             c = null;
         }
         pruneList.clear(); // clear list after pruning in case mergeClusters added some clusters to the list
-        if (isFineLoggingLevel()) {
-            StringBuilder sb = new StringBuilder("after pruning, have clusters\n");
-            for (Cluster c : clusters) {
-                sb.append(c.toString() + "\n");
-            }
-            log.fine(sb.toString());
-        }
+        // FINE after every prune. With net.sf.jaer at FINE this built toString() for every
+        // cluster and flushed a line on each update. Two cameras dropped 2 s-slice playback
+        // from about 40 FPS to about 6 FPS. Restore only for a short debug session.
+        // if (isFineLoggingLevel()) {
+        //     StringBuilder sb = new StringBuilder("after pruning, have clusters\n");
+        //     for (Cluster c : clusters) {
+        //         sb.append(c.toString() + "\n");
+        //     }
+        //     log.fine(sb.toString());
+        // }
     }
 
     // private int lastUpdateClusterListTime=Integer.MIN_VALUE;
@@ -1143,7 +1146,10 @@ public class RectangularClusterTracker extends EventFilter2D
         if (lastUpdateTimestamp == -1) {
             lastUpdateTimestamp = t;
         }
-        log.fine(String.format("Updating clusters at t=%,d", t));
+        // FINE on every update. String.format ran before the level check, then the file
+        // handler flushed the line. Same 40 FPS to 6 FPS cost as the prune dump above.
+        // Restore only for a short debug session.
+        // log.fine(String.format("Updating clusters at t=%,d", t));
 
         limitClusterSpeedsByNearbyClusters(); // before location prediction so outliers do not jump ahead
         updateClusterLocations(t);
