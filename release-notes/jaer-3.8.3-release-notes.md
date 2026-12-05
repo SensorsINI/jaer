@@ -63,8 +63,6 @@ A few tens of ppm is tens of milliseconds per hour. Two cameras, or a camera and
 
 Checked on Windows. A DAVIS346 against the wall clock measured **+25.81 ppm** over 50 minutes (R² 0.998). After **Store**, events from that model were **−0.13 ppm**. The same check was run on Prophesee and NRV. ([358419b79](https://github.com/SensorsINI/jaer/commit/358419b79), [dd0a2c628](https://github.com/SensorsINI/jaer/commit/dd0a2c628))
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/clock-drift-measurement.png" alt="Measure live clock drift on a DAVIS346. After about 5 minutes the fit is +25.89 ppm, device clock fast, and the plot shows device minus computer time with the fitted line." width="90%" />
-
 <img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/clock-drift-corrected.png" alt="Same DAVIS346 after 50 minutes. The title reads raw +25.81 ppm and events −0.13 ppm. The plot is a straight line of about +78 ms over 3100 seconds." width="90%" />
 
 <h3 id="nrv-delta10">NRV DELTA10</h3>
