@@ -49,6 +49,41 @@ You can also
 
 *Interacting with jAER*
 
+## Event camera software comparison
+
+Sources, definitions, and projects left off this table are in the [full comparison](docs/event-sensor-software-comparison-table.md).
+
+| Feature | jAER | OpenEB | DV | Metavision | NRV | neuromorphic-drivers |
+| --- | --- | --- | --- | --- | --- | --- |
+| Name | [jAER](https://jaerproject.org) | [OpenEB](https://github.com/prophesee-ai/openeb) | [DV](https://docs.inivation.com/software/dv/) | [Metavision SDK](https://docs.prophesee.ai/stable/) | [NRV](https://nrv.kr/) | [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers) |
+| From | [Sensors Group, UZH-ETH](https://sensors.ini.ch) | [Prophesee](https://www.prophesee.ai/) | [iniVation](https://inivation.com/) | [Prophesee](https://www.prophesee.ai/) | [Neuro Reality Vision](https://nrv.kr/) | [International Centre for Neuromorphic Systems](https://github.com/neuromorphicsystems) |
+| Year started | 2007 | 2021 | 2019 | by 2020 | — | 2023 |
+| Last release | Nov 2026 (3.8.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Nov 2026 (1.5.1) | Nov 2026 (0.19.0) |
+| <abbr title="Free and Open Source Software">FOSS</abbr> | ✅ | ✅ | Partial | ❌ | — | ✅ |
+| License | [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) runtime; GUI redistributable | Proprietary | — | [MIT](https://opensource.org/license/mit) |
+| Vendor unlocked | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Windows | ✅ | Compile (Windows 11) | ✅ | ✅ (Windows 11) | ✅ | ✅ |
+| Linux | ✅ | Compile | ✅ | ✅ (Ubuntu 22.04 / 24.04) | ✅ (Ubuntu) | ✅ |
+| macOS | ✅ (Intel and Apple Silicon) | ❌ | ✅ (Apple Silicon GUI) | ❌ | ❌ | ✅ |
+| Signed installers | Windows, macOS | ❌ | — | apt GPG; Windows — | — | ❌ |
+| winget | `SensorsINI.jAER` | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Homebrew | `jaer` | ❌ | `dv-runtime` | ❌ | ❌ | ❌ |
+| apt | ❌ | `metavision-openeb` | `dv-gui` | `metavision-sdk` | `delta-sdk` | ❌ |
+| pip/uv | ❌ | ❌ | `dv-processing` | ❌ | ❌ | `neuromorphic-drivers` |
+| Self-update check | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Capture | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (library) |
+| OpenCV live-cams | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| <abbr title="Green check: the GUI wraps the pixel bias currents in plain controls such as threshold, on/off balance, bandwidth, and maximum firing rate.">User-friendly</abbr> bias control | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code |
+| Denoising | ✅ | In-sensor settings only | ✅ | ✅ | — | ❌ |
+| 2D color modes | ✅ | Basic viewer | ✅ | ✅ (Studio themes) | ✅ | ❌ |
+| 3D display | ✅ | ❌ | ❌ | ✅ (XYT sample) | — | ❌ |
+| Recording formats | AEDAT-4, AEDAT-2, AEDZ | RAW | AEDAT-4 | RAW | .dvs, BMP, AVI | None |
+| Playback formats | AEDAT-4/3/2/1, AEDZ, RAW EVT3, DAT, DSEC HDF5, ROS1 bag, CSV | RAW, DAT, HDF5 | AEDAT-4 | RAW, HDF5, DAT | .dvs, .cisraw | None |
+| Plugin support for processing | ✅ (EventFilter panels) | HAL plugins; you compile the pipeline | ✅ (DV modules) | HAL plugins; processing is SDK code | ❌ (SDK examples) | ❌ |
+| Serving modes | Shared memory, HTTP MJPEG, v4l2, ROS2 | ❌ | TCP and local-socket AEDAT-4 | ❌ | ROS1 (Ubuntu 20.04) | ❌ |
+| Export types | AEDAT-4, AEDZ, CSV, DSEC HDF5, MP4 | HDF5, DAT, CSV | AEDAT-4, CSV | HDF5, AVI, DAT, CSV | HDF5, BMP, AVI | None |
+| App demos | ✅(robot/app EventFilters) | ❌ | ✅ (separate repos) | ✅ (SDK samples) | ❌ | ❌ |
+
 ## Device hardware support
 
 ![jAER supported cameras](/images/supported-cameras-annotated.jpg)
