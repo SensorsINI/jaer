@@ -19,6 +19,16 @@ import java.util.logging.Logger;
  * </ul>
  * Enable together with {@code -Djaer.nrv.trace.timing=true} or
  * {@code -Djaer.prophesee.trace.pipeline=true} for driver-specific parser counters.
+ * Cypress FX2, including DVS128, records one sample per bulk IN with no extra flag:
+ * {@code limitLockNs} waits for the AE packet pool, {@code parseNs} is translate
+ * plus the acquisition-cycle hook.
+ * <p>
+ * DVS128 at about 8 keps, measured with {@code -Djaer.usb.trace.pipeline=true}
+ * and {@code -Djaer.live.bench=true}: parse about 12 µs per chunk, pool-lock
+ * wait about 1 µs, view loop about 56 fps, no overruns. A 64 KiB FIFO
+ * at about 100 keps completed only about 6 times a second because the camera
+ * was filling that buffer, not because this path was slow. A low-rate sensor needs
+ * a small FIFO so the host view stays responsive. DVS128 defaults to 4 KiB × 8.
  */
 public final class UsbPipelineBench {
 

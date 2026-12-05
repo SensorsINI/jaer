@@ -193,7 +193,14 @@ public class USBPacketStatistics implements HasUsbStatistics {
         if (fifoSizeBytes > 0 && avgB > 0) {
             float frac = avgB / fifoSizeBytes;
             if (frac >= 0.85f) {
-                hint = "FIFO full — raise FIFO/buffers if dropping";
+                // A continuous FX2 stream sends only full 512-byte packets, so a
+                // large host FIFO completes only when it is full. That is one
+                // display update per interval, not proof the camera overflowed.
+                if (avgDtUs >= 30_000f && shortCount == 0 && emptyCount == 0) {
+                    hint = "Each read fills before a short packet — lower FIFO for a smoother display";
+                } else {
+                    hint = "Reads are full-size. Raise FIFO only if the status line says overrun";
+                }
             } else if (frac <= 0.15f && windowTransfers > 8) {
                 if (min > 0 && min == maxBytes) {
                     hint = "Each bulk IN completes at a fixed size; raising FIFO does not make completions larger";

@@ -58,6 +58,12 @@ For each of **Davis346** (DVS-only and DVS+APS), **DVXplorer Mini**, **NRV**, **
 
 Record results next to the CSV path for the PR / release notes.
 
+## DVS128 FIFO size (2026-12-05)
+
+`-Djaer.usb.trace.pipeline=true` records Cypress FX2 chunk time (`UsbPipelineBench`, driver label `FX2`): pool-lock wait versus translate. `-Djaer.live.bench=true` records view-loop FPS and overruns.
+
+A quiet DVS128 (~8 keps) parsed a chunk in about 12 µs and rendered at about 56 fps with no overruns. The same camera at ~100 keps with a 64 KiB FIFO returned a full buffer about 6 times a second (393 kB/s, no short reads). That interval is how long the camera takes to fill the host FIFO while it sends only full USB packets. The view updates once per completed read, so a large FIFO on a low-rate sensor makes the picture jerky. DVS128 defaults to 4 KiB × 8 buffers and 100k render events. Raise the FIFO only when the status line says overrun.
+
 ## USB FIFO / buffer-count reconfiguration (manual)
 
 Live USB readers replace the whole transfer session after a 1 s idle delay

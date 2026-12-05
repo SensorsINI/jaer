@@ -530,7 +530,7 @@ Observed USB cycle interval depends only weakly on FIFO size and buffer count. T
 | Metric | Meaning |
 |--------|---------|
 | FIFO, Buffers | Active request size and queue depth |
-| Fill | Average completed size ÷ FIFO. At least 85% shows “FIFO full — raise FIFO/buffers if dropping”. At most 15% shows that the FIFO is larger than what the camera sends. |
+| Fill | Average completed size ÷ FIFO. At least 85% with a long interval and no short reads means a continuous stream is filling the host buffer before the camera commits a short packet; lower FIFO for a smoother display. At least 85% otherwise says reads are full-size, and FIFO should be raised only when the status line says overrun. At most 15% shows that the FIFO is larger than what the camera sends. |
 | Avg / Min / Max size | Bytes in completed bulk INs during the window |
 | Interval | Mean time between completions |
 | Throughput | Bytes per second |

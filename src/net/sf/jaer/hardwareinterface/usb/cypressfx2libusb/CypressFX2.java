@@ -37,6 +37,7 @@ import net.sf.jaer.hardwareinterface.usb.ReaderBufferControl;
 import net.sf.jaer.hardwareinterface.usb.USBInterface;
 import net.sf.jaer.hardwareinterface.usb.USBPacketStatistics;
 import net.sf.jaer.hardwareinterface.usb.UsbAsyncBulkReaderLifecycle;
+import net.sf.jaer.hardwareinterface.usb.UsbPipelineBench;
 import net.sf.jaer.hardwareinterface.usb.UsbAsyncBulkReaderLifecycle.Config;
 import net.sf.jaer.stereopsis.StereoPairHardwareInterface;
 
@@ -331,7 +332,7 @@ public class CypressFX2 implements AEMonitorInterface, ReaderBufferControl, USBI
      * this is the size of the AEPacketRaw that are part of AEPacketRawPool that
      * double buffer the translated events between rendering and capture threads
      */
-    protected int aeBufferSize = CypressFX2.prefs.getInt("CypressFX2.aeBufferSize", CypressFX2.AE_BUFFER_SIZE);
+    protected int aeBufferSize = CypressFX2.AE_BUFFER_SIZE;
     /**
      * the event reader - a buffer pool thread from USBIO subclassing
      */
@@ -461,6 +462,39 @@ public class CypressFX2 implements AEMonitorInterface, ReaderBufferControl, USBI
      */
     protected CypressFX2(final Device device) {
         this.device = device;
+        aeBufferSize = CypressFX2.prefs.getInt(aeBufferSizePreferenceKey(), defaultAeBufferSize());
+        aeReaderFifoSize = CypressFX2.prefs.getInt(fifoSizePreferenceKey(), defaultFifoSizeBytes());
+        aeReaderNumBuffers = CypressFX2.prefs.getInt(numBuffersPreferenceKey(), defaultNumBuffers());
+    }
+
+    /** Preference key for the host bulk-IN size. DVS128 uses its own key. */
+    protected String fifoSizePreferenceKey() {
+        return "CypressFX2.AEReader.fifoSize";
+    }
+
+    /** Preference key for how many bulk-IN buffers are queued. */
+    protected String numBuffersPreferenceKey() {
+        return "CypressFX2.AEReader.numBuffers";
+    }
+
+    /** Preference key for events kept per display frame. */
+    protected String aeBufferSizePreferenceKey() {
+        return "CypressFX2.aeBufferSize";
+    }
+
+    /** FIFO bytes when {@link #fifoSizePreferenceKey()} is unset. */
+    protected int defaultFifoSizeBytes() {
+        return DEFAULT_AE_READER_FIFO_SIZE;
+    }
+
+    /** Buffer count when {@link #numBuffersPreferenceKey()} is unset. */
+    protected int defaultNumBuffers() {
+        return DEFAULT_AE_READER_NUM_BUFFERS;
+    }
+
+    /** Render events when {@link #aeBufferSizePreferenceKey()} is unset. */
+    protected int defaultAeBufferSize() {
+        return AE_BUFFER_SIZE;
     }
 
     /**
@@ -1192,11 +1226,11 @@ public class CypressFX2 implements AEMonitorInterface, ReaderBufferControl, USBI
 
     volatile boolean dontwrap = false; // used for resetTimestamps
 
-    /** Davis240C / DVS128 FX2 live-tuning defaults (shared CypressFX2 prefs node). */
+    /** Shared FX2 default (Davis240C and others). DVS128 overrides this. */
     private static final int DEFAULT_AE_READER_FIFO_SIZE = 32768;
     private static final int DEFAULT_AE_READER_NUM_BUFFERS = 4;
 
-    private int aeReaderFifoSize = CypressFX2.prefs.getInt("CypressFX2.AEReader.fifoSize", DEFAULT_AE_READER_FIFO_SIZE);
+    private int aeReaderFifoSize = DEFAULT_AE_READER_FIFO_SIZE;
 
     /**
      * sets the buffer size for the aereader thread. optimal size depends on
@@ -1206,17 +1240,27 @@ public class CypressFX2 implements AEMonitorInterface, ReaderBufferControl, USBI
      */
     public void setAEReaderFifoSize(final int size) {
         aeReaderFifoSize = size;
-        CypressFX2.prefs.putInt("CypressFX2.AEReader.fifoSize", size);
+        CypressFX2.prefs.putInt(fifoSizePreferenceKey(), size);
     }
 
-    private int aeReaderNumBuffers = CypressFX2.prefs.getInt("CypressFX2.AEReader.numBuffers", DEFAULT_AE_READER_NUM_BUFFERS);
+    /** FIFO bytes loaded for the next reader, before a live reconfiguration. */
+    protected final int aeReaderFifoBytes() {
+        return aeReaderFifoSize;
+    }
+
+    /** Buffer count loaded for the next reader, before a live reconfiguration. */
+    protected final int aeReaderBufferCount() {
+        return aeReaderNumBuffers;
+    }
+
+    private int aeReaderNumBuffers = DEFAULT_AE_READER_NUM_BUFFERS;
 
     /**
      * sets the number of buffers for the aereader thread.
      */
     public void setAEReaderNumBuffers(final int number) {
         aeReaderNumBuffers = number;
-        CypressFX2.prefs.putInt("CypressFX2.AEReader.numBuffers", number);
+        CypressFX2.prefs.putInt(numBuffersPreferenceKey(), number);
     }
 
     /**
@@ -1407,15 +1451,33 @@ public class CypressFX2 implements AEMonitorInterface, ReaderBufferControl, USBI
                 cycleCounter++;
                 usbPacketStatistics.addSample(transfer, getFifoSize(), getNumBuffers());
 
+                // UsbPipelineBench separates pool-lock wait from translate time.
+                // On DVS128 the parse was ~12 µs/chunk, so a 200 ms gap between 64 KiB
+                // reads was the sensor filling the FIFO, not a slow host parser.
+                // Low-rate sensors need a small FIFO to keep the view responsive.
+                final UsbPipelineBench.Sample bench = UsbPipelineBench.newSample("FX2");
+                final long benchWaitStart = bench != null ? System.nanoTime() : 0L;
                 synchronized (aePacketRawPool) {
+                    if (bench != null) {
+                        bench.limitLockNs = System.nanoTime() - benchWaitStart;
+                    }
                     if (!bufferLifecycle.isCurrent(generation)) {
                         return;
                     }
                     if ((transfer.status() == LibUsb.TRANSFER_COMPLETED)
                             || (transfer.status() == LibUsb.TRANSFER_CANCELLED)) {
+                        final int eventsBefore = eventCounter;
+                        final long parseStart = bench != null ? System.nanoTime() : 0L;
                         acquisitionCycle.markRaw(chip, aePacketRawPool.writeBuffer());
                         translateEvents(transfer.buffer());
                         acquisitionCycle.finish(chip, CypressFX2.this::labelAcquisitionRaw);
+                        if (bench != null) {
+                            bench.usbBytes = transfer.actualLength();
+                            bench.eventsParsed = Math.max(0, eventCounter - eventsBefore);
+                            bench.parseNs = System.nanoTime() - parseStart;
+                            bench.totalNs = bench.limitLockNs + bench.parseNs;
+                            UsbPipelineBench.record(bench);
+                        }
                     } else {
                         CypressFX2.this.markUsbInLost();
                         final String err = LibUsb.errorName(transfer.status());
@@ -1476,7 +1538,7 @@ public class CypressFX2 implements AEMonitorInterface, ReaderBufferControl, USBI
             }
 
             this.fifoSize = fifoSize;
-            CypressFX2.prefs.putInt("CypressFX2.AEReader.fifoSize", fifoSize);
+            CypressFX2.prefs.putInt(fifoSizePreferenceKey(), fifoSize);
             monitor.aeReaderFifoSize = fifoSize;
             bufferLifecycle.schedule(new Config(this.fifoSize, this.numBuffers));
         }
@@ -1489,7 +1551,7 @@ public class CypressFX2 implements AEMonitorInterface, ReaderBufferControl, USBI
         @Override
         public void setNumBuffers(final int numBuffers) {
             this.numBuffers = numBuffers;
-            CypressFX2.prefs.putInt("CypressFX2.AEReader.numBuffers", numBuffers);
+            CypressFX2.prefs.putInt(numBuffersPreferenceKey(), numBuffers);
             monitor.aeReaderNumBuffers = numBuffers;
             bufferLifecycle.schedule(new Config(this.fifoSize, this.numBuffers));
         }
@@ -1619,7 +1681,7 @@ public class CypressFX2 implements AEMonitorInterface, ReaderBufferControl, USBI
             return;
         }
         aeBufferSize = size;
-        CypressFX2.prefs.putInt("CypressFX2.aeBufferSize", aeBufferSize);
+        CypressFX2.prefs.putInt(aeBufferSizePreferenceKey(), aeBufferSize);
         allocateAEBuffers();
     }
 

@@ -76,6 +76,11 @@ Edits apply a moment after you stop changing a field, while the camera is runnin
 <li><b>FIFO bytes</b> &mdash; size of each host USB read (4&nbsp;KiB to 2&nbsp;MiB).
 The camera ends a transfer when its own chunk is finished, or when this buffer is full.
 A larger FIFO does not make the camera send larger packets.
+A low-rate sensor such as the DVS128 should keep this small.
+While events arrive steadily the camera sends full USB packets and does not end the read early,
+so the host view updates once each time this buffer fills.
+A 64&nbsp;KiB FIFO at about 100k events/s updates only a few times a second and the picture is jerky.
+DVS128 defaults to 4&nbsp;KiB.
 NRV is fixed at 64&nbsp;KiB: the camera ends each read at 65,504 bytes, so a larger host buffer stays empty.</li>
 <li><b>Buffers</b> &mdash; how many of those reads are queued at once (1&ndash;32).
 This covers a short pause in jAER. It does not change packet size.
@@ -97,8 +102,10 @@ Nothing is averaged across seconds, or since the camera was opened.
 The table stays blank until the next second of reads.</p>
 <ul>
 <li><b>Fill</b> &mdash; average completed size divided by FIFO.
-The note &ldquo;FIFO full&rdquo; means that average is at least 85%.
-It is not a report that the camera overflowed.
+At least 85% means reads are coming back full. That is not a report that the camera overflowed.
+On a low-rate sensor a full read with a long interval is the host waiting for the FIFO to fill.
+The display cannot update until that read completes, so a large FIFO makes the view unresponsive.
+Lower the FIFO. Raise it only when the status line says overrun.
 A low fill means the camera sent less than the FIFO you requested.</li>
 <li><b>Avg read size</b> &mdash; mean bytes in each completed read.</li>
 <li><b>Interval</b> &mdash; average time between completed reads.</li>

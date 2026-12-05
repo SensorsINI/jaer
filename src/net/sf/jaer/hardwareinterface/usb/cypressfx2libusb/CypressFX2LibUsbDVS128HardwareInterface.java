@@ -40,6 +40,18 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
     protected static Preferences prefs = JaerConstants.PREFS_ROOT_HARDWARE;
     /** Pref kill-switch for USB→PacketBundle polarity demux. */
     public static final String PREF_USB_TYPED_DEMUX = "CypressFX2DVS128.usbTypedDemux";
+    /**
+     * Host bulk-IN size. A continuous DVS128 stream fills a large FIFO before
+     * the firmware sends a short packet, so the view updates once per buffer.
+     */
+    public static final int DEFAULT_FIFO_BYTES = 4096;
+    /** Queued bulk-IN buffers. 8 × 4096 is 32 KB, enough to cover a short pause. */
+    public static final int DEFAULT_NUM_BUFFERS = 8;
+    /** Events kept for one display frame. */
+    public static final int DEFAULT_RENDER_EVENTS = 100_000;
+    public static final String PREF_FIFO_BYTES = "CypressFX2DVS128.AEReader.fifoSize";
+    public static final String PREF_NUM_BUFFERS = "CypressFX2DVS128.AEReader.numBuffers";
+    public static final String PREF_RENDER_EVENTS = "CypressFX2DVS128.aeBufferSize";
     private boolean syncEventEnabled = true; // firmware rev 11+ needs master; do not load a shared pref (FlyEye slave mode used to persist false for every DVS128)
 
     /**
@@ -59,6 +71,39 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
     protected CypressFX2LibUsbDVS128HardwareInterface(final Device device) {
         super(device);
         CypressFX2.log.fine("DVS128 libusb USB typed demux=" + usbTypedDemuxActive + " (pref " + PREF_USB_TYPED_DEMUX + ")");
+        CypressFX2.log.info(String.format(
+                "DVS128 USB buffers fifo=%d bytes × %d, render events=%,d",
+                aeReaderFifoBytes(), aeReaderBufferCount(), getAEBufferSize()));
+    }
+
+    @Override
+    protected String fifoSizePreferenceKey() {
+        return PREF_FIFO_BYTES;
+    }
+
+    @Override
+    protected String numBuffersPreferenceKey() {
+        return PREF_NUM_BUFFERS;
+    }
+
+    @Override
+    protected String aeBufferSizePreferenceKey() {
+        return PREF_RENDER_EVENTS;
+    }
+
+    @Override
+    protected int defaultFifoSizeBytes() {
+        return DEFAULT_FIFO_BYTES;
+    }
+
+    @Override
+    protected int defaultNumBuffers() {
+        return DEFAULT_NUM_BUFFERS;
+    }
+
+    @Override
+    protected int defaultAeBufferSize() {
+        return DEFAULT_RENDER_EVENTS;
     }
 
     @Override
@@ -109,10 +154,20 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
      * method
      */
     @Override
+    public void setAEBufferSize(final int size) {
+        super.setAEBufferSize(size);
+        polarityBuilder.ensureCapacity(getAEBufferSize());
+    }
+
+    @Override
     public void startAEReader() throws HardwareInterfaceException { // raphael: changed from private to protected,
         // because i need to access this method
         setAeReader(new RetinaAEReader(this));
         allocateAEBuffers();
+        // EventPacket starts at 64k and doubles on the USB callback. A busy
+        // scene that fills the render buffer allocates the rest there and
+        // stalls the URB resubmit. Size both slots before acquisition.
+        polarityBuilder.ensureCapacity(getAEBufferSize());
         getAeReader().startThread();
         HardwareInterfaceException.clearException();
     }
