@@ -1,18 +1,20 @@
 # Event camera software comparison
 
-Same table as the [jAER README](../README.md#event-camera-software-comparison), with sources and projects left off. **Last reviewed: 2026-12-04.** Cells are from public docs and release notes. ✅ is yes, ❌ is no, 🟡 means a bias GUI is present but the docs do not show controls wrapped around the low-level pixel bias currents, and `—` means those docs do not say. Corrections welcome via pull requests.
+Same table as the [jAER README](../README.md#event-camera-software-comparison), with sources and projects left off. **Last reviewed: 2026-12-04.** Cells are from public docs and release notes. ✅ is yes, ❌ is no. Look for hover tooltips.
 
-Columns are applications and libraries people still ship and use: [jAER](https://jaerproject.org), [OpenEB](https://github.com/prophesee-ai/openeb), [DV](https://docs.inivation.com/software/dv/), [Metavision](https://docs.prophesee.ai/stable/), [NRV](https://nrv.kr/) (DVS Viewer and DELTA SDK), and [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers). **Vendor unlocked** means live cameras are not limited to one vendor. A cross means live cameras are only that vendor’s, including cameras that vendor supports through its own plugins.
+**Corrections** welcome via pull requests or brief email to tobi@ini.uzh.ch with subject line "Event cam software comparison correction".
+
+Columns are applications and libraries people still ship and use: [jAER](https://jaerproject.org), [OpenEB](https://github.com/prophesee-ai/openeb), [DV](https://docs.inivation.com/software/dv/), [Metavision](https://docs.prophesee.ai/stable/), [NRV](https://nrv.kr/), and [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers).
 
 | Feature | jAER | OpenEB | DV | Metavision | NRV | neuromorphic-drivers |
 | --- | --- | --- | --- | --- | --- | --- |
 | Name | [jAER](https://jaerproject.org) | [OpenEB](https://github.com/prophesee-ai/openeb) | [DV](https://docs.inivation.com/software/dv/) | [Metavision SDK](https://docs.prophesee.ai/stable/) | [NRV](https://nrv.kr/) | [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers) |
 | From | [Sensors Group, UZH-ETH](https://sensors.ini.ch) | [Prophesee](https://www.prophesee.ai/) | [iniVation](https://inivation.com/) | [Prophesee](https://www.prophesee.ai/) | [Neuro Reality Vision](https://nrv.kr/) | [International Centre for Neuromorphic Systems](https://github.com/neuromorphicsystems) |
-| Year started | 2007 | 2021 | 2019 | by 2020 | — | 2023 |
+| Year started | 2007 | 2021 | 2019 | by 2020 | 2026 | 2023 |
 | Last release | Nov 2026 (3.8.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Nov 2026 (1.5.1) | Nov 2026 (0.19.0) |
 | <abbr title="Free and Open Source Software">FOSS</abbr> | ✅ | ✅ | Partial | ❌ | — | ✅ |
 | License | [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) runtime; GUI redistributable | Proprietary | — | [MIT](https://opensource.org/license/mit) |
-| Vendor unlocked | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| <abbr title="Supports devices from multiple vendors">Vendor unlocked</abbr> | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | Windows | ✅ | Compile (Windows 11) | ✅ | ✅ (Windows 11) | ✅ | ✅ |
 | Linux | ✅ | Compile | ✅ | ✅ (Ubuntu 22.04 / 24.04) | ✅ (Ubuntu) | ✅ |
 | macOS | ✅ (Intel and Apple Silicon) | ❌ | ✅ (Apple Silicon GUI) | ❌ | ❌ | ✅ |
@@ -21,9 +23,10 @@ Columns are applications and libraries people still ship and use: [jAER](https:/
 | Homebrew | `jaer` | ❌ | `dv-runtime` | ❌ | ❌ | ❌ |
 | apt | ❌ | `metavision-openeb` | `dv-gui` | `metavision-sdk` | `delta-sdk` | ❌ |
 | pip/uv | ❌ | ❌ | `dv-processing` | ❌ | ❌ | `neuromorphic-drivers` |
+| <abbr title="Targets robots and embedded single board computer systems">Embedded ARM</abbr> | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) |
 | Self-update check | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Capture | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (library) |
-| OpenCV live-cams | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| <abbr title="Detects and captures OpenCV (e.g. webcam) cameras">OpenCV live-cams</abbr> | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | <abbr title="Green check: the GUI wraps the pixel bias currents in plain controls such as threshold, on/off balance, bandwidth, and maximum firing rate.">User-friendly</abbr> bias control | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code |
 | Denoising | ✅ | In-sensor settings only | ✅ | ✅ | — | ❌ |
 | 2D color modes | ✅ | Basic viewer | ✅ | ✅ (Studio themes) | ✅ | ❌ |
@@ -38,6 +41,8 @@ Columns are applications and libraries people still ship and use: [jAER](https:/
 Native recording format is listed first. Playback and export are what that package opens or writes, not every format a separate repo can convert.
 
 The install rows are the package name for that tool. jAER is `winget install SensorsINI.jAER` and Homebrew cask `jaer` (tap `sensorsini/jaer`). The Linux `.deb` is not an apt package. OpenEB’s Ubuntu package is `metavision-openeb`. DV’s apt package is `dv-gui`; the Homebrew formula `dv-runtime` is the runtime, and the GUI is a download. `pip install dv-processing` is the processing library, not the GUI. Metavision’s apt package is `metavision-sdk`. NRV’s apt package is `delta-sdk`. The pip/uv row uses the same PyPI name for both tools. neuromorphic-drivers is `neuromorphic-drivers`. jAER, OpenEB, Metavision, and NRV are not on PyPI.
+
+Embedded ARM means a headless build for an embedded Linux board. jAER is desktop only (x64, plus desktop Apple Silicon). None of these columns document an embedded target other than ARM. DV ships `dv-runtime` for arm64 and armhf, including Raspberry Pi and Jetson, and the GUI is not installed on those boards. OpenEB and Metavision packages are amd64; the docs say to compile from source for Jetson and Raspberry Pi. NRV’s Ubuntu 24.04 arm64 package includes the API, examples, and the viewer. neuromorphic-drivers publishes Linux ARM64 wheels.
 
 User-friendly bias control is a ✅ only when the GUI wraps the pixel bias currents in plain controls. jAER’s panel does that for threshold, on/off balance, bandwidth, and maximum firing rate, and it shows the estimated ON and OFF contrast. DV’s configuration bar lists the raw biases. Metavision Studio edits `bias_diff_on`, `bias_diff_off`, `bias_fo`, `bias_hpf`, and `bias_refr` directly. NRV’s viewer has a Sensitivity step from Very low to Very high, and the docs do not show that step driving a set of bias currents. Those three are 🟡. OpenEB loads a JSON file. neuromorphic-drivers sets biases in code.
 
