@@ -53,6 +53,8 @@ On Windows, `winget install SensorsINI.jAER` installs jAER from the Microsoft ca
 
 <h3 id="live-clock-drift">Live clock drift</h3>
 
+Users who care about absolute timestamp accuracy and who make electrically-unsynchronized recordings from multiple devices over extended periods will find this calibration useful.
+
 **File → Measure clock drift…** while a camera is live opens **Measure live clock drift**. **Zero timestamps** starts a run. The dialog compares device event time with computer time from the moment each packet reaches the viewer. Close hides the window; the run continues until **Stop**, 4 hours idle, or low memory.
 
 The drift plot is device time minus computer time since the zero, with the fixed delay removed so the line starts at 0. The first three samples after a zero are left out of the fit. Samples far from the line are left out of the fit and of R². **Wall clock (currentTimeMillis)** fits against the wall clock. Leave it off to fit against the monotonic clock.
@@ -61,9 +63,9 @@ The drift plot is device time minus computer time since the zero, with the fixed
 
 A few tens of ppm is tens of milliseconds per hour. Two cameras, or a camera and a real-time output, walk apart over a long run unless each clock is mapped onto the computer. Store once per model and the live timestamps stay together.
 
-Checked on Windows. A DAVIS346 against the wall clock measured **+25.81 ppm** over 50 minutes (R² 0.998). After **Store**, events from that model were **−0.13 ppm**. The same check was run on Prophesee and NRV. ([358419b79](https://github.com/SensorsINI/jaer/commit/358419b79), [dd0a2c628](https://github.com/SensorsINI/jaer/commit/dd0a2c628))
+Checked on Windows. See sample run below. After calibration, the NRV DELTA10 residual was only 2ppm (about 7ms/h). Checks were run on Prophesee EVK4, NRV DELTA10, inilabs DVS128, and inivation DAVIS346. ([358419b79](https://github.com/SensorsINI/jaer/commit/358419b79), [dd0a2c628](https://github.com/SensorsINI/jaer/commit/dd0a2c628))
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/clock-drift-corrected.png" alt="Same DAVIS346 after 50 minutes. The title reads raw +25.81 ppm and events −0.13 ppm. The plot is a straight line of about +78 ms over 3100 seconds." width="90%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/clock-drift-corrected.png" alt="Sample run of device timestamp tick calibration." width="90%" />
 
 <h3 id="nrv-delta10">NRV DELTA10</h3>
 
@@ -78,13 +80,13 @@ DELTA10 (FX20) time now follows the computer clock. The old reconstruction treat
 5. On Windows, a DELTA10 with no driver shows in Device Manager as **EZ-USB FX20** (error 28) and never appears in libusb, so the old WinUSB dialog never ran. After startup, jAER asks Windows and offers the Zadig page. Choose **WinUSB**, then unplug and replug. ([c17f3029c](https://github.com/SensorsINI/jaer/commit/c17f3029c))
 6. On Linux, the iniVation udev rules cover `04b4:00f1` and leave the FX20 `04b4:00f0` inaccessible. When libusb returns access denied, jAER shows the commands that install `/etc/udev/rules.d/99-jaer-nrv.rules`. **Copy commands**, run them, then unplug and replug. ([076b65d42](https://github.com/SensorsINI/jaer/commit/076b65d42))
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/unknown-delta10-camera.png" alt="Device Manager with EZ-USB FX20 under Other devices and a yellow bang" width="55%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/unknown-delta10-camera.png" alt="Device Manager with EZ-USB FX20 under Other devices and a yellow bang" width="35%" />
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/zadig-prompt.png" alt="jAER dialog: Windows WinUSB driver required for an NRV DELTA10 with no driver, and a button that opens the Zadig website" width="80%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/zadig-prompt.png" alt="jAER dialog: Windows WinUSB driver required for an NRV DELTA10 with no driver, and a button that opens the Zadig website" width="40%" />
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/zadig-site.png" alt="Zadig website, with the Zadig window set to install WinUSB" width="70%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/zadig-site.png" alt="Zadig website, with the Zadig window set to install WinUSB" width="40%" />
 
-<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/delta10-winusb-correct-driver.png" alt="EZ-USB FX20 Driver tab after Zadig: provider libwdi, WinUSB 6.1.7600.16385, device listed under Universal Serial Bus devices" width="70%" />
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.8.3/delta10-winusb-correct-driver.png" alt="EZ-USB FX20 Driver tab after Zadig: provider libwdi, WinUSB 6.1.7600.16385, device listed under Universal Serial Bus devices" width="40%" />
 
 **ThresholdMeasurementEdmundChart** measures ON and OFF contrast thresholds from an Edmund Optics density-step chart panned across a center ROI. Draw a box narrower than one gray patch. The overlay reports the measured threshold in e-folds and percent, next to the bias-panel estimate when the chip has one. The recording below is an NRV DELTA10. ([d8572139e](https://github.com/SensorsINI/jaer/commit/d8572139e))
 
