@@ -36,6 +36,7 @@ import net.sf.jaer.event.orientation.OrientationEventInterface;
 import net.sf.jaer.eventio.AEInputStream;
 import net.sf.jaer.util.SpikeSound;
 import javax.swing.JRadioButtonMenuItem;
+import javax.swing.SwingUtilities;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.ApsDvsEventPacket;
 import net.sf.jaer.event.TypedEvent;
@@ -79,6 +80,8 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
 
     private ButtonGroup colorModeButtonGroup = new ButtonGroup();
     private JMenu colorModeMenu = null;
+    /** View-menu submenu title. AEViewer removes every menu with this text on chip switch. */
+    static final String COLOR_MODE_MENU_TEXT = "Color rendering mode";
     private HashMap<ColorMode, JMenuItem> colorModeButtonMap = new HashMap();
 
     protected SlidingWindowEventPacketFifo slidingWindowPacketFifo = null; // used to store copies of past packets for rendering sliding window
@@ -981,7 +984,10 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
      * @return the menu
      */
     private JMenu contructColorModeMenu() {
-        JMenu menu = new JMenu("Color rendering mode");
+        JMenu menu = new JMenu(COLOR_MODE_MENU_TEXT);
+        // GLCanvas is heavyweight; a lightweight submenu popup is hidden behind it
+        // (same reason as ChipCanvas display-method menu).
+        menu.getPopupMenu().setLightWeightPopupEnabled(false);
         for (ColorMode m : colorModes) {
             JMenuItem item = new ColorModeMenuItem(m);
             menu.add(item);
@@ -1001,6 +1007,23 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
     }
 
     /**
+     * Checks the radio item for {@code mode} after the current AWT event.
+     * {@code c} / Ctrl+c run as a different menu item's accelerator; selecting
+     * the radio item inside that action is overwritten when the menu closes.
+     */
+    private void selectColorModeMenuItem(final ColorMode mode) {
+        final JMenuItem item = colorModeButtonMap.get(mode);
+        if (item == null) {
+            return;
+        }
+        SwingUtilities.invokeLater(() -> {
+            if (this.colorMode == mode) {
+                item.setSelected(true);
+            }
+        });
+    }
+
+    /**
      * @param colorMode the rendering method, e.g. gray, red/green, time
      * encoded.
      */
@@ -1010,10 +1033,7 @@ public class AEChipRenderer extends Chip2DRenderer implements PropertyChangeList
         }
         ColorMode old = this.colorMode;
         this.colorMode = colorMode;
-        JMenuItem item = colorModeButtonMap.get(colorMode);
-        if (item != null) {
-            item.setSelected(true);
-        }
+        selectColorModeMenuItem(colorMode);
         prefs.put("ChipRenderer.colorMode", colorMode.name());
         log.info(this.getClass().getSimpleName() + ": colorMode=" + colorMode);
         getSupport().firePropertyChange(EVENT_COLOR_MODE_CHANGE, old, colorMode);

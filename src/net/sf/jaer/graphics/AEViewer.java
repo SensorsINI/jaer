@@ -3878,6 +3878,42 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
+     * Puts the current renderer's color-mode submenu in the View menu, just
+     * after Previous color rendering mode, and drops any earlier one.
+     * Startup often builds a default chip and then the camera chip. Leaving
+     * both submenus made clicks change the discarded renderer while
+     * {@code c} / Ctrl+c changed the live one and its (hidden) radio items.
+     */
+    private void installColorModeMenu() {
+        // Drop every previous "Color rendering mode" submenu. setAeChipClass
+        // used to insert another one and leave the old renderer's menu in place.
+        Component[] existing = viewMenu.getMenuComponents();
+        for (int i = existing.length - 1; i >= 0; i--) {
+            if (existing[i] instanceof JMenu
+                    && AEChipRenderer.COLOR_MODE_MENU_TEXT.equals(((JMenu) existing[i]).getText())) {
+                viewMenu.remove(existing[i]);
+            }
+        }
+        if (chip == null || chip.getRenderer() == null) {
+            return;
+        }
+        JMenu menu = chip.getRenderer().getColorModeMenu();
+        if (menu == null) {
+            return;
+        }
+        menu.setMnemonic('m');
+        int insertAt = viewMenu.getMenuComponentCount();
+        Component[] comps = viewMenu.getMenuComponents();
+        for (int i = 0; i < comps.length; i++) {
+            if (comps[i] == cyclePreviousColorRenderingMethodMenuItem) {
+                insertAt = i + 1;
+                break;
+            }
+        }
+        viewMenu.add(menu, insertAt);
+    }
+
+    /**
      * Sets the device class, e.g. DVS127, from the fully qualified class name
      * which is provided by the menu item itself.
      *
@@ -4048,17 +4084,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             }
 
             // add renderer actions
-            // TODO ugly, put the color mode menu at correct spot in View menu
-            int i = 0, colorModeSelectionMenuLocation = 0;
-            for (Component c : viewMenu.getMenuComponents()) {
-                if (c == cyclePreviousColorRenderingMethodMenuItem) {
-                    colorModeSelectionMenuLocation = i + 1;
-                    break;
-                }
-                i++;
-            }
-            chip.getRenderer().getColorModeMenu().setMnemonic('m');
-            viewMenu.add(chip.getRenderer().getColorModeMenu(), colorModeSelectionMenuLocation);
+            installColorModeMenu();
 
             fadingMI.setAction(chip.getRenderer().toggleFadingAction);
             slidingMI.setAction(chip.getRenderer().toggleSlidingWindowAction);
