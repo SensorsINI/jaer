@@ -676,6 +676,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     private FileInfoTablePanel fileInfoTable;
     /** File → Measure clock drift. Reused while this viewer is open. */
     private ClockDriftDialog clockDriftDialog;
+    /** Live camera versus computer time. Opened only while no file is playing. */
+    private LiveClockDriftDialog liveClockDriftDialog;
+    /** Non-null while the live clock-drift window is open. ViewLoop offers samples. */
+    private volatile LiveClockDrift liveClockDrift;
     private JMenuItem measureClockDriftMenuItem;
     /** Header peek for the clock-drift menu, keyed by the open recording path. */
     private File clockDriftMenuFile;
@@ -2607,6 +2611,100 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             aemon.resetTimestamps();
         }
         getSupport().firePropertyChange(EVENT_TIMESTAMPS_RESET, null, EVENT_TIMESTAMPS_RESET);
+    }
+
+    /**
+     * Same as Interface → Zero timestamps, including every viewer when sync is on.
+     * The live clock-drift window uses this so each open viewer starts a new run.
+     */
+    void zeroTimestampsForClockDrift() {
+        if (jaerViewer != null && jaerViewer.isSyncEnabled()) {
+            jaerViewer.zeroTimestamps();
+        } else {
+            zeroTimestamps();
+        }
+    }
+
+    void setLiveClockDrift(LiveClockDrift drift) {
+        liveClockDrift = drift;
+    }
+
+    /**
+     * Live measurement is only for a streaming camera with no file open.
+     * Timeshift playback stays in {@link PlayMode#LIVE} while the recording is on screen.
+     */
+    private boolean isLiveClockDriftMode() {
+        if (getPlayMode() != PlayMode.LIVE || isLiveTimeshiftView()) {
+            return false;
+        }
+        if (getAeFileInputStream() != null) {
+            return false;
+        }
+        return aemon != null && aemon.isOpen();
+    }
+
+    /** One live packet, or nothing when a file is playing or the window is closed. */
+    private void noteLiveClockDrift(PacketBundle bundle, net.sf.jaer.aemonitor.AEPacketRaw raw) {
+        LiveClockDrift drift = liveClockDrift;
+        if (drift == null || drift.isStopped() || !isLiveClockDriftMode()) {
+            return;
+        }
+        if (aemon instanceof NRVHardwareInterface nrv) {
+            Long elapsed = nrv.rawDeviceElapsedUs();
+            if (elapsed == null) {
+                return;
+            }
+            boolean haveEvents = (bundle != null && !bundle.isEmpty())
+                    || (raw != null && raw.getNumEvents() > 0);
+            if (!haveEvents) {
+                return;
+            }
+            drift.offer(elapsed, System.nanoTime(), false);
+            return;
+        }
+        long deviceUs;
+        if (bundle != null && !bundle.isEmpty()) {
+            deviceUs = bundle.getLastTimestampUs();
+        } else if (raw != null && raw.getNumEvents() > 0) {
+            deviceUs = raw.getLastTimestamp();
+        } else {
+            return;
+        }
+        drift.offer(deviceUs, System.nanoTime(), true);
+    }
+
+    String liveClockDriftCaption() {
+        String chipName = chip == null || chip.getName() == null ? "" : chip.getName().trim();
+        String hw = "";
+        if (aemon != null) {
+            try {
+                hw = aemon.getTypeName();
+            } catch (RuntimeException ex) {
+                hw = aemon.getClass().getSimpleName();
+            }
+        }
+        if (hw == null) {
+            hw = "";
+        }
+        hw = hw.trim();
+        if (hw.isEmpty()) {
+            return chipName.isEmpty() ? "Live camera" : chipName;
+        }
+        if (chipName.isEmpty() || chipName.equals(hw)) {
+            return hw;
+        }
+        return chipName + " - " + hw;
+    }
+
+    String liveClockDriftTimeBase() {
+        if (aemon instanceof NRVHardwareInterface nrv && nrv.usesHostTimeStretch()) {
+            return "NRV device clock since the last zero, before host-time stretch. "
+                    + "The timestamps on screen are already mapped onto computer time.";
+        }
+        if (aemon instanceof NRVHardwareInterface) {
+            return "NRV device clock since the last zero.";
+        }
+        return "Device event timestamps since the last zero, compared with computer time when each packet reaches the viewer.";
     }
 
     /**
@@ -7198,9 +7296,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         closeMenuItem.setEnabled(true);
         saveAsMenuItem.setEnabled(yes && getAeFileInputStream() != null);
         showFileInfoMenuItem.setEnabled(yes && isShowFileInfoAvailable());
-        if (measureClockDriftMenuItem != null) {
-            measureClockDriftMenuItem.setEnabled(yes && isMeasureClockDriftAvailable());
-        }
+        updateMeasureClockDriftMenuItemEnabled();
         boolean timeshiftView = liveTimeshift != null && liveTimeshift.isViewingFile();
         setPlaybackSpeedMenuEnabled(yes || timeshiftView);
         rewindPlaybackMenuItem.setEnabled(yes);
@@ -7719,6 +7815,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                         }
 
                         numRawEvents = rawPacket != null ? rawPacket.getNumEvents() : cookedBundle.getNumPolarityEvents();
+                        if (liveClockDrift != null) {
+                            noteLiveClockDrift(viewLoopUsedHwTypedBundle ? cookedBundle : null, rawPacket);
+                        }
                         final boolean filtersNeeded = AcquisitionCycle.filtersBlockRenderSkip(
                                 chip.getFilterChain().getProcessingMode(), getPlayMode(),
                                 chip.getFilterChain().isAnyFilterEnabled(), isRecordFilteredEventsEnabled());
@@ -9792,7 +9891,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
 
         measureClockDriftMenuItem.setMnemonic('M');
         measureClockDriftMenuItem.setText("Measure clock drift...");
-        measureClockDriftMenuItem.setToolTipText("Cross-correlate packet activity of each camera, then save a copy with the other cameras mapped onto the reference clock.");
+        measureClockDriftMenuItem.setToolTipText("Live: this camera's clock against computer time. Playback: cross-correlate cameras in the open recording.");
         measureClockDriftMenuItem.setEnabled(false);
         measureClockDriftMenuItem.addActionListener(new java.awt.event.ActionListener() {
             public void actionPerformed(java.awt.event.ActionEvent evt) {
@@ -15553,9 +15652,14 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         }
 
         private void updateMeasureClockDriftMenuItemEnabled() {
-            if (measureClockDriftMenuItem != null) {
-                measureClockDriftMenuItem.setEnabled(isMeasureClockDriftAvailable());
+            if (measureClockDriftMenuItem == null) {
+                return;
             }
+            boolean live = isLiveClockDriftMode();
+            measureClockDriftMenuItem.setEnabled(live || isFileClockDriftAvailable());
+            measureClockDriftMenuItem.setToolTipText(live
+                    ? "Measure this camera's timestamp clock against computer time. Each Zero timestamps starts a new run."
+                    : "Cross-correlate packet activity of each camera, then save a copy with the other cameras mapped onto the reference clock.");
         }
 
         /**
@@ -15569,8 +15673,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             return getAeFileInputStream() instanceof Aedat4FileInputStream;
         }
 
-        /** Muxed AEDAT-4 playback with at least two event cameras. */
-        private boolean isMeasureClockDriftAvailable() {
+        /** Muxed AEDAT-4 playback with at least two event cameras. Not used while a file is playing for the live window. */
+        private boolean isFileClockDriftAvailable() {
             if (getPlayMode() != PlayMode.PLAYBACK) {
                 return false;
             }
@@ -15590,6 +15694,18 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         }
 
         private void measureClockDriftMenuItemActionPerformed(java.awt.event.ActionEvent evt) {
+            // Live only when this viewer is streaming and no file is open.
+            // Timeshift keeps PlayMode.LIVE while the recording is on screen.
+            if (isLiveClockDriftMode()) {
+                if (liveClockDriftDialog == null) {
+                    liveClockDriftDialog = new LiveClockDriftDialog(this);
+                }
+                liveClockDriftDialog.showLive();
+                return;
+            }
+            if (getPlayMode() != PlayMode.PLAYBACK) {
+                return;
+            }
             AEFileInputStreamInterface stream = getAeFileInputStream();
             if (stream == null || stream.getFile() == null) {
                 return;

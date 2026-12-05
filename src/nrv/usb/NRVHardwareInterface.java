@@ -364,6 +364,26 @@ public class NRVHardwareInterface implements BiasgenHardwareInterface, AEMonitor
         }
     }
 
+    /**
+     * Unstretched device microseconds since the last software timestamp zero,
+     * or {@code null} until that zero. Host-time stretch does not change this.
+     */
+    public Long rawDeviceElapsedUs() {
+        if (aeReader == null) {
+            return null;
+        }
+        S5KRC1SParser.ClockDrift sample = aeReader.getParser().sampleClockDrift();
+        if (sample == null) {
+            return null;
+        }
+        return sample.deviceElapsedUs;
+    }
+
+    /** True when viewer timestamps are scaled onto computer time. */
+    public boolean usesHostTimeStretch() {
+        return aeReader != null && aeReader.getParser().isHostTimeStretchEnabled();
+    }
+
     @Override
     public synchronized void open() throws HardwareInterfaceException {
         if (isOpen()) {

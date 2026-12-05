@@ -71,6 +71,12 @@ public class XYChart extends Chart {
 		legendColors.add(new float[] {r, g, b});
 	}
 
+	/** Drop legend lines so a live plot can rewrite them. */
+	public void clearLegend() {
+		legendLabels.clear();
+		legendColors.clear();
+	}
+
 	/**
 	 * Create a new XYChart.
 	 */
