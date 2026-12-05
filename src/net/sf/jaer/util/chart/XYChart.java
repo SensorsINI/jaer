@@ -8,6 +8,8 @@ package net.sf.jaer.util.chart;
 
 import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
+import com.jogamp.opengl.GL2ES1;
+import com.jogamp.opengl.fixedfunc.GLMatrixFunc;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Insets;
@@ -29,6 +31,10 @@ import com.jogamp.opengl.util.awt.TextRenderer;
 public class XYChart extends Chart {
 
 	protected boolean gridEnabled = true;
+	/** Bold horizontal line where the Y axis is 0, when 0 is inside the range. */
+	private boolean zeroLineEnabled;
+	/** Draw the Y axis title up the left side instead of across the top. */
+	private boolean yAxisLabelVertical;
 
 	/**
 	 * Get the value of gridEnabled
@@ -46,6 +52,16 @@ public class XYChart extends Chart {
 	 */
 	public void setGridEnabled(boolean gridEnabled) {
 		this.gridEnabled = gridEnabled;
+	}
+
+	/** Draw a bold grid line through Y = 0 when that value is on the axis. */
+	public void setZeroLineEnabled(boolean zeroLineEnabled) {
+		this.zeroLineEnabled = zeroLineEnabled;
+	}
+
+	/** Rotate the Y axis title so it reads upward along the left side. */
+	public void setYAxisLabelVertical(boolean yAxisLabelVertical) {
+		this.yAxisLabelVertical = yAxisLabelVertical;
 	}
 	protected String[] axesLabels;
 	protected TextRenderer axisLabelRenderer;
@@ -120,6 +136,30 @@ public class XYChart extends Chart {
 		}
 	}
 
+	@Override
+	protected void drawBodyOverlay(GL2 gl) {
+		if (!zeroLineEnabled || categories.length == 0) {
+			return;
+		}
+		Axis yAxis = categories[0].axes[1];
+		if (!(yAxis.size > 0.0)) {
+			return;
+		}
+		double fraction = (0.0 - yAxis.min) / yAxis.size;
+		if (fraction <= 0.0 || fraction >= 1.0) {
+			return;
+		}
+		float[] fg = new float[4];
+		getForeground().getColorComponents(fg);
+		gl.glLineWidth(3f);
+		gl.glColor3fv(fg, 0);
+		gl.glBegin(GL.GL_LINES);
+		gl.glVertex2d(0.0, fraction);
+		gl.glVertex2d(1.0, fraction);
+		gl.glEnd();
+		gl.glLineWidth(1f);
+	}
+
 	/**
 	 * Draw the decoration.
 	 */
@@ -136,8 +176,13 @@ public class XYChart extends Chart {
 		int xPad0 = labelInkPad == null ? 0 : labelInkPad[0];
 		int xPad1 = labelInkPad == null ? 0 : labelInkPad[1];
 		axisLabelRenderer.draw(axesLabels[0], axisLabelAreas[0].x + xPad0, axisLabelAreas[0].y);
-		axisLabelRenderer.draw(axesLabels[1], axisLabelAreas[1].x + xPad1, axisLabelAreas[1].y);
+		if (!yAxisLabelVertical) {
+			axisLabelRenderer.draw(axesLabels[1], axisLabelAreas[1].x + xPad1, axisLabelAreas[1].y);
+		}
 		axisLabelRenderer.endRendering();
+		if (yAxisLabelVertical && bodyArea != null) {
+			drawVerticalYAxisLabel(gl, width, height);
+		}
 		if (textRenderer != null && bodyArea != null && (tickLabelsEnabled || !legendLabels.isEmpty())) {
 			textRenderer.beginRendering(width, height);
 			if (tickLabelsEnabled && categories.length > 0) {
@@ -193,7 +238,10 @@ public class XYChart extends Chart {
 			bodyArea.height -= grow;
 		}
 		int namePad = labelInkPad == null ? 0 : labelInkPad[1];
-		int leftNeed = Math.max(tickW + 24, axisLabelAreas[1].width + namePad + 16);
+		int labelSpan = yAxisLabelVertical
+				? axisLabelAreas[1].height + 12
+				: axisLabelAreas[1].width + namePad + 16;
+		int leftNeed = yAxisLabelVertical ? labelSpan + tickW + 20 : Math.max(tickW + 24, labelSpan);
 		if (bodyArea.x < leftNeed) {
 			int grow = leftNeed - bodyArea.x;
 			bodyArea.x += grow;
@@ -210,6 +258,37 @@ public class XYChart extends Chart {
 		int aboveTicks = bodyArea.y + bodyArea.height + tickH / 2 + 8;
 		int topLimit = height - axisLabelAreas[1].height - 2;
 		axisLabelAreas[1].y = Math.min(aboveTicks, Math.max(2, topLimit));
+		if (yAxisLabelVertical) {
+			axisLabelAreas[1].x = bodyArea.x - tickW - 18;
+		}
+	}
+
+	/**
+	 * Y title reading upward. Positive screen Y is the positive end of the axis.
+	 * The baseline sits just left of the tick numbers.
+	 */
+	private void drawVerticalYAxisLabel(GL2 gl, int width, int height) {
+		String label = axesLabels[1];
+		float textW = Math.max(1f, axisLabelAreas[1].width);
+		float avail = Math.max(40f, bodyArea.height - 8f);
+		float scale = textW > avail ? avail / textW : 1f;
+		float drawn = textW * scale;
+		float x = axisLabelAreas[1].x;
+		float y = bodyArea.y + (bodyArea.height - drawn) / 2f;
+		gl.glDisable(GL2ES1.GL_CLIP_PLANE0);
+		gl.glDisable(GL2ES1.GL_CLIP_PLANE1);
+		gl.glDisable(GL2ES1.GL_CLIP_PLANE2);
+		gl.glDisable(GL2ES1.GL_CLIP_PLANE3);
+		gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
+		gl.glPushMatrix();
+		gl.glLoadIdentity();
+		gl.glTranslatef(x, y, 0f);
+		gl.glRotatef(90f, 0f, 0f, 1f);
+		axisLabelRenderer.begin3DRendering();
+		applyLabelColor(axisLabelRenderer);
+		axisLabelRenderer.draw3D(label, 0f, 0f, 0f, scale);
+		axisLabelRenderer.end3DRendering();
+		gl.glPopMatrix();
 	}
 
 	/** Colored dashes and captions in the band above the plot. */

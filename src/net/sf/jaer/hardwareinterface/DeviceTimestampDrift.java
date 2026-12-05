@@ -81,6 +81,18 @@ public final class DeviceTimestampDrift {
     }
 
     /**
+     * Absolute factor to store from a fit of timestamps that already include the
+     * current factor. A flat recorded line (fitted scale 1) keeps the current factor.
+     * Returns NaN when either scale is not usable.
+     */
+    public static double factorToStore(double fittedRecordedUsPerHostUs, double currentDeviceUsPerHostUs) {
+        if (!isUsableScale(fittedRecordedUsPerHostUs) || !isUsableScale(currentDeviceUsPerHostUs)) {
+            return Double.NaN;
+        }
+        return fittedRecordedUsPerHostUs * currentDeviceUsPerHostUs;
+    }
+
+    /**
      * Save the measured factor for this model. The factor is device microseconds
      * per host microsecond. Returns false when it is not finite or not in
      * {@code [0.5, 1.5]}.
@@ -120,8 +132,7 @@ public final class DeviceTimestampDrift {
 
     /**
      * Device microseconds recovered from a host timestamp that was already
-     * divided by this model's factor. The live measurement uses this so a later
-     * fit is still the raw device clock.
+     * divided by this model's factor.
      */
     public static long toDeviceUs(Model model, long hostUs) {
         double scale = deviceUsPerHostUs(model);
@@ -176,6 +187,14 @@ public final class DeviceTimestampDrift {
             long device = toDeviceUs(model, host);
             if (Math.abs(device - 1_000_000L) > 1L) {
                 throw new AssertionError("round trip " + device);
+            }
+            double kept = factorToStore(1.0d, 1.000033d);
+            if (Math.abs(kept - 1.000033d) > 1e-12) {
+                throw new AssertionError("a flat recorded fit must keep the stored factor, got " + kept);
+            }
+            double updated = factorToStore(1.000010d / 1.000033d, 1.000033d);
+            if (Math.abs(updated - 1.000010d) > 1e-9) {
+                throw new AssertionError("store must replace the factor with the new crystal rate, got " + updated);
             }
             if (!isUsableScale(FACTORY_DEVICE_US_PER_HOST_US) || isUsableScale(2.0d)) {
                 throw new AssertionError("scale range");

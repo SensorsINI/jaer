@@ -8,6 +8,9 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.logging.Logger;
 
+import org.apache.commons.math3.stat.descriptive.rank.Median;
+import org.apache.commons.math3.stat.regression.SimpleRegression;
+
 /**
  * Device timestamp clock against computer time, for one live viewer.
  *
@@ -52,6 +55,15 @@ public final class LiveClockDrift {
      * unwrap state. The regression is the same calculation on the samples that remain.
      */
     static final int LEADING_SAMPLES_LEFT_OUT = 3;
+    /**
+     * A sample is left out of the fit when its residual is farther than this
+     * many robust standard deviations, and also farther than {@link #OUTLIER_FLOOR_US}.
+     * Ordinary millisecond jitter stays in the fit and in R².
+     */
+    private static final double OUTLIER_SIGMAS = 10.0;
+    /** Do not drop a sample closer than this. The NRV spikes are tens of milliseconds. */
+    private static final double OUTLIER_FLOOR_US = 8_000.0;
+    private static final double MAD_TO_SIGMA = 1.4826;
     private static final Logger log = Logger.getLogger("net.sf.jaer");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss")
             .withZone(ZoneId.systemDefault());
@@ -304,6 +316,7 @@ public final class LiveClockDrift {
         assertIdleStops();
         assertLeadingSamplesAreLeftOut();
         assertWallClockHostDoesNotIdleStop();
+        assertOutliersDoNotPullTheFit();
     }
 
     public static void main(String[] args) {
@@ -507,6 +520,37 @@ public final class LiveClockDrift {
         }
     }
 
+    /** Two 40 ms spikes must not move a 20 ppm line or the drift R². */
+    private static void assertOutliersDoNotPullTheFit() {
+        LiveClockDrift drift = new LiveClockDrift();
+        long t0 = 17_000_000_000L;
+        drift.onReset(t0);
+        double scale = 1.000020;
+        for (int i = 1; i <= 80; i++) {
+            long hostUs = i * 200_000L;
+            long device = Math.round(scale * hostUs);
+            if (i == 70 || i == 75) {
+                device -= 40_000L;
+            }
+            drift.offer(device, t0 + i * 200_000_000L, true);
+        }
+        Snapshot snap = drift.snapshot();
+        if (Math.abs(snap.ppm - 20.0) > 0.05) {
+            throw new AssertionError("outlier ppm " + snap.ppm + "\n" + snap.report);
+        }
+        if (!snap.report.contains("Left out 2 samples")) {
+            throw new AssertionError(snap.report);
+        }
+        int r2At = snap.report.indexOf("Drift line R²: ");
+        if (r2At < 0) {
+            throw new AssertionError(snap.report);
+        }
+        double r2 = Double.parseDouble(snap.report.substring(r2At + "Drift line R²: ".length(), r2At + "Drift line R²: ".length() + 5));
+        if (r2 < 0.99) {
+            throw new AssertionError("outlier r2 " + r2 + "\n" + snap.report);
+        }
+    }
+
     /** One stored sample just below the signed 32-bit top, one second after the zero. */
     private void primeNearIntMax(long hostNanos) {
         active = true;
@@ -641,7 +685,7 @@ public final class LiveClockDrift {
         if (fit == null) {
             sb.append("Need a few more samples for a rate.\n");
         } else {
-            sb.append(String.format(Locale.ROOT, "Rate:       %+.2f ppm", fit.ppm));
+            sb.append(String.format(Locale.ROOT, "Measured:   %+.2f ppm", fit.ppm));
             if (n >= 3 && Double.isFinite(fit.ppmSe)) {
                 sb.append(String.format(Locale.ROOT, "  ± %.2f ppm", fit.ppmSe));
             }
@@ -650,13 +694,17 @@ public final class LiveClockDrift {
             sb.append("Intercept:  ").append(formatSignedUs(fit.interceptUs))
                     .append("  (fitted delay at the zero)\n");
             double clockErrorUs = (fit.slope - 1.0) * lastHostUs;
-            sb.append("Clock error over this run: ").append(formatSignedUs(clockErrorUs)).append('\n');
+            sb.append("Measured clock error over this run: ").append(formatSignedUs(clockErrorUs)).append('\n');
             if (Double.isFinite(fit.driftR2)) {
                 sb.append(String.format(Locale.ROOT, "Drift line R²: %.3f\n", fit.driftR2));
                 wrap(sb, r2Advice(fit.driftR2));
                 sb.append('\n');
             }
             sb.append("Residual RMS: ").append(formatAbsUs(fit.residualRmsUs)).append('\n');
+            if (fit.outliers > 0) {
+                sb.append("Left out ").append(fit.outliers)
+                        .append(" samples that sat far from the drift line. The rate and R² use the samples that remain.\n");
+            }
             if (hostUs[n - 1] > hostUs[0]) {
                 double end = (double) (deviceUs[n - 1] - deviceUs[0])
                         / (double) (hostUs[n - 1] - hostUs[0]);
@@ -688,28 +736,73 @@ public final class LiveClockDrift {
         if (n < 2) {
             return null;
         }
+        Fit all = ordinaryFit(null);
+        if (all == null || n < 8) {
+            return all;
+        }
+        double[] residual = new double[n];
+        for (int i = 0; i < n; i++) {
+            residual[i] = deviceUs[i] - (all.slope * hostUs[i] + all.interceptUs);
+        }
+        Median median = new Median();
+        double center = median.evaluate(residual);
+        double[] absDev = new double[n];
+        for (int i = 0; i < n; i++) {
+            absDev[i] = Math.abs(residual[i] - center);
+        }
+        double sigma = MAD_TO_SIGMA * median.evaluate(absDev);
+        double gate = Math.max(OUTLIER_FLOOR_US, OUTLIER_SIGMAS * sigma);
+        boolean[] keep = new boolean[n];
+        int kept = 0;
+        for (int i = 0; i < n; i++) {
+            keep[i] = absDev[i] <= gate;
+            if (keep[i]) {
+                kept++;
+            }
+        }
+        int dropped = n - kept;
+        if (dropped == 0 || kept < 4) {
+            return all;
+        }
+        Fit robust = ordinaryFit(keep);
+        if (robust == null) {
+            return all;
+        }
+        return new Fit(robust.slope, robust.interceptUs, robust.ppm, robust.ppmSe, robust.driftR2,
+                robust.residualRmsUs, dropped);
+    }
+
+    /** Least squares on every sample, or on the samples marked in {@code keep}. */
+    private Fit ordinaryFit(boolean[] keep) {
+        SimpleRegression regression = new SimpleRegression(true);
         double meanX = 0;
         double meanY = 0;
         double sxx = 0;
         double syy = 0;
         double sxy = 0;
+        int used = 0;
         for (int i = 0; i < n; i++) {
+            if (keep != null && !keep[i]) {
+                continue;
+            }
             double x = hostUs[i];
             double y = deviceUs[i];
+            regression.addData(x, y);
             double dx = x - meanX;
-            double count = i + 1.0;
+            double count = used + 1.0;
             meanX += dx / count;
             double dy = y - meanY;
             meanY += dy / count;
             sxx += dx * (x - meanX);
             syy += dy * (y - meanY);
             sxy += dx * (y - meanY);
+            used++;
         }
-        if (!(sxx > 0.0)) {
+        if (used < 2 || !(sxx > 0.0) || !Double.isFinite(regression.getSlope())) {
             return null;
         }
-        double slope = sxy / sxx;
-        double intercept = meanY - slope * meanX;
+        double slope = regression.getSlope();
+        double intercept = regression.getIntercept();
         double sdd = syy - 2.0 * sxy + sxx;
         double ssRes = syy - slope * sxy;
         if (ssRes < 0.0) {
@@ -727,33 +820,30 @@ public final class LiveClockDrift {
         }
         double rms = 0;
         double se = Double.NaN;
-        if (n >= 3) {
-            double var = ssRes / (n - 2.0);
-            rms = Math.sqrt(var);
-            se = Math.sqrt(var / sxx) * 1e6;
+        if (used >= 3) {
+            rms = Math.sqrt(Math.max(0.0, regression.getMeanSquareError()));
+            se = regression.getSlopeStdErr() * 1e6;
         }
-        return new Fit(slope, intercept, (slope - 1.0) * 1e6, se, r2, rms);
+        return new Fit(slope, intercept, (slope - 1.0) * 1e6, se, r2, rms, 0);
     }
 
     /**
-     * R² is of (device − computer) versus time. Device time versus computer time
-     * is nearly a perfect line even when the drift is lost in the jitter.
+     * R² is of the raw device clock minus computer time, versus time. The plotted
+     * line is the residual after the stored factor, so a good calibration looks
+     * flat while this R² stays high.
      */
     private static String r2Advice(double r2) {
         if (r2 >= 0.9) {
-            return "R² is how straight device−computer is versus time. Above 0.9 the drift line is clear. Store when the ± ppm is also under 1.";
+            return "R² is how straight the raw device clock minus computer time is versus time. Above 0.9 that raw drift line is clear. Store when the ± ppm is also under 1.";
         }
-        return "R² is how straight device−computer is versus time. 1 is a perfect line. Below 0.9 the jitter is still as large as the drift. A reliable rate is usually R² above 0.9 and ± under 1 ppm; that takes several minutes.";
+        return "R² is how straight the raw device clock minus computer time is versus time. 1 is a perfect line. Below 0.9 the jitter is still as large as the raw drift. A reliable rate is usually R² above 0.9 and ± under 1 ppm; that takes several minutes.";
     }
 
-    private static String ratePhrase(double ppm) {
-        if (ppm < -0.5) {
-            return "device clock slow";
+    static String ratePhrase(double ppm) {
+        if (ppm > 0.0) {
+            return "device faster";
         }
-        if (ppm > 0.5) {
-            return "device clock fast";
-        }
-        return "device clock matches computer time";
+        return "device slower";
     }
 
     private static String formatDuration(long us) {
@@ -818,14 +908,18 @@ public final class LiveClockDrift {
         final double ppmSe;
         final double driftR2;
         final double residualRmsUs;
+        /** Samples farther than the robust gate. The rate and R² do not use them. */
+        final int outliers;
 
-        Fit(double slope, double interceptUs, double ppm, double ppmSe, double driftR2, double residualRmsUs) {
+        Fit(double slope, double interceptUs, double ppm, double ppmSe, double driftR2, double residualRmsUs,
+                int outliers) {
             this.slope = slope;
             this.interceptUs = interceptUs;
             this.ppm = ppm;
             this.ppmSe = ppmSe;
             this.driftR2 = driftR2;
             this.residualRmsUs = residualRmsUs;
+            this.outliers = outliers;
         }
     }
 
@@ -843,7 +937,7 @@ public final class LiveClockDrift {
         public final double deviceUsPerHostUs;
         /** Seconds since the zero. Empty until two samples are stored. */
         public final double[] timeSec;
-        /** Device time minus computer time, in milliseconds. */
+        /** Raw device time minus computer time, in milliseconds. */
         public final double[] driftMs;
         public final double fitTime1Sec;
         public final double fitDrift0Ms;

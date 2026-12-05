@@ -28,6 +28,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.WindowConstants;
 import net.sf.jaer.JaerConstants;
+import org.apache.commons.text.WordUtils;
 import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 import net.sf.jaer.util.chart.Axis;
 import net.sf.jaer.util.chart.Category;
@@ -81,54 +82,58 @@ public final class LiveClockDriftDialog extends JFrame {
         report.setLineWrap(false);
         status.setText("Zero timestamps starts a run. Close hides this window; the run continues until Stop.");
 
-        resetButton.setToolTipText(
+        resetButton.setToolTipText(tip(
                 "Same as the 0 key and Interface → Zero timestamps. Device timestamps restart, "
-                        + "and this measurement starts over against computer time.");
+                        + "and this measurement starts over against computer time."));
         resetButton.addActionListener(e -> {
             drift.noteInteraction();
             viewer.zeroTimestampsForClockDrift();
         });
         stopButton.setEnabled(false);
-        stopButton.setToolTipText("Keep the last report and stop taking samples. Zero timestamps starts a new run.");
+        stopButton.setToolTipText(tip(
+                "Keep the last report and stop taking samples. Zero timestamps starts a new run."));
         stopButton.addActionListener(e -> {
             drift.noteInteraction();
             drift.stop("The measurement stopped.");
             refresh();
         });
         JButton copy = new JButton("Copy");
-        copy.setToolTipText("Copy the report to the clipboard.");
+        copy.setToolTipText(tip("Copy the report to the clipboard."));
         copy.addActionListener(e -> {
             drift.noteInteraction();
             Toolkit.getDefaultToolkit().getSystemClipboard()
                     .setContents(new StringSelection(report.getText()), null);
         });
         plotButton.setEnabled(false);
-        plotButton.setToolTipText(
-                "Device time minus computer time since the last zero. The yellow line is the fitted rate. "
-                        + "This plot updates while the run continues.");
+        plotButton.setToolTipText(tip(
+                "Accumulated residual drift since the start of this run. The fixed delay is removed, so the line starts at 0. "
+                        + "The title lists the measured raw drift and this residual. "
+                        + "This plot updates while the run continues."));
         plotButton.addActionListener(e -> {
             drift.noteInteraction();
             showDriftPlot();
         });
         storeButton.setEnabled(false);
-        storeButton.setToolTipText(
+        storeButton.setToolTipText(tip(
                 "Save the fitted device microseconds per host microsecond for this device model, not for one serial number. "
                         + "The factory value is 1. A factor above 1 means the device clock runs fast; the parser divides device timestamps by this factor. "
                         + "The next packets in this session use the new factor. You do not need to restart jAER or the device. "
-                        + "This window still plots the raw device clock. It puts the stored factor back before the fit, so the ppm does not fall to zero. "
+                        + "Store saves the measured raw scale, the device microseconds per computer microsecond. "
+                        + "The plot is the residual after the factor already stored, accumulated since the start. "
+                        + "A new store replaces the raw scale. It does not stack. "
                         + "Events already on screen or already recorded keep the old timestamps. "
                         + "The timestamp can step by the drift accumulated so far at the moment you store. "
-                        + "The next launch of jAER loads the same value.");
+                        + "The next launch of jAER loads the same value."));
         storeButton.addActionListener(e -> storeMeasuredDrift());
         Preferences clockPrefs = JaerConstants.PREFS_ROOT.node("LiveClockDrift");
         JCheckBox wallClock = new JCheckBox("Wall clock (currentTimeMillis)",
                 clockPrefs.getBoolean(LiveClockDrift.PREF_USE_SYSTEM_TIME_MILLIS, false));
-        wallClock.setToolTipText(
+        wallClock.setToolTipText(tip(
                 "driftMeasurementUseSystemTimeMillis. Off: System.nanoTime, the CPU counter, which NTP does not steer. "
                         + "On: System.currentTimeMillis, the wall clock NTP corrects. On Windows that clock usually steps about every 15 ms. "
                         + "The checkbox does not change event timestamps. It only changes the computer clock this fit is compared with. "
                         + "Changing it stops the current run; Zero timestamps starts the next one. "
-                        + "DAVIS timestamps stay the device counter. A stored deviceUsPerHostUs divides that counter and does not read nanoTime.");
+                        + "DAVIS timestamps stay the device counter. A stored deviceUsPerHostUs divides that counter and does not read nanoTime."));
         drift.setUseSystemTimeMillis(wallClock.isSelected());
         wallClock.addActionListener(e -> {
             drift.noteInteraction();
@@ -138,7 +143,8 @@ public final class LiveClockDriftDialog extends JFrame {
             refresh();
         });
         JButton close = new JButton("Close");
-        close.setToolTipText("Hide this window. Sampling continues until Stop, 4 h idle, or low memory.");
+        close.setToolTipText(tip(
+                "Hide this window. Sampling continues until Stop, 4 h idle, or low memory."));
         close.addActionListener(e -> setVisible(false));
 
         JPanel north = new JPanel(new BorderLayout(0, 4));
@@ -283,28 +289,41 @@ public final class LiveClockDriftDialog extends JFrame {
     }
 
     /**
-     * The fit is the raw device clock. Event timestamps have already been divided by the stored factor.
+     * The fit and R² are the raw device clock. The plot is the residual accumulated since the start.
      */
     private static String eventResidualLine(DeviceTimestampDrift.Model model, LiveClockDrift.Snapshot snap) {
-        Double residualPpm = eventResidualPpm(model, snap);
-        if (residualPpm == null) {
+        if (model == null || !snap.hasFit || !Double.isFinite(snap.deviceUsPerHostUs)) {
             return "";
         }
-        double stored = DeviceTimestampDrift.deviceUsPerHostUs(model);
+        double stored = storedScale(model);
+        double residualPpm = residualPpm(snap, stored);
+        double accumulatedMs = residualPpm * snap.fitTime1Sec / 1000.0;
         return String.format(Locale.ROOT,
-                "%nStored %.8f is already divided into event timestamps. This fit puts that factor back, so the plot stays the raw device clock (%+.2f ppm). Residual on events: %+.2f ppm.%n",
-                stored, snap.ppm, residualPpm);
+                "%nResidual drift: %+.2f ppm, %s (%+.2f ms accumulated since the start). A positive residual means the recorded device clock is faster.%nThe plot is that residual with the fixed delay removed, so it starts at 0. R² above is the raw device clock versus computer time. Store saves the measured scale %.8f.%n",
+                residualPpm, LiveClockDrift.ratePhrase(residualPpm), accumulatedMs, snap.deviceUsPerHostUs);
     }
 
-    private static Double eventResidualPpm(DeviceTimestampDrift.Model model, LiveClockDrift.Snapshot snap) {
-        if (model == null || !DeviceTimestampDrift.isStored(model) || !snap.hasFit
-                || !Double.isFinite(snap.deviceUsPerHostUs)) {
-            return null;
+    /** Swing tooltips wrap only at an HTML break, not at a newline. */
+    private static String tip(String text) {
+        return "<html>" + WordUtils.wrap(text, 80, "<br>", false) + "</html>";
+    }
+
+    /** Chart heading. The device model replaces the word Live. */
+    private String driftChartName() {
+        DeviceTimestampDrift.Model model = viewer.liveTimestampDriftModel();
+        String who = model == null ? "Live" : model.displayName();
+        return who + " clock drift";
+    }
+
+    private static double storedScale(DeviceTimestampDrift.Model model) {
+        if (model == null) {
+            return 1.0;
         }
         double stored = DeviceTimestampDrift.deviceUsPerHostUs(model);
-        if (!(stored > 0.0)) {
-            return null;
-        }
+        return stored > 0.0 ? stored : 1.0;
+    }
+
+    private static double residualPpm(LiveClockDrift.Snapshot snap, double stored) {
         return (snap.deviceUsPerHostUs / stored - 1.0) * 1e6;
     }
 
@@ -337,7 +356,7 @@ public final class LiveClockDriftDialog extends JFrame {
         plotTime.title = "time";
         plotTime.unit = "s";
         plotLag = new Axis(-1, 1);
-        plotLag.title = "device − computer";
+        plotLag.title = "accumulated drift, + device faster";
         plotLag.unit = "ms";
         Axis[] axes = {plotTime, plotLag};
         plotSamples = new Series(2, 2_002);
@@ -348,19 +367,21 @@ public final class LiveClockDriftDialog extends JFrame {
         plotFitCategory = new Category(plotFit, axes);
         plotFitCategory.setColor(FIT_COLOR);
         plotFitCategory.setLineWidth(4f);
-        plotChart = new XYChart("Live clock drift");
-        plotChart.setTitleFontSize(36);
+        plotChart = new XYChart(driftChartName());
+        plotChart.setTitleFontSize(22);
         plotChart.setBackground(Color.black);
         plotChart.setForeground(Color.white);
         plotChart.setGridEnabled(true);
+        plotChart.setZeroLineEnabled(true);
+        plotChart.setYAxisLabelVertical(true);
         plotChart.setTickLabelsEnabled(true);
         plotChart.setInsets(new Insets(96, 240, 130, 28));
-        plotChart.setToolTipText("Cyan: device time minus computer time. Yellow: the fitted rate.");
+        plotChart.setToolTipText("Cyan: residual drift accumulated since the start. Yellow: that residual rate.");
         plotChart.addCategory(samples);
         plotChart.addCategory(plotFitCategory);
         plotChart.addLegendEntry("samples", SAMPLE_COLOR[0], SAMPLE_COLOR[1], SAMPLE_COLOR[2]);
         plotChart.addLegendEntry("fitted line", FIT_COLOR[0], FIT_COLOR[1], FIT_COLOR[2]);
-        plotFrame = new JFrame("Live clock drift");
+        plotFrame = new JFrame(driftChartName());
         plotFrame.setName("LiveClockDriftPlot");
         plotFrame.setDefaultCloseOperation(WindowConstants.HIDE_ON_CLOSE);
         plotFrame.getContentPane().add(plotChart, BorderLayout.CENTER);
@@ -388,15 +409,18 @@ public final class LiveClockDriftDialog extends JFrame {
         for (double t : snap.timeSec) {
             tMax = Math.max(tMax, t);
         }
+        double stored = storedScale(viewer.liveTimestampDriftModel());
+        double[] accumulatedMs = accumulatedResidualMs(snap, stored);
+        double fit1Ms = snap.hasFit ? residualPpm(snap, stored) * snap.fitTime1Sec / 1000.0 : 0.0;
         double yMin = Double.POSITIVE_INFINITY;
         double yMax = Double.NEGATIVE_INFINITY;
-        for (double y : snap.driftMs) {
+        for (double y : accumulatedMs) {
             yMin = Math.min(yMin, y);
             yMax = Math.max(yMax, y);
         }
         if (snap.hasFit) {
-            yMin = Math.min(yMin, Math.min(snap.fitDrift0Ms, snap.fitDrift1Ms));
-            yMax = Math.max(yMax, Math.max(snap.fitDrift0Ms, snap.fitDrift1Ms));
+            yMin = Math.min(yMin, Math.min(0.0, fit1Ms));
+            yMax = Math.max(yMax, Math.max(0.0, fit1Ms));
         }
         if (yMin == Double.POSITIVE_INFINITY) {
             yMin = -1;
@@ -410,26 +434,67 @@ public final class LiveClockDriftDialog extends JFrame {
         double padY = Math.max(0.5, 0.08 * (yMax - yMin));
         double padT = Math.max(0.5, 0.02 * tMax);
         plotTime.setRange(-padT, tMax + padT);
-        plotLag.setRange(yMin - padY, yMax + padY);
+        double[] lagRange = rangeWithZeroOnGrid(yMin - padY, yMax + padY);
+        plotLag.setRange(lagRange[0], lagRange[1]);
         plotSamples.clear();
-        fillTrace(plotSamples, snap.timeSec, snap.driftMs);
+        fillTrace(plotSamples, snap.timeSec, accumulatedMs);
         plotFit.clear();
         if (snap.hasFit) {
-            plotFit.add(0f, (float) snap.fitDrift0Ms);
-            plotFit.add((float) snap.fitTime1Sec, (float) snap.fitDrift1Ms);
+            plotFit.add(0f, 0f);
+            plotFit.add((float) snap.fitTime1Sec, (float) fit1Ms);
         }
-        Double residualPpm = eventResidualPpm(viewer.liveTimestampDriftModel(), snap);
-        String title;
-        if (snap.hasFit && residualPpm != null) {
-            title = String.format("Live clock drift  raw %+.2f ppm, events %+.2f ppm", snap.ppm, residualPpm);
-        } else if (snap.hasFit) {
-            title = String.format("Live clock drift  %+.2f ppm", snap.ppm);
-        } else {
-            title = "Live clock drift";
+        String title = driftChartName();
+        if (snap.hasFit) {
+            double residual = residualPpm(snap, stored);
+            title = String.format("%s  measured %+.2f ppm, %s; residual %+.2f ppm, %s",
+                    driftChartName(), snap.ppm, LiveClockDrift.ratePhrase(snap.ppm),
+                    residual, LiveClockDrift.ratePhrase(residual));
         }
         plotChart.setTitle(title);
         plotFrame.setTitle(title);
         plotChart.repaint();
+    }
+
+    /**
+     * Stretch the lag axis so 0 ms lands on a grid line (1/4, 1/2, or 3/4 of the axis).
+     * The bold overlay is drawn at that line.
+     */
+    private static double[] rangeWithZeroOnGrid(double lo, double hi) {
+        if (!(hi > lo)) {
+            return new double[] {-1.0, 1.0};
+        }
+        lo = Math.min(lo, 0.0);
+        hi = Math.max(hi, 0.0);
+        double bestSpan = Double.POSITIVE_INFINITY;
+        double bestFraction = 0.5;
+        for (double fraction : new double[] {0.25, 0.5, 0.75}) {
+            double below = lo < 0.0 ? -lo / fraction : 0.0;
+            double above = hi > 0.0 ? hi / (1.0 - fraction) : 0.0;
+            double span = Math.max(below, above);
+            if (span < bestSpan) {
+                bestSpan = span;
+                bestFraction = fraction;
+            }
+        }
+        if (!(bestSpan > 0.0)) {
+            bestSpan = 1.0;
+        }
+        return new double[] {-bestFraction * bestSpan, (1.0 - bestFraction) * bestSpan};
+    }
+
+    /**
+     * Residual of the recorded timestamps, minus the fitted delay at the zero.
+     * The raw samples stay in the snapshot; dividing by the stored factor is the recording.
+     */
+    private static double[] accumulatedResidualMs(LiveClockDrift.Snapshot snap, double stored) {
+        double interceptMs = snap.hasFit ? snap.interceptUs / stored / 1000.0 : 0.0;
+        double[] accumulated = new double[snap.driftMs.length];
+        for (int i = 0; i < accumulated.length; i++) {
+            double hostMs = snap.timeSec[i] * 1000.0;
+            double recordedDriftMs = snap.driftMs[i] / stored + hostMs * (1.0 / stored - 1.0);
+            accumulated[i] = recordedDriftMs - interceptMs;
+        }
+        return accumulated;
     }
 
     private static void fillTrace(Series data, double[] timeSec, double[] driftMs) {

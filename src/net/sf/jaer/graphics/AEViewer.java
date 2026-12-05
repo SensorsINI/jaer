@@ -2733,14 +2733,17 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     String liveClockDriftTimeBase() {
-        if (aemon instanceof NRVHardwareInterface nrv && nrv.usesHostTimeStretch()) {
+        if (aemon instanceof NRVHardwareInterface nrv
+                && nrv.usesHostTimeStretch()
+                && !DeviceTimestampDrift.isStored(DeviceTimestampDrift.Model.NRV)) {
             return "NRV device clock since the last zero, before host-time stretch. "
                     + "The timestamps on screen are already mapped onto computer time.";
         }
         if (aemon instanceof NRVHardwareInterface) {
-            return "NRV device clock since the last zero.";
+            return "NRV raw device clock since the last zero. The plot is the residual drift accumulated since the start.";
         }
-        return "Device event timestamps since the last zero, compared with computer time when each packet reaches the viewer.";
+        return "Raw device clock since the last zero, compared with computer time when each packet reaches the viewer. "
+                + "The plot is the residual drift accumulated since the start.";
     }
 
     /**

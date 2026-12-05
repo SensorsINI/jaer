@@ -184,6 +184,13 @@ public abstract class Chart extends GLJPanel {
 	protected abstract void drawDecoration(GL2 gl);
 
 	/**
+	 * Extra lines in the chart body, in the same 0–1 coordinates as the grid.
+	 * Called every frame, after the grid and before the series.
+	 */
+	protected void drawBodyOverlay(GL2 gl) {
+	}
+
+	/**
 	 * Glyph quads, not vertex arrays. A series leaves an array buffer bound, and
 	 * {@code glDrawArrays(GL_QUADS)} then paints the labels off-screen.
 	 */
@@ -311,6 +318,7 @@ public abstract class Chart extends GLJPanel {
 				gl.glTranslated(bodyArea.x, bodyArea.y, 0);
 				gl.glScaled(bodyArea.width, bodyArea.height, 1);
 				gl.glCallList(gridId);
+				drawBodyOverlay(gl);
 				for (Category category : categories) {
 					category.draw(gl);
 				}
@@ -321,6 +329,8 @@ public abstract class Chart extends GLJPanel {
 			int width = surfaceWidth(gl, getWidth());
 			int height = surfaceHeight(gl, getHeight());
 			if (titleRenderer != null && title != null && !title.isEmpty() && titleArea != null) {
+				int titleWidth = (int) Math.ceil(titleRenderer.getBounds(title).getWidth());
+				titleArea.x = Math.max(4, (width - titleWidth) / 2);
 				titleRenderer.beginRendering(width, height);
 				applyLabelColor(titleRenderer);
 				titleRenderer.draw(title, titleArea.x, titleArea.y);
