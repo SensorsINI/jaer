@@ -70,6 +70,7 @@ Sources, definitions, and projects left off this table are in the [full comparis
 | Homebrew | `jaer` | ❌ | `dv-runtime` | ❌ | ❌ | ❌ |
 | apt | ❌ | `metavision-openeb` | `dv-gui` | `metavision-sdk` | `delta-sdk` | ❌ |
 | pip/uv | ❌ | ❌ | `dv-processing` | ❌ | ❌ | `neuromorphic-drivers` |
+| Embedded ARM | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) |
 | Self-update check | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Capture | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (library) |
 | OpenCV live-cams | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
