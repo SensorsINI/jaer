@@ -23,6 +23,7 @@ import net.sf.jaer.biasgen.Pot;
 import net.sf.jaer.biasgen.PotArray;
 import net.sf.jaer.biasgen.VDAC.VPot;
 import net.sf.jaer.chip.AEChip;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 import net.sf.jaer.hardwareinterface.usb.ReaderBufferControl;
 import net.sf.jaer.hardwareinterface.usb.USBInterface;
@@ -59,6 +60,8 @@ public class SiLabsC8051F320_USBIO_DVS128 extends UsbIoReader implements
         return "SiLabsC8051F320_USBIO_DVS128";
     }
     static Logger log = Logger.getLogger("net.sf.jaer");
+    private final DeviceTimestampDrift.Correction timestampDrift =
+            new DeviceTimestampDrift.Correction(DeviceTimestampDrift.Model.DVS128);
     /** Used to store preferences, e.g. the default firmware download file for blank devices */
     protected static Preferences prefs = JaerConstants.PREFS_ROOT_HARDWARE;
     PnPNotify pnp = null;
@@ -226,7 +229,7 @@ public class SiLabsC8051F320_USBIO_DVS128 extends UsbIoReader implements
                     }
                     continue; // skip timestamp and continue to next address without incrementing eventCounter
                     }
-                timestamps[eventCounter] = TICK_US * (shortts + wrapAdd); //*TICK_US; //add in the wrap offset and convert to 1us tick
+                timestamps[eventCounter] = timestampDrift.toHostUs(TICK_US * (shortts + wrapAdd)); //*TICK_US; //add in the wrap offset and convert to 1us tick
                 eventCounter++;
                 buffer.setNumEvents(eventCounter);
                 gotEvent=true;

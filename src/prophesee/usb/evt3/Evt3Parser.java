@@ -1,5 +1,7 @@
 package prophesee.usb.evt3;
 
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
+
 /**
  * EVT3 decoder for Prophesee IMX636 (Metavision/openeb evt3_decoder.h).
  *
@@ -22,6 +24,8 @@ public class Evt3Parser {
     private long timestampOriginUs = -1;
     private long lastOutputAbsoluteUs = -1;
     private int bigWrapCount;
+    private final DeviceTimestampDrift.Correction timestampDrift =
+            new DeviceTimestampDrift.Correction(DeviceTimestampDrift.Model.PROPHESEE);
 
     private int previousMsbT;
     private int previousLsbT;
@@ -361,7 +365,7 @@ public class Evt3Parser {
         if (timestampOriginUs < 0) {
             timestampOriginUs = absoluteUs;
         }
-        long outUs = absoluteUs - timestampOriginUs;
+        long outUs = timestampDrift.toHostUs(absoluteUs - timestampOriginUs);
         while (outUs > Integer.MAX_VALUE) {
             outUs -= OUTPUT_INT_US_SPAN;
             bigWrapCount++;

@@ -58,6 +58,7 @@ import net.sf.jaer.event.PacketBundle;
 import net.sf.jaer.biasgen.Biasgen;
 import net.sf.jaer.biasgen.BiasgenHardwareInterface;
 import net.sf.jaer.chip.Chip;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 
 /**
@@ -943,6 +944,13 @@ public class DVXplorerFX3HardwareInterface extends CypressFX3 implements Biasgen
         private int wrapAdd = 0;
         private int lastTimestamp;
         private int currentTimestamp;
+        private final DeviceTimestampDrift.Correction timestampDrift =
+                new DeviceTimestampDrift.Correction(DeviceTimestampDrift.Model.DVXPLORER);
+
+        /** Host microseconds. {@link #currentTimestamp} stays in device ticks for wrap checks. */
+        private int hostTimestamp(int deviceUs) {
+            return timestampDrift.toHostUs(deviceUs);
+        }
 
         private int dvsLastX;
         private int dvsLastYG1;
@@ -1232,11 +1240,11 @@ public class DVXplorerFX3HardwareInterface extends CypressFX3 implements Biasgen
                     | ((polarity & AEDAT2_POLARITY_MASK) << AEDAT2_POLARITY_SHIFT);
             if (usbTypedDemuxActive) {
                 final int sizeY = getChip() != null ? getChip().getSizeY() : dvsSizeY;
-                polarityBuilder.addPolarity(xAddr, (sizeY - 1) - yAddr, polarity != 0, currentTimestamp, addr);
+                polarityBuilder.addPolarity(xAddr, (sizeY - 1) - yAddr, polarity != 0, hostTimestamp(currentTimestamp), addr);
                 eventCounter++;
                 return;
             }
-            buffer.getTimestamps()[eventCounter] = currentTimestamp;
+            buffer.getTimestamps()[eventCounter] = hostTimestamp(currentTimestamp);
             buffer.getAddresses()[eventCounter] = addr;
             eventCounter++;
         }
@@ -1321,10 +1329,10 @@ public class DVXplorerFX3HardwareInterface extends CypressFX3 implements Biasgen
 
                                         if (imuCount == (2 * IMU_DATA_LENGTH)) {
                                             if (usbTypedDemuxActive) {
-                                                offerCx3Imu(new IMUSample(currentTimestamp, imuEvents));
+                                                offerCx3Imu(new IMUSample(hostTimestamp(currentTimestamp), imuEvents));
                                             } else if (ensureCapacity(buffer, eventCounter + IMUSample.SIZE_EVENTS)) {
                                                 // Check for buffer space is also done inside writeToPacket().
-                                                final IMUSample imuSample = new IMUSample(currentTimestamp, imuEvents);
+                                                final IMUSample imuSample = new IMUSample(hostTimestamp(currentTimestamp), imuEvents);
                                                 eventCounter += imuSample.writeToPacket(buffer, eventCounter);
                                             }
                                         }
@@ -1863,7 +1871,7 @@ public class DVXplorerFX3HardwareInterface extends CypressFX3 implements Biasgen
          * distance exceeds {@link #CX3_IMU_RESYNC_US}.
          */
         private int nextCx3ImuTimestamp(int dtUs) {
-            final int dvs = currentTimestamp;
+            final int dvs = hostTimestamp(currentTimestamp);
             if (cx3ImuLastTimestamp == 0) {
                 int ts = dvs > 0 ? dvs : dtUs;
                 cx3ImuLastTimestamp = ts & 0xFFFFFFFFL;

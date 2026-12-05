@@ -13,6 +13,7 @@ import net.sf.jaer.hardwareinterface.usb.cypressfx2.CypressFX2DVS128HardwareInte
 import java.nio.ByteBuffer;
 import java.util.prefs.Preferences;
 import net.sf.jaer.JaerConstants;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.event.BasicEvent;
@@ -278,6 +279,8 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
      */
     public class RetinaAEReader extends CypressFX2.AEReader {
 
+        private final DeviceTimestampDrift.Correction timestampDrift =
+                new DeviceTimestampDrift.Correction(DeviceTimestampDrift.Model.DVS128);
         private int printedSyncEventWarningCount = 0; // only print this many sync events
         private int resetTimestampWarningCount = 0;
         private final int RESET_TIMESTAMPS_INITIAL_PRINTING_LIMIT = 10;
@@ -371,19 +374,20 @@ public class CypressFX2LibUsbDVS128HardwareInterface extends CypressFX2Biasgen i
                         // of timestamp in
                         // TICK_US tick
 
-                        timestamps[eventCounter] = TICK_US * (shortts + wrapAdd); // *TICK_US; //add in the wrap offset
+                        final int deviceTs = TICK_US * (shortts + wrapAdd); // *TICK_US; //add in the wrap offset
                         // and convert to 1us tick
+                        timestamps[eventCounter] = timestampDrift.toHostUs(deviceTs);
 
-                        if (timestamps[eventCounter] < lastTimestampTmp) {
+                        if (deviceTs < lastTimestampTmp) {
                             // dt = this − last: negative means this USB stream went backwards.
                             CypressFX2.log.info(String.format(
                                     "%s nonmonotonic timestamp: lastTimestamp=%,d, timestamp=%,d, dt=%,d",
                                     CypressFX2LibUsbDVS128HardwareInterface.this,
                                     lastTimestampTmp,
-                                    timestamps[eventCounter],
-                                    timestamps[eventCounter] - lastTimestampTmp));
+                                    deviceTs,
+                                    deviceTs - lastTimestampTmp));
                         }
-                        lastTimestampTmp = timestamps[eventCounter];
+                        lastTimestampTmp = deviceTs;
                         // this is USB2AERmini2 or StereoRetina board which have 1us timestamp tick
                         final int addr = addresses[eventCounter];
                         final int ts = timestamps[eventCounter];

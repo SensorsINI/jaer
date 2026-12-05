@@ -16,6 +16,7 @@ import org.usb4java.Device;
 import ch.unizh.ini.jaer.chip.cochlea.CochleaLP;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.event.BasicEvent;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 
 /**
@@ -94,6 +95,12 @@ public class CochleaFX3HardwareInterface extends CypressFX3Biasgen {
 		private int wrapAdd;
 		private int lastTimestamp;
 		private int currentTimestamp;
+		private final DeviceTimestampDrift.Correction timestampDrift =
+				new DeviceTimestampDrift.Correction(DeviceTimestampDrift.Model.COCHLEA);
+
+		private int hostTimestamp(int deviceUs) {
+			return timestampDrift.toHostUs(deviceUs);
+		}
 
 		private int randomChannel;
 		private int randomNumber;
@@ -211,7 +218,7 @@ public class CochleaFX3HardwareInterface extends CypressFX3Biasgen {
 																		// event. Enlarge if needed.
 										if (ensureCapacity(buffer, eventCounter + 1)) {
 											buffer.getAddresses()[eventCounter] = data | DATA_TYPE_ADC_CNV_START;
-											buffer.getTimestamps()[eventCounter++] = currentTimestamp;
+											buffer.getTimestamps()[eventCounter++] = hostTimestamp(currentTimestamp);
 										}
 										break;
 
@@ -232,7 +239,7 @@ public class CochleaFX3HardwareInterface extends CypressFX3Biasgen {
 								// Check that the buffer has space for this event. Enlarge if needed.
 								if (ensureCapacity(buffer, eventCounter + 1)) {
 									buffer.getAddresses()[eventCounter] = data;
-									buffer.getTimestamps()[eventCounter++] = currentTimestamp;
+									buffer.getTimestamps()[eventCounter++] = hostTimestamp(currentTimestamp);
 								}
 								break;
 
@@ -243,7 +250,7 @@ public class CochleaFX3HardwareInterface extends CypressFX3Biasgen {
 								// Check that the buffer has space for this event. Enlarge if needed.
 								if (ensureCapacity(buffer, eventCounter + 1)) {
 									buffer.getAddresses()[eventCounter] = data | DATA_TYPE_ADC;
-									buffer.getTimestamps()[eventCounter++] = currentTimestamp;
+									buffer.getTimestamps()[eventCounter++] = hostTimestamp(currentTimestamp);
 								}
 								break;
 
@@ -266,7 +273,7 @@ public class CochleaFX3HardwareInterface extends CypressFX3Biasgen {
 									// Now we have all the parts and can commit the RandomDAC event.
 									if (ensureCapacity(buffer, eventCounter + 1)) {
 										buffer.getAddresses()[eventCounter] = DATA_TYPE_RANDOMDAC | (randomChannel << 14) | randomNumber;
-										buffer.getTimestamps()[eventCounter++] = currentTimestamp;
+										buffer.getTimestamps()[eventCounter++] = hostTimestamp(currentTimestamp);
 									}
 								}
 								else {
@@ -294,7 +301,7 @@ public class CochleaFX3HardwareInterface extends CypressFX3Biasgen {
 								// Generate event to advance clock on host side even with low event rate of Cochlea.
 								if (ensureCapacity(buffer, eventCounter + 1)) {
 									buffer.getAddresses()[eventCounter] = (data & 0xFFFF) | BasicEvent.SPECIAL_EVENT_BIT_MASK;
-									buffer.getTimestamps()[eventCounter++] = currentTimestamp;
+									buffer.getTimestamps()[eventCounter++] = hostTimestamp(currentTimestamp);
 								}
 
 								break;

@@ -14,8 +14,11 @@ import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.beans.PropertyChangeListener;
+import java.util.Locale;
+import java.util.prefs.Preferences;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -24,6 +27,8 @@ import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.WindowConstants;
+import net.sf.jaer.JaerConstants;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 import net.sf.jaer.util.chart.Axis;
 import net.sf.jaer.util.chart.Category;
 import net.sf.jaer.util.chart.Series;
@@ -47,10 +52,12 @@ public final class LiveClockDriftDialog extends JFrame {
     private final JButton resetButton = new JButton("Zero timestamps");
     private final JButton stopButton = new JButton("Stop");
     private final JButton plotButton = new JButton("Drift plot");
+    private final JButton storeButton = new JButton("Store for this device model");
+    private String storeNote = "";
     private final Timer timer;
     private final PropertyChangeListener resetListener = evt -> {
         if (AEViewer.EVENT_TIMESTAMPS_RESET.equals(evt.getPropertyName())) {
-            drift.onReset(System.nanoTime());
+            drift.onReset(drift.hostNanos());
             SwingUtilities.invokeLater(this::refresh);
         }
     };
@@ -103,6 +110,33 @@ public final class LiveClockDriftDialog extends JFrame {
             drift.noteInteraction();
             showDriftPlot();
         });
+        storeButton.setEnabled(false);
+        storeButton.setToolTipText(
+                "Save the fitted device microseconds per host microsecond for this device model, not for one serial number. "
+                        + "The factory value is 1. A factor above 1 means the device clock runs fast; the parser divides device timestamps by this factor. "
+                        + "The next packets in this session use the new factor. You do not need to restart jAER or the device. "
+                        + "This window still plots the raw device clock. It puts the stored factor back before the fit, so the ppm does not fall to zero. "
+                        + "Events already on screen or already recorded keep the old timestamps. "
+                        + "The timestamp can step by the drift accumulated so far at the moment you store. "
+                        + "The next launch of jAER loads the same value.");
+        storeButton.addActionListener(e -> storeMeasuredDrift());
+        Preferences clockPrefs = JaerConstants.PREFS_ROOT.node("LiveClockDrift");
+        JCheckBox wallClock = new JCheckBox("Wall clock (currentTimeMillis)",
+                clockPrefs.getBoolean(LiveClockDrift.PREF_USE_SYSTEM_TIME_MILLIS, false));
+        wallClock.setToolTipText(
+                "driftMeasurementUseSystemTimeMillis. Off: System.nanoTime, the CPU counter, which NTP does not steer. "
+                        + "On: System.currentTimeMillis, the wall clock NTP corrects. On Windows that clock usually steps about every 15 ms. "
+                        + "The checkbox does not change event timestamps. It only changes the computer clock this fit is compared with. "
+                        + "Changing it stops the current run; Zero timestamps starts the next one. "
+                        + "DAVIS timestamps stay the device counter. A stored deviceUsPerHostUs divides that counter and does not read nanoTime.");
+        drift.setUseSystemTimeMillis(wallClock.isSelected());
+        wallClock.addActionListener(e -> {
+            drift.noteInteraction();
+            boolean selected = wallClock.isSelected();
+            clockPrefs.putBoolean(LiveClockDrift.PREF_USE_SYSTEM_TIME_MILLIS, selected);
+            drift.setUseSystemTimeMillis(selected);
+            refresh();
+        });
         JButton close = new JButton("Close");
         close.setToolTipText("Hide this window. Sampling continues until Stop, 4 h idle, or low memory.");
         close.addActionListener(e -> setVisible(false));
@@ -111,12 +145,14 @@ public final class LiveClockDriftDialog extends JFrame {
         north.setBorder(BorderFactory.createEmptyBorder(8, 8, 0, 8));
         status.setBorder(BorderFactory.createEmptyBorder(0, 0, 4, 0));
         north.add(status, BorderLayout.CENTER);
+        north.add(wallClock, BorderLayout.SOUTH);
 
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         buttons.add(resetButton);
         buttons.add(stopButton);
         buttons.add(copy);
         buttons.add(plotButton);
+        buttons.add(storeButton);
         buttons.add(close);
 
         JScrollPane scroll = new JScrollPane(report);
@@ -192,18 +228,26 @@ public final class LiveClockDriftDialog extends JFrame {
         LiveClockDrift.Snapshot snap = drift.snapshot();
         lastSnap = snap;
         stopButton.setEnabled(live && snap.samples > 0 && !snap.stopped);
-        if (!live) {
-            status.setText("The viewer is not live. Samples pause until the camera is streaming again.");
+        DeviceTimestampDrift.Model model = viewer.liveTimestampDriftModel();
+        storeButton.setEnabled(snap.hasFit && model != null);
+        if (snap.samples == 0) {
+            storeNote = "";
+        }
+        String preference = preferenceStatus(model);
+        if (!storeNote.isEmpty()) {
+            status.setText(storeNote);
+        } else if (!live) {
+            status.setText("The viewer is not live. Samples pause until the camera is streaming again. " + preference);
         } else if (snap.stopped) {
-            status.setText(snap.stopReason + " Zero timestamps starts a new run.");
+            status.setText(snap.stopReason + " Zero timestamps starts a new run. " + preference);
         } else if (snap.samples == 0) {
-            status.setText("Zero timestamps starts a run. Close hides this window; the run continues until Stop.");
+            status.setText("Zero timestamps starts a run. Close hides this window; the run continues until Stop. " + preference);
         } else {
-            status.setText("Running. Close hides this window. Stop, 4 h idle, or low memory ends the run.");
+            status.setText("Running. Close hides this window. Stop, 4 h idle, or low memory ends the run. " + preference);
         }
         drift.setCamera(viewer.liveClockDriftCaption());
         drift.setTimeBase(viewer.liveClockDriftTimeBase());
-        String text = snap.report;
+        String text = snap.report + eventResidualLine(model, snap);
         if (!text.equals(report.getText())) {
             int caret = report.getCaretPosition();
             boolean atTop = caret <= 1;
@@ -216,6 +260,63 @@ public final class LiveClockDriftDialog extends JFrame {
         if (plotFrame != null && plotFrame.isVisible() && snap.timeSec.length >= 2) {
             updateDriftPlot(snap);
         }
+    }
+
+    private void storeMeasuredDrift() {
+        drift.noteInteraction();
+        DeviceTimestampDrift.Model model = viewer.liveTimestampDriftModel();
+        LiveClockDrift.Snapshot snap = lastSnap != null ? lastSnap : drift.snapshot();
+        if (model == null || !snap.hasFit || !Double.isFinite(snap.deviceUsPerHostUs)) {
+            storeNote = "Nothing stored. Need a fit and a known device model.";
+            refresh();
+            return;
+        }
+        if (!DeviceTimestampDrift.store(model, snap.deviceUsPerHostUs)) {
+            storeNote = "Not stored. The factor must be from 0.5 to 1.5 device µs per host µs.";
+        } else {
+            storeNote = String.format(Locale.ROOT,
+                    "Stored %s %s = %.8f (factory %.1f). The next packets use it. No restart. host time = device time / this factor.",
+                    model.displayName(), DeviceTimestampDrift.PREF_KEY_DEVICE_US_PER_HOST_US,
+                    snap.deviceUsPerHostUs, DeviceTimestampDrift.FACTORY_DEVICE_US_PER_HOST_US);
+        }
+        refresh();
+    }
+
+    /**
+     * The fit is the raw device clock. Event timestamps have already been divided by the stored factor.
+     */
+    private static String eventResidualLine(DeviceTimestampDrift.Model model, LiveClockDrift.Snapshot snap) {
+        Double residualPpm = eventResidualPpm(model, snap);
+        if (residualPpm == null) {
+            return "";
+        }
+        double stored = DeviceTimestampDrift.deviceUsPerHostUs(model);
+        return String.format(Locale.ROOT,
+                "%nStored %.8f is already divided into event timestamps. This fit puts that factor back, so the plot stays the raw device clock (%+.2f ppm). Residual on events: %+.2f ppm.%n",
+                stored, snap.ppm, residualPpm);
+    }
+
+    private static Double eventResidualPpm(DeviceTimestampDrift.Model model, LiveClockDrift.Snapshot snap) {
+        if (model == null || !DeviceTimestampDrift.isStored(model) || !snap.hasFit
+                || !Double.isFinite(snap.deviceUsPerHostUs)) {
+            return null;
+        }
+        double stored = DeviceTimestampDrift.deviceUsPerHostUs(model);
+        if (!(stored > 0.0)) {
+            return null;
+        }
+        return (snap.deviceUsPerHostUs / stored - 1.0) * 1e6;
+    }
+
+    private static String preferenceStatus(DeviceTimestampDrift.Model model) {
+        if (model == null) {
+            return "";
+        }
+        double scale = DeviceTimestampDrift.deviceUsPerHostUs(model);
+        if (DeviceTimestampDrift.isStored(model)) {
+            return String.format(Locale.ROOT, "Stored %s deviceUsPerHostUs = %.8f.", model.displayName(), scale);
+        }
+        return String.format(Locale.ROOT, "%s deviceUsPerHostUs is the factory %.8f.", model.displayName(), scale);
     }
 
     private void showDriftPlot() {
@@ -317,9 +418,15 @@ public final class LiveClockDriftDialog extends JFrame {
             plotFit.add(0f, (float) snap.fitDrift0Ms);
             plotFit.add((float) snap.fitTime1Sec, (float) snap.fitDrift1Ms);
         }
-        String title = snap.hasFit
-                ? String.format("Live clock drift  %+.2f ppm", snap.ppm)
-                : "Live clock drift";
+        Double residualPpm = eventResidualPpm(viewer.liveTimestampDriftModel(), snap);
+        String title;
+        if (snap.hasFit && residualPpm != null) {
+            title = String.format("Live clock drift  raw %+.2f ppm, events %+.2f ppm", snap.ppm, residualPpm);
+        } else if (snap.hasFit) {
+            title = String.format("Live clock drift  %+.2f ppm", snap.ppm);
+        } else {
+            title = "Live clock drift";
+        }
         plotChart.setTitle(title);
         plotFrame.setTitle(title);
         plotChart.repaint();

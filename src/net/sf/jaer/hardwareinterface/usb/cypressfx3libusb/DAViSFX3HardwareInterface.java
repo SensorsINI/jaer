@@ -26,6 +26,7 @@ import eu.seebetter.ini.chips.davis.DavisUsbPacketBundleBuilder;
 import eu.seebetter.ini.chips.davis.SciDVS;
 import eu.seebetter.ini.chips.davis.imu.IMUSample;
 import net.sf.jaer.JaerConstants;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.PacketBundle;
@@ -272,6 +273,13 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
         private int wrapAdd;
         private int lastTimestamp;
         private int currentTimestamp;
+        private final DeviceTimestampDrift.Correction timestampDrift =
+                new DeviceTimestampDrift.Correction(DeviceTimestampDrift.Model.DAVIS);
+
+        /** Host microseconds. {@link #currentTimestamp} stays in device ticks for wrap checks. */
+        private int hostTimestamp(int deviceUs) {
+            return timestampDrift.toHostUs(deviceUs);
+        }
 
         private int dvsLastY;
         private final boolean dvsInvertXY;
@@ -571,11 +579,11 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
                                         CypressFX3.log.finer("External input event received.");
 
                                         if (typedOut != null) {
-                                            typedBuilder.addExternal(data, currentTimestamp);
+                                            typedBuilder.addExternal(data, hostTimestamp(currentTimestamp));
                                         }
                                         if (ensureCapacity(buffer, eventCounter + 1)) {
                                             buffer.getAddresses()[eventCounter] = DavisChip.EXTERNAL_INPUT_EVENT_ADDR + data;
-                                            buffer.getTimestamps()[eventCounter++] = currentTimestamp;
+                                            buffer.getTimestamps()[eventCounter++] = hostTimestamp(currentTimestamp);
                                         }
                                         break;
 
@@ -591,7 +599,7 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
                                         CypressFX3.log.finest("IMU End event received.");
 
                                         if (imuCount == (2 * RetinaAEReader.IMU_DATA_LENGTH)) {
-                                            final IMUSample imuSample = new IMUSample(currentTimestamp, imuEvents);
+                                            final IMUSample imuSample = new IMUSample(hostTimestamp(currentTimestamp), imuEvents);
                                             if (typedOut != null) {
                                                 typedBuilder.addImu(imuSample);
                                             }
@@ -613,7 +621,7 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
                                         CypressFX3.log.finest("APS GS Frame Start event received.");
                                         rollingShutterFrame = false;
                                         if (typedOut != null) {
-                                            typedBuilder.onFrameStart(false, currentTimestamp);
+                                            typedBuilder.onFrameStart(false, hostTimestamp(currentTimestamp));
                                         }
                                         initFrame();
                                         break;
@@ -622,7 +630,7 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
                                         CypressFX3.log.finest("APS RS Frame Start event received.");
                                         rollingShutterFrame = true;
                                         if (typedOut != null) {
-                                            typedBuilder.onFrameStart(true, currentTimestamp);
+                                            typedBuilder.onFrameStart(true, hostTimestamp(currentTimestamp));
                                         }
                                         initFrame();
                                         break;
@@ -643,7 +651,7 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
                                         }
                                         noteApsFrameCounts(columnCountsOk);
                                         if (typedOut != null) {
-                                            typedBuilder.onFrameEnd(currentTimestamp);
+                                            typedBuilder.onFrameEnd(hostTimestamp(currentTimestamp));
                                         }
 
                                         break;
@@ -749,12 +757,12 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
                                         final int sx1 = (getChip() != null ? getChip().getSizeX() : dvsSizeX) - 1;
                                         final int addrX = sx1 - ((packedAddr & DavisChip.XMASK) >>> DavisChip.XSHIFT);
                                         final int addrY = (packedAddr & DavisChip.YMASK) >>> DavisChip.YSHIFT;
-                                        typedBuilder.addPolarity(addrX, addrY, on, currentTimestamp, packedAddr);
+                                        typedBuilder.addPolarity(addrX, addrY, on, hostTimestamp(currentTimestamp), packedAddr);
                                     }
 
                                     if (ensureCapacity(buffer, eventCounter + 1)) {
                                         buffer.getAddresses()[eventCounter] = packedAddr;
-                                        buffer.getTimestamps()[eventCounter++] = currentTimestamp;
+                                        buffer.getTimestamps()[eventCounter++] = hostTimestamp(currentTimestamp);
                                     }
                                 }
 
@@ -834,7 +842,7 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
                                             && (apsCountY[apsCurrentReadoutType] == apsSizeY);
                                     final boolean resetRead = apsCurrentReadoutType == RetinaAEReader.APS_READOUT_RESET;
                                     typedBuilder.setRollingShutter(rollingShutterFrame);
-                                    typedBuilder.addApsSample(data & DavisChip.ADC_DATA_MASK, currentTimestamp, xPos, yPos,
+                                    typedBuilder.addApsSample(data & DavisChip.ADC_DATA_MASK, hostTimestamp(currentTimestamp), xPos, yPos,
                                             resetRead, pixFirst, pixLast);
                                 }
 
@@ -845,7 +853,7 @@ public class DAViSFX3HardwareInterface extends CypressFX3Biasgen {
                                             | ((yPos << DavisChip.YSHIFT) & DavisChip.YMASK) | ((xPos << DavisChip.XSHIFT) & DavisChip.XMASK)
                                             | ((apsCurrentReadoutType << DavisChip.ADC_READCYCLE_SHIFT) & DavisChip.ADC_READCYCLE_MASK)
                                             | (data & DavisChip.ADC_DATA_MASK);
-                                    buffer.getTimestamps()[eventCounter++] = currentTimestamp;
+                                    buffer.getTimestamps()[eventCounter++] = hostTimestamp(currentTimestamp);
                                 }
                                 break;
 

@@ -203,6 +203,7 @@ import net.sf.jaer.eventprocessing.EventFilter2D;
 import net.sf.jaer.eventprocessing.FilterChain;
 import net.sf.jaer.eventprocessing.FilterFrame;
 import net.sf.jaer.hardwareinterface.BlankDeviceException;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceFactory;
@@ -212,6 +213,12 @@ import net.sf.jaer.hardwareinterface.udp.UDPInterface;
 import net.sf.jaer.hardwareinterface.opencv.OpenCvCameraFactory;
 import net.sf.jaer.hardwareinterface.opencv.OpenCvCameraHardwareInterface;
 import net.sf.jaer.chip.opencv.OpenCvFrameCamera;
+import net.sf.jaer.hardwareinterface.usb.cypressfx2.CypressFX2DVS128HardwareInterface;
+import net.sf.jaer.hardwareinterface.usb.cypressfx2libusb.CypressFX2LibUsbDVS128HardwareInterface;
+import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CochleaFX3HardwareInterface;
+import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.DAViSFX3HardwareInterface;
+import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.DVXplorerFX3HardwareInterface;
+import net.sf.jaer.hardwareinterface.usb.silabs.SiLabsC8051F320_USBIO_DVS128;
 import net.sf.jaer.hardwareinterface.usb.LibUsbHotplug;
 import net.sf.jaer.hardwareinterface.usb.LibUsbAsyncReaderRegistry;
 import net.sf.jaer.hardwareinterface.usb.LibUsbLinkInfo;
@@ -2659,7 +2666,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             if (!haveEvents) {
                 return;
             }
-            drift.offer(elapsed, System.nanoTime(), false);
+            drift.offer(elapsed, drift.hostNanos(), false);
             return;
         }
         long deviceUs;
@@ -2670,7 +2677,36 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         } else {
             return;
         }
-        drift.offer(deviceUs, System.nanoTime(), true);
+        DeviceTimestampDrift.Model model = liveTimestampDriftModel();
+        if (model != null) {
+            deviceUs = DeviceTimestampDrift.toDeviceUs(model, deviceUs);
+        }
+        drift.offer(deviceUs, drift.hostNanos(), true);
+    }
+
+    /** Camera family for the stored tick factor. Null when this interface has no drift key. */
+    DeviceTimestampDrift.Model liveTimestampDriftModel() {
+        if (aemon instanceof NRVHardwareInterface) {
+            return DeviceTimestampDrift.Model.NRV;
+        }
+        if (aemon instanceof DVXplorerFX3HardwareInterface) {
+            return DeviceTimestampDrift.Model.DVXPLORER;
+        }
+        if (aemon instanceof DAViSFX3HardwareInterface) {
+            return DeviceTimestampDrift.Model.DAVIS;
+        }
+        if (aemon instanceof PropheseeHardwareInterface) {
+            return DeviceTimestampDrift.Model.PROPHESEE;
+        }
+        if (aemon instanceof CypressFX2DVS128HardwareInterface
+                || aemon instanceof CypressFX2LibUsbDVS128HardwareInterface
+                || aemon instanceof SiLabsC8051F320_USBIO_DVS128) {
+            return DeviceTimestampDrift.Model.DVS128;
+        }
+        if (aemon instanceof CochleaFX3HardwareInterface) {
+            return DeviceTimestampDrift.Model.COCHLEA;
+        }
+        return null;
     }
 
     String liveClockDriftCaption() {

@@ -14,14 +14,17 @@ import com.jogamp.opengl.GL2;
 import com.jogamp.opengl.GL2ES1;
 import com.jogamp.opengl.GLAutoDrawable;
 import com.jogamp.opengl.GLEventListener;
+import com.jogamp.opengl.GLException;
 import com.jogamp.opengl.awt.GLJPanel;
 import com.jogamp.opengl.fixedfunc.GLMatrixFunc;
 import com.jogamp.opengl.glu.GLU;
 import java.awt.Font;
+import java.awt.Graphics;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.geom.Rectangle2D;
 import java.util.Arrays;
+import java.util.logging.Logger;
 
 
 import com.jogamp.opengl.util.awt.TextRenderer;
@@ -53,6 +56,47 @@ public abstract class Chart extends GLJPanel {
 	}
 	/** The area to draw the chart body. */
 	protected Rectangle bodyArea;
+	private long lastContextWarningMs;
+
+	/**
+	 * A paint while the window is hidden, including the first paint after sleep,
+	 * throws from JOGL. Skip that paint. The next visible paint draws again.
+	 */
+	@Override
+	public void paintComponent(Graphics g) {
+		try {
+			super.paintComponent(g);
+		} catch (GLException ex) {
+			warnContext(ex);
+		}
+	}
+
+	@Override
+	public void display() {
+		try {
+			super.display();
+		} catch (GLException ex) {
+			warnContext(ex);
+		}
+	}
+
+	private void warnContext(GLException ex) {
+		long now = System.currentTimeMillis();
+		if (now - lastContextWarningMs < 30_000L) {
+			return;
+		}
+		lastContextWarningMs = now;
+		String message = ex.getMessage() == null ? ex.toString() : ex.getMessage();
+		int line = message.indexOf('\n');
+		if (line > 0) {
+			message = message.substring(0, line);
+		}
+		if (message.length() > 180) {
+			message = message.substring(0, 180) + "...";
+		}
+		Logger.getLogger("net.sf.jaer").warning(
+				"Chart skipped a paint after sleep or while the window was hidden: " + message);
+	}
 
 	/**
 	 * Create a new chart.

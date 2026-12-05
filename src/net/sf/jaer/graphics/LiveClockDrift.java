@@ -20,6 +20,10 @@ import java.util.logging.Logger;
  * <p>Packet timestamps are signed 32-bit microseconds and are unwrapped when
  * they pass {@link Integer#MAX_VALUE}. A full-width elapsed time (NRV device
  * time before host stretch) is passed with {@code signed32 = false}.
+ *
+ * <p>The first {@link #LEADING_SAMPLES_LEFT_OUT} samples after a zero are
+ * tracked for unwrapping and then left out of the fit. A timestamp reset often
+ * puts a large offset on those first packets. The fit itself is unchanged.
  */
 public final class LiveClockDrift {
 
@@ -43,9 +47,21 @@ public final class LiveClockDrift {
     static final long IDLE_STOP_NS = 4L * 3600L * 1_000_000_000L;
     /** Stop when remaining heap is below this. */
     static final long MIN_FREE_HEAP = 64L * 1024L * 1024L;
+    /**
+     * Samples after a zero that are left out of the fit. They still advance the
+     * unwrap state. The regression is the same calculation on the samples that remain.
+     */
+    static final int LEADING_SAMPLES_LEFT_OUT = 3;
     private static final Logger log = Logger.getLogger("net.sf.jaer");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss")
             .withZone(ZoneId.systemDefault());
+
+    /**
+     * Preference under {@code jaer/LiveClockDrift}. When true, the fit uses
+     * {@link System#currentTimeMillis()} (the wall clock NTP steers). When false,
+     * {@link System#nanoTime()} (the CPU counter).
+     */
+    public static final String PREF_USE_SYSTEM_TIME_MILLIS = "driftMeasurementUseSystemTimeMillis";
 
     private boolean active;
     private boolean haveSample;
@@ -59,11 +75,13 @@ public final class LiveClockDrift {
     private long wallStartMs = -1;
     private int runIndex;
     private int ignored;
+    private int leadingLeft = LEADING_SAMPLES_LEFT_OUT;
     private int n;
     private long[] hostUs = new long[256];
     private long[] deviceUs = new long[256];
     private String camera = "";
     private String timeBase = "";
+    private volatile boolean useSystemTimeMillis;
     private boolean stopped;
     private String stopReason = "";
     private long lastInteractionNs;
@@ -75,6 +93,33 @@ public final class LiveClockDrift {
 
     public synchronized void setTimeBase(String timeBase) {
         this.timeBase = timeBase == null ? "" : timeBase;
+    }
+
+    public boolean useSystemTimeMillis() {
+        return useSystemTimeMillis;
+    }
+
+    /**
+     * Host reading in the nanosecond-scale units {@link #offer} already subtracts.
+     * Wall-clock milliseconds are scaled by 1e6 so the same microsecond conversion applies.
+     * A change during a run stops that run so the two clocks are not mixed.
+     */
+    public synchronized void setUseSystemTimeMillis(boolean value) {
+        if (useSystemTimeMillis == value) {
+            return;
+        }
+        useSystemTimeMillis = value;
+        if (active && !stopped) {
+            stop("The reference clock changed. Zero timestamps starts a new run on the selected clock.");
+        }
+    }
+
+    /** Computer time for this fit, in the units {@link #offer} expects. */
+    public long hostNanos() {
+        if (useSystemTimeMillis) {
+            return System.currentTimeMillis() * 1_000_000L;
+        }
+        return System.nanoTime();
     }
 
     /** Start a run. Computer time is {@code hostNanos} ({@link System#nanoTime()}). */
@@ -95,7 +140,8 @@ public final class LiveClockDrift {
         stopped = false;
         stopReason = "";
         sampleIntervalNs = SAMPLE_INTERVAL_NS;
-        noteInteraction(hostNanos);
+        // Idle time stays on nanoTime. hostNanos may be currentTimeMillis scaled to ns.
+        noteInteraction(System.nanoTime());
     }
 
     /** A button, the open window, or the plot. Restarts the 4 h idle timer. */
@@ -156,7 +202,7 @@ public final class LiveClockDrift {
      * @param signed32 true when {@code deviceUs} is a sign-extended 32-bit timestamp
      */
     public synchronized void offer(long deviceUs, long hostNanos, boolean signed32) {
-        maybeStop(hostNanos, remainingHeap());
+        maybeStop(System.nanoTime(), remainingHeap());
         if (!active || stopped || hostOriginNs < 0) {
             return;
         }
@@ -201,8 +247,12 @@ public final class LiveClockDrift {
         lastHostUs = hostElapsed;
         lastHostNs = hostNanos;
         haveSample = true;
-        addSample(hostElapsed, unwrapped);
         nextSampleNs = hostNanos + sampleIntervalNs;
+        if (leadingLeft > 0) {
+            leadingLeft--;
+            return;
+        }
+        addSample(hostElapsed, unwrapped);
     }
 
     public synchronized Snapshot snapshot() {
@@ -238,8 +288,9 @@ public final class LiveClockDrift {
         }
         double ppm = hasFit ? fit.ppm : Double.NaN;
         double interceptUs = hasFit ? fit.interceptUs : Double.NaN;
+        double deviceUsPerHostUs = hasFit ? fit.slope : Double.NaN;
         return new Snapshot(report(fit), n, ignored, hasFit, stopped, stopReason, ppm, interceptUs,
-                timeSec, driftMs, fitTime1Sec, fitDrift0Ms, fitDrift1Ms);
+                deviceUsPerHostUs, timeSec, driftMs, fitTime1Sec, fitDrift0Ms, fitDrift1Ms);
     }
 
     /** Numeric check. No camera and no window. */
@@ -251,6 +302,8 @@ public final class LiveClockDrift {
         assertResetStartsANewRun();
         assertStopEndsTheRun();
         assertIdleStops();
+        assertLeadingSamplesAreLeftOut();
+        assertWallClockHostDoesNotIdleStop();
     }
 
     public static void main(String[] args) {
@@ -270,7 +323,7 @@ public final class LiveClockDrift {
             drift.offer(device, t0 + i * 200_000_000L, true);
         }
         Snapshot snap = drift.snapshot();
-        if (snap.samples != 300) {
+        if (snap.samples != 300 - LEADING_SAMPLES_LEFT_OUT) {
             throw new AssertionError("samples " + snap.samples);
         }
         if (Math.abs(snap.ppm - (-10.0)) > 0.05) {
@@ -302,10 +355,18 @@ public final class LiveClockDrift {
         long t0 = 5_000_000_000L;
         drift.onReset(t0);
         drift.offer(600_000_000L, t0 + 10_000_000L, true);
-        drift.offer(18_000L, t0 + 20_000_000L, true);
-        Snapshot snap = drift.snapshot();
-        if (snap.samples != 1 || snap.ignored < 1) {
-            throw new AssertionError("stale samples=" + snap.samples + " ignored=" + snap.ignored);
+        long firstGood = t0 + 20_000_000L;
+        for (int i = 0; i < LEADING_SAMPLES_LEFT_OUT; i++) {
+            drift.offer(18_000L + i * 200_000L, firstGood + i * SAMPLE_INTERVAL_NS, true);
+        }
+        Snapshot held = drift.snapshot();
+        if (held.samples != 0 || held.ignored < 1) {
+            throw new AssertionError("stale samples=" + held.samples + " ignored=" + held.ignored);
+        }
+        drift.offer(18_000L + LEADING_SAMPLES_LEFT_OUT * 200_000L,
+                firstGood + LEADING_SAMPLES_LEFT_OUT * SAMPLE_INTERVAL_NS, true);
+        if (drift.snapshot().samples != 1) {
+            throw new AssertionError("sample after the reset offset was not stored");
         }
     }
 
@@ -313,6 +374,9 @@ public final class LiveClockDrift {
         LiveClockDrift drift = new LiveClockDrift();
         long t0 = 7_000_000_000L;
         drift.onReset(t0);
+        for (int i = 1; i <= LEADING_SAMPLES_LEFT_OUT; i++) {
+            drift.offer(i * 1_000_000L, t0 + i * 1_000_000_000L, false);
+        }
         drift.offer(3_000_000_000L, t0 + 3_000_000_000_000L, false);
         drift.offer(3_001_000_000L, t0 + 3_001_000_000_000L, false);
         Snapshot snap = drift.snapshot();
@@ -367,15 +431,20 @@ public final class LiveClockDrift {
         LiveClockDrift drift = new LiveClockDrift();
         long t0 = 13_000_000_000L;
         drift.onReset(t0);
-        drift.offer(1_000_000L, t0 + 1_000_000_000L, true);
+        for (int i = 1; i <= LEADING_SAMPLES_LEFT_OUT + 1; i++) {
+            drift.offer(i * 1_000_000L, t0 + i * 1_000_000_000L, true);
+        }
         drift.stop("The measurement stopped.");
-        drift.offer(2_000_000L, t0 + 2_000_000_000L, true);
+        drift.offer(9_000_000L, t0 + 9_000_000_000L, true);
         Snapshot snap = drift.snapshot();
         if (snap.samples != 1 || !snap.stopped) {
             throw new AssertionError("stop samples=" + snap.samples + " stopped=" + snap.stopped);
         }
-        drift.onReset(t0 + 3_000_000_000L);
-        drift.offer(1_000_000L, t0 + 4_000_000_000L, true);
+        long restart = t0 + 10_000_000_000L;
+        drift.onReset(restart);
+        for (int i = 1; i <= LEADING_SAMPLES_LEFT_OUT + 1; i++) {
+            drift.offer(i * 1_000_000L, restart + i * 1_000_000_000L, true);
+        }
         Snapshot again = drift.snapshot();
         if (again.stopped || again.samples != 1) {
             throw new AssertionError("reset after stop samples=" + again.samples + " stopped=" + again.stopped);
@@ -387,6 +456,7 @@ public final class LiveClockDrift {
         long t0 = 15_000_000_000L;
         drift.onReset(t0);
         drift.offer(1_000_000L, t0 + 1_000_000_000L, true);
+        drift.noteInteraction(t0);
         if (!drift.maybeStop(t0 + IDLE_STOP_NS + 1, Long.MAX_VALUE) || !drift.isStopped()) {
             throw new AssertionError("idle did not stop");
         }
@@ -394,6 +464,46 @@ public final class LiveClockDrift {
         mem.onReset(t0);
         if (!mem.maybeStop(t0, MIN_FREE_HEAP - 1) || !mem.isStopped()) {
             throw new AssertionError("low heap did not stop");
+        }
+    }
+
+    private static void assertLeadingSamplesAreLeftOut() {
+        LiveClockDrift drift = new LiveClockDrift();
+        long t0 = 17_000_000_000L;
+        drift.onReset(t0);
+        for (int i = 1; i <= LEADING_SAMPLES_LEFT_OUT; i++) {
+            drift.offer(i * 1_000_000L + 50_000L, t0 + i * 1_000_000_000L, true);
+        }
+        if (drift.snapshot().samples != 0) {
+            throw new AssertionError("leading samples were stored");
+        }
+        drift.offer((LEADING_SAMPLES_LEFT_OUT + 1) * 1_000_000L, t0 + (LEADING_SAMPLES_LEFT_OUT + 1) * 1_000_000_000L, true);
+        Snapshot snap = drift.snapshot();
+        if (snap.samples != 1) {
+            throw new AssertionError("fourth sample missing");
+        }
+        if (!snap.report.contains("Left out the first 3")) {
+            throw new AssertionError("report did not say the first samples were left out:\n" + snap.report);
+        }
+    }
+
+    /** Epoch-sized currentTimeMillis readings must not look like a 4 h idle gap. */
+    private static void assertWallClockHostDoesNotIdleStop() {
+        LiveClockDrift drift = new LiveClockDrift();
+        drift.setUseSystemTimeMillis(true);
+        long wall0 = 1_700_000_000_000L * 1_000_000L;
+        drift.onReset(wall0);
+        drift.offer(1_000L, wall0 + 50_000_000L, true);
+        Snapshot snap = drift.snapshot();
+        if (snap.stopped || snap.report.contains("4 h without interaction")) {
+            throw new AssertionError(snap.report);
+        }
+        drift.offer(201_000L, wall0 + 250_000_000L, true);
+        drift.offer(401_000L, wall0 + 450_000_000L, true);
+        drift.offer(601_000L, wall0 + 650_000_000L, true);
+        if (drift.snapshot().samples != 1 || drift.isStopped()) {
+            throw new AssertionError("wall-clock samples=" + drift.snapshot().samples
+                    + " stopped=" + drift.isStopped());
         }
     }
 
@@ -408,6 +518,7 @@ public final class LiveClockDrift {
         lastHostNs = hostNanos;
         nextSampleNs = hostNanos;
         n = 0;
+        leadingLeft = 0;
         addSample(lastHostUs, lastUnwrapped);
     }
 
@@ -415,6 +526,7 @@ public final class LiveClockDrift {
         n = 0;
         haveSample = false;
         ignored = 0;
+        leadingLeft = LEADING_SAMPLES_LEFT_OUT;
         lastRaw = 0;
         lastUnwrapped = 0;
         lastHostUs = 0;
@@ -476,6 +588,9 @@ public final class LiveClockDrift {
             wrap(sb, timeBase);
             sb.append('\n');
         }
+        sb.append(useSystemTimeMillis
+                ? "Computer clock: System.currentTimeMillis (wall clock, NTP can steer it).\n"
+                : "Computer clock: System.nanoTime (CPU counter, not steered by NTP).\n");
         if (!active && !stopped) {
             sb.append("""
                     Zero timestamps (the 0 key) starts a measurement.
@@ -507,6 +622,13 @@ public final class LiveClockDrift {
         }
         sb.append("Samples: ").append(n);
         sb.append(String.format(Locale.ROOT, "  (every %.1f s)\n", sampleIntervalNs / 1e9));
+        if (leadingLeft < LEADING_SAMPLES_LEFT_OUT) {
+            sb.append("Left out the first ")
+                    .append(LEADING_SAMPLES_LEFT_OUT - leadingLeft)
+                    .append(" of ")
+                    .append(LEADING_SAMPLES_LEFT_OUT)
+                    .append(" samples after the zero.\n");
+        }
         sb.append("Computer time: ").append(formatDuration(lastHostUs)).append('\n');
         sb.append("Device time:   ").append(formatDuration(lastUnwrapped)).append('\n');
         sb.append("At last sample, device − computer: ")
@@ -531,6 +653,8 @@ public final class LiveClockDrift {
             sb.append("Clock error over this run: ").append(formatSignedUs(clockErrorUs)).append('\n');
             if (Double.isFinite(fit.driftR2)) {
                 sb.append(String.format(Locale.ROOT, "Drift line R²: %.3f\n", fit.driftR2));
+                wrap(sb, r2Advice(fit.driftR2));
+                sb.append('\n');
             }
             sb.append("Residual RMS: ").append(formatAbsUs(fit.residualRmsUs)).append('\n');
             if (hostUs[n - 1] > hostUs[0]) {
@@ -609,6 +733,17 @@ public final class LiveClockDrift {
             se = Math.sqrt(var / sxx) * 1e6;
         }
         return new Fit(slope, intercept, (slope - 1.0) * 1e6, se, r2, rms);
+    }
+
+    /**
+     * R² is of (device − computer) versus time. Device time versus computer time
+     * is nearly a perfect line even when the drift is lost in the jitter.
+     */
+    private static String r2Advice(double r2) {
+        if (r2 >= 0.9) {
+            return "R² is how straight device−computer is versus time. Above 0.9 the drift line is clear. Store when the ± ppm is also under 1.";
+        }
+        return "R² is how straight device−computer is versus time. 1 is a perfect line. Below 0.9 the jitter is still as large as the drift. A reliable rate is usually R² above 0.9 and ± under 1 ppm; that takes several minutes.";
     }
 
     private static String ratePhrase(double ppm) {
@@ -704,6 +839,8 @@ public final class LiveClockDrift {
         public final String stopReason;
         public final double ppm;
         public final double interceptUs;
+        /** Fitted device microseconds per computer microsecond. NaN until a fit exists. */
+        public final double deviceUsPerHostUs;
         /** Seconds since the zero. Empty until two samples are stored. */
         public final double[] timeSec;
         /** Device time minus computer time, in milliseconds. */
@@ -713,7 +850,7 @@ public final class LiveClockDrift {
         public final double fitDrift1Ms;
 
         Snapshot(String report, int samples, int ignored, boolean hasFit, boolean stopped, String stopReason,
-                double ppm, double interceptUs,
+                double ppm, double interceptUs, double deviceUsPerHostUs,
                 double[] timeSec, double[] driftMs, double fitTime1Sec, double fitDrift0Ms, double fitDrift1Ms) {
             this.report = report;
             this.samples = samples;
@@ -723,6 +860,7 @@ public final class LiveClockDrift {
             this.stopReason = stopReason == null ? "" : stopReason;
             this.ppm = ppm;
             this.interceptUs = interceptUs;
+            this.deviceUsPerHostUs = deviceUsPerHostUs;
             this.timeSec = timeSec;
             this.driftMs = driftMs;
             this.fitTime1Sec = fitTime1Sec;

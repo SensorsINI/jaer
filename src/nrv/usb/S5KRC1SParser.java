@@ -1,6 +1,7 @@
 package nrv.usb;
 
 import java.util.logging.Logger;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 
 /**
  * Decodes S5KRC1S AER USB packets into jAER raw addresses and timestamps.
@@ -21,7 +22,8 @@ import java.util.logging.Logger;
  * uses the SDK formula {@code ref_ms * 1000 + sub}; {@link #toOutputTimestamp} then stretches
  * that device µs onto {@link System#nanoTime()} so live packets and AEDAT-4 recordings share
  * host time with OpenCV. Disable with {@code -Djaer.nrv.hostTimeStretch=false} or the Timing
- * checkbox. Remove the stretch when firmware matches host time.
+ * checkbox. A stored {@code deviceUsPerHostUs} for the NRV model replaces that live stretch.
+ * The factory factor is 1 until a measurement is stored.
  *
  * <p>Reference/sub timestamp packets are normal packets (P=0). Group event packets
  * (P=1) can also have {@code pkt[0] & 0x7C == 0x08} when the group-2 row offset is 2;
@@ -144,6 +146,8 @@ public class S5KRC1SParser {
     private int bigWrapCount;
     /** Map device µs onto host nanoTime at USB decode (CX3 prototype clock). */
     private boolean hostTimeStretchEnabled = defaultHostTimeStretchEnabled();
+    private final DeviceTimestampDrift.Correction timestampDrift =
+            new DeviceTimestampDrift.Correction(DeviceTimestampDrift.Model.NRV);
     /** {@code deviceElapsed / hostElapsed}; 1.0 until warmup or stretch is off. */
     private double hostScale = 1.0;
     private boolean hostScaleReady;
@@ -661,10 +665,8 @@ public class S5KRC1SParser {
         if (!timestampOriginSet || lastStretchedRelUs < 0) {
             timestampOriginUs = liveUs;
             lastStretchedRelUs = 0L;
-        } else if (hostTimeStretchEnabled && hostScale > 0.0) {
-            timestampOriginUs = liveUs - Math.round(continuedOutUs * hostScale);
         } else {
-            timestampOriginUs = liveUs - continuedOutUs;
+            timestampOriginUs = liveUs - Math.round(continuedOutUs * outputDeviceUsPerHostUs());
         }
         timestampOriginSet = true;
         lastDeviceAbsoluteUs = liveUs;
@@ -711,6 +713,22 @@ public class S5KRC1SParser {
         lastScaleUpdateNanos = nowNanos;
     }
 
+    /**
+     * Device microseconds per host microsecond applied to output timestamps.
+     * A stored NRV preference replaces the live stretch. Otherwise the Timing
+     * checkbox still tracks host time. 1 leaves the device timestamp unchanged.
+     */
+    private double outputDeviceUsPerHostUs() {
+        if (timestampDrift.isStored()) {
+            double stored = timestampDrift.deviceUsPerHostUs();
+            return stored > 0.0 ? stored : 1.0;
+        }
+        if (hostTimeStretchEnabled && hostScale > 0.0) {
+            return hostScale;
+        }
+        return 1.0;
+    }
+
     private int toOutputTimestamp(long absoluteUs) {
         // Allow equal timestamps for events in the same hardware time bucket (like EVT3).
         // A backward reconstruction is held so a recording does not step backward.
@@ -736,10 +754,8 @@ public class S5KRC1SParser {
             markHostOrigin();
         }
         long deviceRelUs = absoluteUs - timestampOriginUs;
-        long outUs = deviceRelUs;
-        if (hostTimeStretchEnabled && hostScale > 0.0) {
-            outUs = Math.round(deviceRelUs / hostScale);
-        }
+        double scale = outputDeviceUsPerHostUs();
+        long outUs = scale == 1.0d ? deviceRelUs : Math.round(deviceRelUs / scale);
         if (lastStretchedRelUs >= 0 && outUs < lastStretchedRelUs) {
             outUs = lastStretchedRelUs;
         } else {

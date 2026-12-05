@@ -21,6 +21,7 @@ import de.thesycon.usbio.UsbIoInterface;
 import de.thesycon.usbio.structs.USBIO_CLASS_OR_VENDOR_REQUEST;
 import de.thesycon.usbio.structs.USBIO_DATA_BUFFER;
 import net.sf.jaer.JaerConstants;
+import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 
 /**
  * The hardware interface for the DVS128 (second Tmpdiff128 board, with CPLD) retina boards.
@@ -157,6 +158,8 @@ public class CypressFX2DVS128HardwareInterface extends CypressFX2Biasgen impleme
     /** This reader understands the format of raw USB data and translates to the AEPacketRaw */
     public class RetinaAEReader extends CypressFX2.AEReader {
 
+        private final DeviceTimestampDrift.Correction timestampDrift =
+                new DeviceTimestampDrift.Correction(DeviceTimestampDrift.Model.DVS128);
         private int printedSyncEventWarningCount = 0; // only print this many sync events
         private int resetTimestampWarningCount = 0;
         private final int RESET_TIMESTAMPS_INITIAL_PRINTING_LIMIT = 10;
@@ -237,17 +240,18 @@ public class CypressFX2DVS128HardwareInterface extends CypressFX2Biasgen impleme
                         shortts = ((aeBuffer[i + 2] & 0xff) | ((aeBuffer[i + 3] & 0xff) << 8)); // this is 15 bit value of timestamp in TICK_US tick
 
 
-                        timestamps[eventCounter] = TICK_US * (shortts + wrapAdd); //*TICK_US; //add in the wrap offset and convert to 1us tick
+                        final int deviceTs = TICK_US * (shortts + wrapAdd); //*TICK_US; //add in the wrap offset and convert to 1us tick
+                        timestamps[eventCounter] = timestampDrift.toHostUs(deviceTs);
 
-                        if (timestamps[eventCounter] < lastTimestampTmp) {
+                        if (deviceTs < lastTimestampTmp) {
                             log.info(String.format(
                                     "%s nonmonotonic timestamp: lastTimestamp=%,d, timestamp=%,d, dt=%,d",
                                     CypressFX2DVS128HardwareInterface.this,
                                     lastTimestampTmp,
-                                    timestamps[eventCounter],
-                                    timestamps[eventCounter] - lastTimestampTmp));
+                                    deviceTs,
+                                    deviceTs - lastTimestampTmp));
                         }
-                        lastTimestampTmp = timestamps[eventCounter];
+                        lastTimestampTmp = deviceTs;
                         // this is USB2AERmini2 or StereoRetina board which have 1us timestamp tick
                         if ((addresses[eventCounter] & SYNC_EVENT_BITMASK) != 0) {
                             if (printedSyncEventWarningCount < 10) {

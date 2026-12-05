@@ -310,7 +310,7 @@ public class ChipCanvas implements GLEventListener, Observer {
             final GLCapabilities caps = new GLCapabilities(glp);
             caps.setDoubleBuffered(true);
             StartupProfiler.mark("ChipCanvas new GLCanvas start");
-            glCanvas = new GLCanvas(caps);
+            glCanvas = new SleepSafeGLCanvas(caps);
             StartupProfiler.mark("ChipCanvas new GLCanvas end");
             glCanvas.setAutoSwapBufferMode(true);
             }
@@ -3605,5 +3605,54 @@ public class ChipCanvas implements GLEventListener, Observer {
             }
         }
         return false;
+    }
+
+    /**
+     * The camera view. A paint that arrives while Windows still has the window
+     * hidden, which happens on wake from sleep, throws from JOGL instead of
+     * drawing. That exception used to escape the event thread.
+     */
+    private static final class SleepSafeGLCanvas extends GLCanvas {
+        private static final Logger GL_LOG = Logger.getLogger("net.sf.jaer");
+        private long lastContextWarningMs;
+
+        SleepSafeGLCanvas(GLCapabilities caps) {
+            super(caps);
+        }
+
+        @Override
+        public void paint(java.awt.Graphics g) {
+            try {
+                super.paint(g);
+            } catch (GLException ex) {
+                warnContext(ex);
+            }
+        }
+
+        @Override
+        public void display() {
+            try {
+                super.display();
+            } catch (GLException ex) {
+                warnContext(ex);
+            }
+        }
+
+        private void warnContext(GLException ex) {
+            long now = System.currentTimeMillis();
+            if (now - lastContextWarningMs < 30_000L) {
+                return;
+            }
+            lastContextWarningMs = now;
+            String message = ex.getMessage() == null ? ex.toString() : ex.getMessage();
+            int line = message.indexOf('\n');
+            if (line > 0) {
+                message = message.substring(0, line);
+            }
+            if (message.length() > 180) {
+                message = message.substring(0, 180) + "...";
+            }
+            GL_LOG.warning("OpenGL view skipped a paint after sleep or while the window was hidden: " + message);
+        }
     }
 }
