@@ -24,6 +24,15 @@ Download platform installers from [jaerproject.org](https://jaerproject.org) or 
 Optional **[sample recordings](jaerSampleData/README.md)** are not in the basic installer. The Welcome screen offers a download
 (`jaer-sample-data.zip` from the GitHub Latest release), or you can File → Open and **Help → Sample data → Download jAER sample data**.
 
+## Support
+
+Please use the GitHub issue tracker to report issues and bugs, or our Google Groups mailing list forum to ask questions.
+
+* **USER GUIDE:** [jAER User Guide gdoc](https://docs.google.com/document/d/1fb7VA8tdoxuYqZfrPfT46_wiT1isQZwTHgX8O22dJ0Q/edit?usp=sharing)
+* **VIDEO TUTORIALS:** https://www.youtube.com/playlist?list=PLVtZ8f-q0U5hD9KOM4OZ1lixhwupj9uOm
+* **BUG TRACKER:** https://github.com/SensorsINI/jaer/issues/
+* **USER FORUM:** https://groups.google.com/d/forum/jaer-users/
+
 ## Features
 
 jAER
@@ -59,7 +68,7 @@ Sources, definitions, and projects left off this table are in the [full comparis
 | From | [Sensors Group, UZH-ETH](https://sensors.ini.ch) | [Prophesee](https://www.prophesee.ai/) | [iniVation](https://inivation.com/) | [Prophesee](https://www.prophesee.ai/) | [Neuro Reality Vision](https://nrv.kr/) | [International Centre for Neuromorphic Systems](https://github.com/neuromorphicsystems) |
 | Year started | 2007 | 2021 | 2019 | by 2020 | — | 2023 |
 | Last release | Nov 2026 (3.8.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Nov 2026 (1.5.1) | Nov 2026 (0.19.0) |
-| <abbr title="Free and Open Source Software">FOSS</abbr> | ✅ | ✅ | Partial | ❌ | — | ✅ |
+| FOSS | ✅ | ✅ | Partial | ❌ | — | ✅ |
 | License | [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) runtime; GUI redistributable | Proprietary | — | [MIT](https://opensource.org/license/mit) |
 | Vendor unlocked | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | Windows | ✅ | Compile (Windows 11) | ✅ | ✅ (Windows 11) | ✅ | ✅ |
@@ -73,9 +82,9 @@ Sources, definitions, and projects left off this table are in the [full comparis
 | Embedded ARM | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) |
 | Self-update check | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Capture | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (library) |
-| <abbr title="Synchronized capture from more than one camera, and playback of that recording.">Multi-device</abbr> | ✅ | ✅ (samples) | ✅ | ✅ (sample, not Studio) | ✅ (up to 2) | ❌ |
+| Multi-device | ✅ | ✅ (samples) | ✅ | ✅ (sample, not Studio) | ✅ (up to 2) | ❌ |
 | OpenCV live-cams | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| <abbr title="Green check: the GUI wraps the pixel bias currents in plain controls such as threshold, on/off balance, bandwidth, and maximum firing rate.">User-friendly</abbr> bias control | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code |
+| User-friendly bias control | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code |
 | Denoising | ✅ | In-sensor settings only | ✅ | ✅ | — | ❌ |
 | 2D color modes | ✅ | Basic viewer | ✅ | ✅ (Studio themes) | ✅ | ❌ |
 | 3D display | ✅ | ❌ | ❌ | ✅ (XYT sample) | — | ❌ |
@@ -211,28 +220,12 @@ Agent chats load a short pipeline map from [`AGENTS.md`](AGENTS.md) and attach [
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org/).
+Installers are built from this repository on GitHub Actions ([release steps](docs/README-releasing-tagging.md)).
 
-Windows installers submitted for signing are built from this repository on GitHub Actions (see [`.github/workflows/sign-windows-test.yml`](.github/workflows/sign-windows-test.yml) and [`docs/README-releasing-tagging.md`](docs/README-releasing-tagging.md)). Publisher identity on signed builds is **SignPath Foundation**.
-
-**Team roles**
-
-* **Authors / reviewers:** [SensorsINI/jaer](https://github.com/SensorsINI/jaer) maintainers with commit access (pull requests reviewed by a team member when required).
-* **Approvers:** repository owners / maintainers who approve SignPath release signing requests in the SignPath UI.
+Windows `.exe` installers are Authenticode-signed with Azure Artifact Signing ([`.github/workflows/build-win-sign.yml`](.github/workflows/build-win-sign.yml)). Publisher identity is **Tobias Delbruck**. macOS Intel and Apple Silicon `.dmg` installers are Developer ID signed and notarized ([`.github/workflows/build-macos-notarize.yml`](.github/workflows/build-macos-notarize.yml)). Linux `.sh` and `.deb` packages are unsigned.
 
 **Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it (for example opening a camera, downloading sample data, or using optional online Help links).
 
-## Support
-
-Please use the GitHub issue tracker to report issues and bugs, or our Google Groups mailing list forum to ask questions.
-
-* **USER GUIDE:** [jAER User Guide gdoc](https://docs.google.com/document/d/1fb7VA8tdoxuYqZfrPfT46_wiT1isQZwTHgX8O22dJ0Q/edit?usp=sharing)
-* **VIDEO TUTORIALS:** https://www.youtube.com/playlist?list=PLVtZ8f-q0U5hD9KOM4OZ1lixhwupj9uOm
-* **BUG TRACKER:** https://github.com/SensorsINI/jaer/issues/
-* **USER FORUM:** https://groups.google.com/d/forum/jaer-users/
-
-See also
-* **DAVIS-USERS user forum:** https://groups.google.com/forum/#!forum/davis-users
 
 ![CapoCaccia Neuromorphic workshop 2021 Hotel dei Pini Hotel bar scene with DAVIS240C](/images/HotelBarDavis.png) 
  

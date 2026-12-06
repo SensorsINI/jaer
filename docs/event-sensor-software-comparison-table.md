@@ -1,6 +1,6 @@
 # Event camera software comparison
 
-Same table as the [jAER README](../README.md#event-camera-software-comparison), with sources and projects left off. **Last reviewed: 2026-12-04.** Cells are from public docs and release notes. ✅ is yes, ❌ is no. Look for hover tooltips.
+Same table as the [jAER README](../README.md#event-camera-software-comparison), with sources and projects left off. **Last reviewed: 2026-12-06.** Cells are from public docs and release notes. ✅ is yes, ❌ is no. A number after a feature jumps to that definition below the table. 
 
 **Corrections** welcome via pull requests or brief email to tobi@ini.uzh.ch with subject line "Event cam software comparison correction".
 
@@ -12,9 +12,9 @@ Columns are applications and libraries people still ship and use: [jAER](https:/
 | From | [Sensors Group, UZH-ETH](https://sensors.ini.ch) | [Prophesee](https://www.prophesee.ai/) | [iniVation](https://inivation.com/) | [Prophesee](https://www.prophesee.ai/) | [Neuro Reality Vision](https://nrv.kr/) | [International Centre for Neuromorphic Systems](https://github.com/neuromorphicsystems) |
 | Year started | 2007 | 2021 | 2019 | by 2020 | 2026 | 2023 |
 | Last release | Nov 2026 (3.8.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Nov 2026 (1.5.1) | Nov 2026 (0.19.0) |
-| <abbr title="Free and Open Source Software">FOSS</abbr> | ✅ | ✅ | Partial | ❌ | — | ✅ |
+| FOSS<sup><a href="#1-foss">[1]</a></sup> | ✅ | ✅ | Partial | ❌ | — | ✅ |
 | License | [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) runtime; GUI redistributable | Proprietary | — | [MIT](https://opensource.org/license/mit) |
-| <abbr title="Supports devices from multiple vendors">Vendor unlocked</abbr> | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Vendor unlocked<sup><a href="#2-vendor-unlocked">[2]</a></sup> | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | Windows | ✅ | Compile (Windows 11) | ✅ | ✅ (Windows 11) | ✅ | ✅ |
 | Linux | ✅ | Compile | ✅ | ✅ (Ubuntu 22.04 / 24.04) | ✅ (Ubuntu) | ✅ |
 | macOS | ✅ (Intel and Apple Silicon) | ❌ | ✅ (Apple Silicon GUI) | ❌ | ❌ | ✅ |
@@ -23,39 +23,47 @@ Columns are applications and libraries people still ship and use: [jAER](https:/
 | Homebrew | `jaer` | ❌ | `dv-runtime` | ❌ | ❌ | ❌ |
 | apt | ❌ | `metavision-openeb` | `dv-gui` | `metavision-sdk` | `delta-sdk` | ❌ |
 | pip/uv | ❌ | ❌ | `dv-processing` | ❌ | ❌ | `neuromorphic-drivers` |
-| <abbr title="Targets robots and embedded single board computer systems">Embedded ARM</abbr> | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) |
+| Embedded ARM<sup><a href="#3-embedded-arm">[3]</a></sup> | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) |
 | Self-update | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Capture | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (library) |
-| <abbr title="Synchronized capture from more than one camera, and playback of that recording.">Multi-device</abbr> | ✅ | ✅ (samples) | ✅ | ✅ (sample, not Studio) | ✅ (up to 2) | ❌ |
-| <abbr title="Detects and captures OpenCV (e.g. webcam) cameras">OpenCV live-cams</abbr> | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| <abbr title="Green check: the GUI wraps the pixel bias currents in abstracted functional controls such as threshold, on/off balance, bandwidth, and maximum firing rate.">User-friendly</abbr> bias control | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code |
+| Multi-device<sup><a href="#4-multi-device">[4]</a></sup> | ✅ | ✅ (samples) | ✅ | ✅ (sample, not Studio) | ✅ (up to 2) | ❌ |
+| OpenCV live-cams<sup><a href="#5-opencv-live-cams">[5]</a></sup> | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| User-friendly bias control<sup><a href="#6-user-friendly-bias-control">[6]</a></sup> | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code |
 | Denoising | ✅ | In-sensor settings only | ✅ | ✅ | — | ❌ |
 | 2D color modes | ✅ | Basic viewer | ✅ | ✅ (Studio themes) | ✅ | ❌ |
 | 3D display | ✅ | ❌ | ❌ | ✅ (XYT sample) | — | ❌ |
-| <abbr title="Native recording format is listed first">Recording formats</abbr> | AEDAT-4, AEDAT-2, AEDZ | RAW | AEDAT-4 | RAW | .dvs, BMP, AVI | None |
+| Recording formats<sup><a href="#7-recording-formats">[7]</a></sup> | AEDAT-4, AEDAT-2, AEDZ | RAW | AEDAT-4 | RAW | .dvs, BMP, AVI | None |
 | Playback formats | AEDAT-4/3/2/1, AEDZ, RAW EVT3, DAT, DSEC HDF5, ROS1 bag, CSV | RAW, DAT, HDF5 | AEDAT-4 | RAW, HDF5, DAT | .dvs, .cisraw | None |
 | Plugin support for processing | ✅ (EventFilter panels) | HAL plugins; you compile the pipeline | ✅ (DV modules) | HAL plugins; processing is SDK code | ❌ (SDK examples) | ❌ |
-| <abbr title="What can the software serve to other applications, e.g. ROS">Serving modes</abbr> | Shared memory, HTTP MJPEG, v4l2, ROS2 | ❌ | TCP and local-socket AEDAT-4 | ❌ | ROS1 (Ubuntu 20.04) | ❌ |
+| Serving modes<sup><a href="#8-serving-modes">[8]</a></sup> | Shared memory, HTTP MJPEG, v4l2, ROS2 | ❌ | TCP and local-socket AEDAT-4 | ❌ | ROS1 (Ubuntu 20.04) | ❌ |
 | Export types | AEDAT-4, AEDZ, CSV, DSEC HDF5, MP4 | HDF5, DAT, CSV | AEDAT-4, CSV | HDF5, AVI, DAT, CSV | HDF5, BMP, AVI | None |
 | App demos | ✅(robot/app EventFilters) | ❌ | ✅ (separate repos) | ✅ (SDK samples) | ❌ | ❌ |
 
 Playback and export are what that package opens or writes, not every format a separate repo can convert.
 
+<p><small id="1-foss"><strong>1. FOSS.</strong> Free and Open Source Software.</small></p>
+
+<p><small id="2-vendor-unlocked"><strong>2. Vendor unlocked.</strong> Supports devices from multiple vendors. A cross means live cameras are only that vendor’s, including partner cameras that vendor supports through its own plugins.</small></p>
+
+<p><small id="3-embedded-arm"><strong>3. Embedded ARM.</strong> Targets robots and embedded single board computer systems. The mark is for a headless build for an embedded Linux board. jAER is desktop only (x64, plus desktop Apple Silicon). None of these columns document an embedded target other than ARM. DV ships <code>dv-runtime</code> for arm64 and armhf, including Raspberry Pi and Jetson, and the GUI is not installed on those boards. OpenEB and Metavision packages are amd64; the docs say to compile from source for Jetson and Raspberry Pi. NRV’s Ubuntu 24.04 arm64 package includes the API, examples, and the viewer. neuromorphic-drivers publishes Linux ARM64 wheels.</small></p>
+
+<p><small id="4-multi-device"><strong>4. Multi-device.</strong> Synchronized capture from more than one camera, and playback of that recording. jAER records the cameras into one AEDAT-4 and plays that file in one viewer. OpenEB’s open samples (<code>metavision_sync</code>, synced camera stream slicer) run a master and slaves; those RAW files play separately. DV runs several camera modules in one project. Metavision Studio does not set synchronization mode; the same sync samples ship with the SDK. NRV’s viewer shows and records up to two cameras. neuromorphic-drivers can open more than one device by serial number and has no sync or playback.</small></p>
+
+<p><small id="5-opencv-live-cams"><strong>5. OpenCV live-cams.</strong> Detects and captures OpenCV cameras, such as a webcam, or serves a live stream that stock OpenCV opens with <code>VideoCapture</code>. jAER does both: UVC webcams are frame sources, and File → Remote serves HTTP Motion JPEG that OpenCV opens as a camera. DV uses OpenCV to show frames from its own cameras. The other columns do not document either path.</small></p>
+
+<p><small id="6-user-friendly-bias-control"><strong>6. User-friendly bias control.</strong> A green check means the GUI wraps the pixel bias currents in abstracted functional controls such as threshold, on/off balance, bandwidth, and maximum firing rate. jAER’s panel does that, and it shows the estimated ON and OFF contrast. DV’s configuration bar lists the raw biases. Metavision Studio edits <code>bias_diff_on</code>, <code>bias_diff_off</code>, <code>bias_fo</code>, <code>bias_hpf</code>, and <code>bias_refr</code> directly. NRV’s viewer has a Sensitivity step from Very low to Very high, and the docs do not show that step driving a set of bias currents. Those three are 🟡. OpenEB loads a JSON file. neuromorphic-drivers sets biases in code.</small></p>
+
+<p><small id="7-recording-formats"><strong>7. Recording formats.</strong> The native recording format is listed first.</small></p>
+
+<p><small id="8-serving-modes"><strong>8. Serving modes.</strong> What the software can serve to other applications, for example ROS.</small></p>
+
 The install rows are the package name for that tool. jAER is `winget install SensorsINI.jAER` and Homebrew cask `jaer` (tap `sensorsini/jaer`). The Linux `.deb` is not an apt package. OpenEB’s Ubuntu package is `metavision-openeb`. DV’s apt package is `dv-gui`; the Homebrew formula `dv-runtime` is the runtime, and the GUI is a download. `pip install dv-processing` is the processing library, not the GUI. Metavision’s apt package is `metavision-sdk`. NRV’s apt package is `delta-sdk`. The pip/uv row uses the same PyPI name for both tools. neuromorphic-drivers is `neuromorphic-drivers`. jAER, OpenEB, Metavision, and NRV are not on PyPI.
-
-Embedded ARM means a headless build for an embedded Linux board. jAER is desktop only (x64, plus desktop Apple Silicon). None of these columns document an embedded target other than ARM. DV ships `dv-runtime` for arm64 and armhf, including Raspberry Pi and Jetson, and the GUI is not installed on those boards. OpenEB and Metavision packages are amd64; the docs say to compile from source for Jetson and Raspberry Pi. NRV’s Ubuntu 24.04 arm64 package includes the API, examples, and the viewer. neuromorphic-drivers publishes Linux ARM64 wheels.
-
-User-friendly bias control is a ✅ only when the GUI wraps the pixel bias currents in plain controls. jAER’s panel does that for threshold, on/off balance, bandwidth, and maximum firing rate, and it shows the estimated ON and OFF contrast. DV’s configuration bar lists the raw biases. Metavision Studio edits `bias_diff_on`, `bias_diff_off`, `bias_fo`, `bias_hpf`, and `bias_refr` directly. NRV’s viewer has a Sensitivity step from Very low to Very high, and the docs do not show that step driving a set of bias currents. Those three are 🟡. OpenEB loads a JSON file. neuromorphic-drivers sets biases in code.
-
-Multi-device means synchronized capture from more than one camera and playback of that recording. jAER records the cameras into one AEDAT-4 and plays that file in one viewer. OpenEB’s open samples (`metavision_sync`, synced camera stream slicer) run a master and slaves; those RAW files play separately. DV runs several camera modules in one project. Metavision Studio does not set synchronization mode; the same sync samples ship with the SDK. NRV’s viewer shows and records up to two cameras. neuromorphic-drivers can open more than one device by serial number and has no sync or playback.
-
-OpenCV live-cams means a conventional live camera opened through OpenCV, or a live stream that stock OpenCV opens with `VideoCapture`. jAER does both: UVC webcams are frame sources, and File → Remote serves HTTP Motion JPEG that OpenCV opens as a camera. DV uses OpenCV to show frames from its own cameras. The other columns do not document either path.
 
 App demos means a shipped application that does more than view, record, or convert a file. jAER’s demos run inside the viewer (goalie, tracking, optical flow, and others in the README). OpenEB’s open samples are a viewer, converters, and sync. Metavision’s applicative samples (counting, tracking, vibration, optical flow) ship with the SDK. DV’s demos are separate GitLab projects, including mono visual-inertial odometry and stereo SLAM, not part of the GUI installer. NRV’s installed examples stream, play, and save. neuromorphic-drivers ships no processing samples.
 
 ## Notes
 
-**jAER.** Desktop GUI app from the Sensors Group, UZH-ETH / SensorsINI, in development since 2007 ([README](../README.md)). Latest GitHub release is [3.8.0](https://github.com/SensorsINI/jaer/releases/tag/3.8.0) (28 Nov 2026). Homnepage detects OS to offer correct signed installer and winget/homebrew installs. Live USB covers iniVation / inilabs, Prophesee EVK4, and NRV DELTA01 / DELTA10, plus silicon cochleas ([device table](../README.md#device-hardware-support)). Windows installers are Authenticode-signed (SignPath Foundation) and macOS installers are Developer ID signed and notarized ([code signing](../README.md#code-signing-policy)). Linux `.sh` / `.deb` packages are not described as signed. Bias panels, software denoisers, 2D color / fading / sliding-window views, and a 3D view are the feature summary in the README. Record and play lists are in [file formats](README-file-formats.md). File → Remote serves a live or recorded stream to Python (shared memory), OpenCV / a browser (HTTP MJPEG; Linux v4l2), and ROS2 / Foxglove. File → Save As writes AEDAT-4, AEDZ, CSV, or DSEC HDF5; File → Export video writes MP4.
+**jAER.** Desktop GUI app from the Sensors Group, UZH-ETH / SensorsINI, in development since 2007 ([README](../README.md)). Latest GitHub release is [3.8.0](https://github.com/SensorsINI/jaer/releases/tag/3.8.0) (28 Nov 2026). Homnepage detects OS to offer correct signed installer and winget/homebrew installs. Live USB covers iniVation / inilabs, Prophesee EVK4, and NRV DELTA01 / DELTA10, plus silicon cochleas ([device table](../README.md#device-hardware-support)). Windows installers are Authenticode-signed (publisher Tobias Delbruck) and macOS installers are Developer ID signed and notarized ([code signing](../README.md#code-signing-policy)). Linux `.sh` / `.deb` packages are not described as signed. Bias panels, software denoisers, 2D color / fading / sliding-window views, and a 3D view are the feature summary in the README. Record and play lists are in [file formats](README-file-formats.md). File → Remote serves a live or recorded stream to Python (shared memory), OpenCV / a browser (HTTP MJPEG; Linux v4l2), and ROS2 / Foxglove. File → Save As writes AEDAT-4, AEDZ, CSV, or DSEC HDF5; File → Export video writes MP4.
 
 **OpenEB.** Headless Apache-2.0 open modules of Metavision (HAL, Base, Core, Core ML, Stream, UI). GitHub repo created March 2021. Latest tag is [5.2.0](https://github.com/prophesee-ai/openeb/releases/tag/5.2.0) (13 Jan 2026). There is no desktop Studio and no macOS support. Ubuntu installs with `apt install metavision-openeb`. Windows is compile-from-source. There is no PyPI package. [`metavision_viewer`](https://docs.prophesee.ai/stable/samples/modules/stream/viewer.html) captures and plays RAW, DAT, and HDF5, records RAW, and loads biases, ROI, and anti-flicker from a JSON file. Software denoisers and the XYT 3D view are Advanced SDK samples, not OpenEB. CLI converters in the open Stream module write HDF5, DAT, and CSV. In June 2026 Prophesee announced end of life for OpenEB in favor of [Hearth](https://www.prophesee.ai/hearth/); 5.2.0 is still the latest public tag.
 
