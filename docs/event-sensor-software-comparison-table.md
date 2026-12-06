@@ -26,6 +26,7 @@ Columns are applications and libraries people still ship and use: [jAER](https:/
 | <abbr title="Targets robots and embedded single board computer systems">Embedded ARM</abbr> | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) |
 | Self-update | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Capture | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (library) |
+| <abbr title="Synchronized capture from more than one camera, and playback of that recording.">Multi-device</abbr> | ✅ | ✅ (samples) | ✅ | ✅ (sample, not Studio) | ✅ (up to 2) | ❌ |
 | <abbr title="Detects and captures OpenCV (e.g. webcam) cameras">OpenCV live-cams</abbr> | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | <abbr title="Green check: the GUI wraps the pixel bias currents in abstracted functional controls such as threshold, on/off balance, bandwidth, and maximum firing rate.">User-friendly</abbr> bias control | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code |
 | Denoising | ✅ | In-sensor settings only | ✅ | ✅ | — | ❌ |
@@ -45,6 +46,8 @@ The install rows are the package name for that tool. jAER is `winget install Sen
 Embedded ARM means a headless build for an embedded Linux board. jAER is desktop only (x64, plus desktop Apple Silicon). None of these columns document an embedded target other than ARM. DV ships `dv-runtime` for arm64 and armhf, including Raspberry Pi and Jetson, and the GUI is not installed on those boards. OpenEB and Metavision packages are amd64; the docs say to compile from source for Jetson and Raspberry Pi. NRV’s Ubuntu 24.04 arm64 package includes the API, examples, and the viewer. neuromorphic-drivers publishes Linux ARM64 wheels.
 
 User-friendly bias control is a ✅ only when the GUI wraps the pixel bias currents in plain controls. jAER’s panel does that for threshold, on/off balance, bandwidth, and maximum firing rate, and it shows the estimated ON and OFF contrast. DV’s configuration bar lists the raw biases. Metavision Studio edits `bias_diff_on`, `bias_diff_off`, `bias_fo`, `bias_hpf`, and `bias_refr` directly. NRV’s viewer has a Sensitivity step from Very low to Very high, and the docs do not show that step driving a set of bias currents. Those three are 🟡. OpenEB loads a JSON file. neuromorphic-drivers sets biases in code.
+
+Multi-device means synchronized capture from more than one camera and playback of that recording. jAER records the cameras into one AEDAT-4 and plays that file in one viewer. OpenEB’s open samples (`metavision_sync`, synced camera stream slicer) run a master and slaves; those RAW files play separately. DV runs several camera modules in one project. Metavision Studio does not set synchronization mode; the same sync samples ship with the SDK. NRV’s viewer shows and records up to two cameras. neuromorphic-drivers can open more than one device by serial number and has no sync or playback.
 
 OpenCV live-cams means a conventional live camera opened through OpenCV, or a live stream that stock OpenCV opens with `VideoCapture`. jAER does both: UVC webcams are frame sources, and File → Remote serves HTTP Motion JPEG that OpenCV opens as a camera. DV uses OpenCV to show frames from its own cameras. The other columns do not document either path.
 

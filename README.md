@@ -73,6 +73,7 @@ Sources, definitions, and projects left off this table are in the [full comparis
 | Embedded ARM | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) |
 | Self-update check | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Capture | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (library) |
+| <abbr title="Synchronized capture from more than one camera, and playback of that recording.">Multi-device</abbr> | ✅ | ✅ (samples) | ✅ | ✅ (sample, not Studio) | ✅ (up to 2) | ❌ |
 | OpenCV live-cams | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | <abbr title="Green check: the GUI wraps the pixel bias currents in plain controls such as threshold, on/off balance, bandwidth, and maximum firing rate.">User-friendly</abbr> bias control | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code |
 | Denoising | ✅ | In-sensor settings only | ✅ | ✅ | — | ❌ |
