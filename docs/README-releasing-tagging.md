@@ -113,7 +113,6 @@ Local unsigned smoke (existing `dist/jAER.jar`): `ant install4j-win` / `install4
 | Drop old GitHub assets | [`scripts/prune-old-release-assets.ps1`](../scripts/prune-old-release-assets.ps1) |
 | Homebrew cask | [`packaging/homebrew/README.md`](../packaging/homebrew/README.md) |
 | winget | [`packaging/winget/README.md`](../packaging/winget/README.md) |
-| Windows SignPath (backup, not production) | [`.github/workflows/sign-windows-test.yml`](.github/workflows/sign-windows-test.yml) |
 | Mini notarization fallback | [`packaging/macos-notarization.md`](../packaging/macos-notarization.md) |
 
 Do **not** `ant upload-installers` over a Release that `release.yml` already filled. Do **not** `ant upload-installers-clobber-windows` after Azure has signed.

@@ -84,13 +84,10 @@ deviceSettings/olderSystemsAndExperimental/
 # Windows copy of Apple Developer ID / App Store Connect API (never commit)
 /packaging/macos/
 
-# Local SignPath / install4j credentials (never commit secrets)
+# Retired SignPath local files (never commit)
 /packaging/signpath/**
-!/packaging/signpath/README.txt
-!/packaging/signpath/artifact-configurations/
-!/packaging/signpath/artifact-configurations/**
-!/packaging/signpath/artifact-configurations/**/*.xml
-# Mini Apple PKCS12 / API key, and leftover root after the packaging/signpath move
+# Mini Apple PKCS12 / API key
+
 /signpath/
 /.signpath/
 *.p12

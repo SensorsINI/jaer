@@ -2,9 +2,9 @@
 
 Public Trust identity **Tobias Delbruck** (Completed). Certificate profile **`jaer-public`** (Active). Artifact Signing account **`jAER`**, West US 2, Account URI `https://wus2.codesigning.azure.net/`. Basic SKU. Portal sign-in is the Microsoft account **tobidelbruck@gmail.com**.
 
-Leaf certificates rotate every few days; that is expected. Identity expires **2027-09-13** — renew in the portal before then. Publisher on signed exes is **Tobias Delbruck** (not Sensors Group, not SignPath Foundation).
+Leaf certificates rotate every few days; that is expected. Identity expires **2027-09-13** — renew in the portal before then. Publisher on signed exes is **Tobias Delbruck**.
 
-GitHub workflow: `.github/workflows/build-win-sign.yml` (**Build Windows (sign)**). `workflow_dispatch` or `workflow_call` from `release.yml`. SignPath test-signing stays on `.github/workflows/sign-windows-test.yml`.
+GitHub workflow: `.github/workflows/build-win-sign.yml` (**Build Windows (sign)**). `workflow_dispatch` or `workflow_call` from `release.yml`.
 
 ## One-time: Entra app + GitHub OIDC
 
@@ -33,7 +33,7 @@ Do this in [Azure portal](https://portal.azure.com) signed in as **tobidelbruck@
    - `AZURE_CLIENT_ID` — application (client) ID
    - `AZURE_TENANT_ID` — directory (tenant) ID
    - `AZURE_SUBSCRIPTION_ID` — from the jAER account Overview (**Subscription ID**)
-   - `INSTALL4J_LICENSE` — already set for SignPath
+   - `INSTALL4J_LICENSE` — install4j compiler license
 7. Optional variables (workflow has these defaults):
    - `AZURE_CODESIGN_ACCOUNT` = `jAER`
    - `AZURE_CODESIGN_PROFILE` = `jaer-public`

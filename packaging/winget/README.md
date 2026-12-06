@@ -21,7 +21,7 @@ Gate: [GitHub Latest](https://github.com/SensorsINI/jaer/releases/latest) is the
 
 ## Publisher
 
-YAML `Publisher` is **Tobias Delbruck**, matching Azure Public Trust on the signed exe. Do not use Sensors Group or SignPath Foundation.
+YAML `Publisher` is **Tobias Delbruck**, matching Azure Public Trust on the signed exe.
 
 That string may differ from install4j’s company field (`Sensors Group - Inst. of Neuroinformatics…` in `install4j/jaer.install4j`), which is what Apps & Features often shows. After one real install of the Latest exe, if ARP Publisher or DisplayName disagree with the YAML, add `AppsAndFeaturesEntries` so `winget upgrade` still matches. Do not invent a publisher that disagrees with the signed exe.
 
