@@ -56,6 +56,13 @@ public abstract class Chart extends GLJPanel {
 	}
 	/** The area to draw the chart body. */
 	protected Rectangle bodyArea;
+	/** Set when an axis change should rebuild the body before the next paint. */
+	protected boolean layoutDirty;
+
+	/** Rebuild the plot margins on the next paint. */
+	protected void requestLayout() {
+		layoutDirty = true;
+	}
 	private long lastContextWarningMs;
 
 	/**
@@ -311,6 +318,24 @@ public abstract class Chart extends GLJPanel {
 			gl.glClear(GL.GL_COLOR_BUFFER_BIT);
 			gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
 			gl.glLoadIdentity();
+
+			if (layoutDirty) {
+				layoutDirty = false;
+				int layoutW = surfaceWidth(gl, getWidth());
+				int layoutH = surfaceHeight(gl, getHeight());
+				Insets layoutInsets = getInsets();
+				bodyArea = new Rectangle(layoutInsets.left, layoutInsets.bottom,
+						Math.max(1, layoutW - layoutInsets.left - layoutInsets.right),
+						Math.max(1, layoutH - layoutInsets.bottom - layoutInsets.top));
+				if (titleArea != null) {
+					bodyArea.height -= titleArea.height;
+				}
+				layoutComponents(gl, 0, 0, layoutW, layoutH);
+				gl.glClipPlane(GL2ES1.GL_CLIP_PLANE0, new double[]{1.0, 0.0, 0.0, -bodyArea.x}, 0);
+				gl.glClipPlane(GL2ES1.GL_CLIP_PLANE1, new double[]{-1.0, 0.0, 0.0, bodyArea.x + bodyArea.width}, 0);
+				gl.glClipPlane(GL2ES1.GL_CLIP_PLANE2, new double[]{0.0, 1.0, 0.0, -bodyArea.y}, 0);
+				gl.glClipPlane(GL2ES1.GL_CLIP_PLANE3, new double[]{0.0, -1.0, 0.0, bodyArea.x + bodyArea.height}, 0);
+			}
 
 			/* draw body first so a series buffer cannot steal the label quads */
 			if (bodyArea != null) {

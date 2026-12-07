@@ -133,6 +133,7 @@ import prophesee.usb.PropheseeHardwareInterface;
 import com.google.common.collect.EvictingQueue;
 import eu.seebetter.ini.chips.DavisChip;
 import eu.seebetter.ini.chips.davis.*;
+import eu.seebetter.ini.chips.davis.imu.IMUSample;
 import java.awt.Container;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
@@ -687,6 +688,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     private LiveClockDriftDialog liveClockDriftDialog;
     /** Non-null while the live clock-drift window is open. ViewLoop offers samples. */
     private volatile LiveClockDrift liveClockDrift;
+    /** Latest board temperature offered to the live drift run. NaN until an IMU sample arrives. */
+    private float liveDriftTempC = Float.NaN;
+    private long liveDriftTempHostNs;
     private JMenuItem measureClockDriftMenuItem;
     /** Header peek for the clock-drift menu, keyed by the open recording path. */
     private File clockDriftMenuFile;
@@ -2669,19 +2673,82 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             drift.offer(elapsed, drift.hostNanos(), false);
             return;
         }
-        long deviceUs;
-        if (bundle != null && !bundle.isEmpty()) {
-            deviceUs = bundle.getLastTimestampUs();
-        } else if (raw != null && raw.getNumEvents() > 0) {
-            deviceUs = raw.getLastTimestamp();
-        } else {
+        long[] stamps = new long[12];
+        int nstamps = 0;
+        if (raw != null && raw.getNumEvents() > 0) {
+            stamps[nstamps++] = raw.getLastTimestamp();
+        }
+        if (bundle != null) {
+            for (TypedDataPacket packet : bundle.getPackets()) {
+                if (packet == null || packet.isEmpty() || nstamps >= stamps.length) {
+                    continue;
+                }
+                long ts = packet.getLastTimestampUs();
+                // FramePacket uses 0 for an unset start or end. After the signed
+                // overflow a real timestamp is negative, and 0 would win a numeric max.
+                if (ts == 0L && packet instanceof FramePacket) {
+                    continue;
+                }
+                stamps[nstamps++] = ts;
+            }
+        }
+        if (nstamps == 0) {
             return;
         }
+        // The signed maximum is stale once the counter passes 2^31 µs: the new
+        // timestamps are negative and lose to a frame or IMU sample still near +2^31.
+        long deviceUs = LiveClockDrift.newestSigned32(stamps, nstamps);
         DeviceTimestampDrift.Model model = liveTimestampDriftModel();
         if (model != null) {
             deviceUs = DeviceTimestampDrift.toDeviceUs(model, deviceUs);
         }
-        drift.offer(deviceUs, drift.hostNanos(), true);
+        drift.offer(deviceUs, drift.hostNanos(), true, liveDriftTemperatureC(bundle));
+    }
+
+    /**
+     * Turn the DAVIS IMU on so a live drift run can record board temperature.
+     * A sensor without an IMU is left alone. Does not turn the IMU overlay on.
+     */
+    void ensureLiveDriftTemperature() {
+        if (!(getChip() instanceof DavisBaseCamera davis)) {
+            return;
+        }
+        if (!(davis.getBiasgen() instanceof DavisConfig cfg) || cfg.isImuEnabled()) {
+            return;
+        }
+        cfg.setImuEnabled(true);
+        log.info("Live clock drift turned on the DAVIS IMU so the run can record board temperature.");
+    }
+
+    /**
+     * Latest IMU temperature in °C, or NaN. A bundle without an IMU sample keeps
+     * the previous reading for up to 2 s, which is the gap between short USB buffers.
+     */
+    private float liveDriftTemperatureC(PacketBundle bundle) {
+        float sample = Float.NaN;
+        if (bundle != null) {
+            ImuPacket imu = bundle.getFirstImuPacket();
+            if (imu != null && imu.getSize() > 0) {
+                sample = imu.get(imu.getSize() - 1).getTemperature();
+            }
+        }
+        if (!Float.isFinite(sample) && getChip() instanceof DavisBaseCamera davis) {
+            IMUSample held = davis.getImuSample();
+            if (held != null) {
+                sample = held.getTemperature();
+            }
+        }
+        long now = System.nanoTime();
+        if (Float.isFinite(sample)) {
+            liveDriftTempC = sample;
+            liveDriftTempHostNs = now;
+            return sample;
+        }
+        if (Float.isFinite(liveDriftTempC) && liveDriftTempHostNs > 0
+                && now - liveDriftTempHostNs < 2_000_000_000L) {
+            return liveDriftTempC;
+        }
+        return Float.NaN;
     }
 
     /** Camera family for the stored tick factor. Null when this interface has no drift key. */

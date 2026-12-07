@@ -14,13 +14,20 @@ import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.beans.PropertyChangeListener;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.prefs.Preferences;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
@@ -45,6 +52,7 @@ public final class LiveClockDriftDialog extends JFrame {
 
     private static final float[] SAMPLE_COLOR = {0.35f, 0.85f, 1f};
     private static final float[] FIT_COLOR = {1f, 0.86f, 0.25f};
+    private static final float[] TEMP_COLOR = {0.45f, 0.95f, 0.5f};
 
     private final AEViewer viewer;
     private final LiveClockDrift drift = new LiveClockDrift();
@@ -53,28 +61,40 @@ public final class LiveClockDriftDialog extends JFrame {
     private final JButton resetButton = new JButton("Zero timestamps");
     private final JButton stopButton = new JButton("Stop");
     private final JButton plotButton = new JButton("Drift plot");
+    private final JButton exportButton = new JButton("Export CSV...");
     private final JButton storeButton = new JButton("Store for this device model");
+    private final JButton eraseButton = new JButton("Erase calibration");
     private String storeNote = "";
+    /** Keep an erase note on the idle status line, which otherwise clears storeNote. */
+    private boolean keepStatusNote;
+    private String exportNote = "";
     private final Timer timer;
-    private final PropertyChangeListener resetListener = evt -> {
-        if (AEViewer.EVENT_TIMESTAMPS_RESET.equals(evt.getPropertyName())) {
-            drift.onReset(drift.hostNanos());
-            SwingUtilities.invokeLater(this::refresh);
-        }
-    };
+    private final PropertyChangeListener resetListener;
     private boolean attached;
     private JFrame plotFrame;
     private XYChart plotChart;
     private Series plotSamples;
     private Series plotFit;
+    private Series plotTemperature;
     private Category plotFitCategory;
     private Axis plotTime;
     private Axis plotLag;
+    private Axis plotTemperatureAxis;
+    private boolean temperatureAxisShown;
     private LiveClockDrift.Snapshot lastSnap;
 
     public LiveClockDriftDialog(AEViewer viewer) {
         super("Measure live clock drift");
         this.viewer = viewer;
+        resetListener = evt -> {
+            if (AEViewer.EVENT_TIMESTAMPS_RESET.equals(evt.getPropertyName())) {
+                drift.onReset(drift.hostNanos());
+                SwingUtilities.invokeLater(() -> {
+                    this.viewer.ensureLiveDriftTemperature();
+                    refresh();
+                });
+            }
+        };
         setName("LiveClockDrift");
         setDefaultCloseOperation(WindowConstants.HIDE_ON_CLOSE);
         report.setEditable(false);
@@ -113,6 +133,12 @@ public final class LiveClockDriftDialog extends JFrame {
             drift.noteInteraction();
             showDriftPlot();
         });
+        exportButton.setEnabled(false);
+        exportButton.setToolTipText(tip(
+                "Write every stored sample to a CSV file. Comment lines start with #. "
+                        + "The suggested file name starts with the device model and the date and time. "
+                        + "Columns are time, device time, computer time, raw drift, residual drift, and board temperature when the sensor has one."));
+        exportButton.addActionListener(e -> exportCsv());
         storeButton.setEnabled(false);
         storeButton.setToolTipText(tip(
                 "Save the fitted device microseconds per host microsecond for this device model, not for one serial number. "
@@ -125,6 +151,14 @@ public final class LiveClockDriftDialog extends JFrame {
                         + "The timestamp can step by the drift accumulated so far at the moment you store. "
                         + "The next launch of jAER loads the same value."));
         storeButton.addActionListener(e -> storeMeasuredDrift());
+        eraseButton.setEnabled(false);
+        eraseButton.setToolTipText(tip(
+                "Remove the stored deviceUsPerHostUs for this device model, not for one serial number. "
+                        + "The factor returns to the factory 1. The next packets are not corrected. You do not need to restart jAER or the device. "
+                        + "Events already on screen or already recorded keep the old timestamps. "
+                        + "The timestamp can step when the factor changes. "
+                        + "Asks for confirmation. This does not erase the plot or the current run."));
+        eraseButton.addActionListener(e -> eraseCalibration());
         Preferences clockPrefs = JaerConstants.PREFS_ROOT.node("LiveClockDrift");
         JCheckBox wallClock = new JCheckBox("Wall clock (currentTimeMillis)",
                 clockPrefs.getBoolean(LiveClockDrift.PREF_USE_SYSTEM_TIME_MILLIS, false));
@@ -158,7 +192,9 @@ public final class LiveClockDriftDialog extends JFrame {
         buttons.add(stopButton);
         buttons.add(copy);
         buttons.add(plotButton);
+        buttons.add(exportButton);
         buttons.add(storeButton);
+        buttons.add(eraseButton);
         buttons.add(close);
 
         JScrollPane scroll = new JScrollPane(report);
@@ -202,6 +238,7 @@ public final class LiveClockDriftDialog extends JFrame {
     /** Show the live measurement for this viewer. */
     public void showLive() {
         attach();
+        viewer.ensureLiveDriftTemperature();
         drift.noteInteraction();
         refresh();
         setVisible(true);
@@ -236,7 +273,11 @@ public final class LiveClockDriftDialog extends JFrame {
         stopButton.setEnabled(live && snap.samples > 0 && !snap.stopped);
         DeviceTimestampDrift.Model model = viewer.liveTimestampDriftModel();
         storeButton.setEnabled(snap.hasFit && model != null);
-        if (snap.samples == 0) {
+        eraseButton.setEnabled(model != null && DeviceTimestampDrift.isStored(model));
+        if (snap.samples > 0) {
+            keepStatusNote = false;
+        }
+        if (snap.samples == 0 && !keepStatusNote) {
             storeNote = "";
         }
         String preference = preferenceStatus(model);
@@ -251,6 +292,9 @@ public final class LiveClockDriftDialog extends JFrame {
         } else {
             status.setText("Running. Close hides this window. Stop, 4 h idle, or low memory ends the run. " + preference);
         }
+        if (!exportNote.isEmpty() && storeNote.isEmpty()) {
+            status.setText(status.getText() + " " + exportNote);
+        }
         drift.setCamera(viewer.liveClockDriftCaption());
         drift.setTimeBase(viewer.liveClockDriftTimeBase());
         String text = snap.report + eventResidualLine(model, snap);
@@ -263,6 +307,10 @@ public final class LiveClockDriftDialog extends JFrame {
             }
         }
         plotButton.setEnabled(snap.timeSec.length >= 2);
+        exportButton.setEnabled(snap.samples > 0);
+        if (snap.samples == 0) {
+            exportNote = "";
+        }
         if (plotFrame != null && plotFrame.isVisible() && snap.timeSec.length >= 2) {
             updateDriftPlot(snap);
         }
@@ -285,6 +333,43 @@ public final class LiveClockDriftDialog extends JFrame {
                     model.displayName(), DeviceTimestampDrift.PREF_KEY_DEVICE_US_PER_HOST_US,
                     snap.deviceUsPerHostUs, DeviceTimestampDrift.FACTORY_DEVICE_US_PER_HOST_US);
         }
+        refresh();
+    }
+
+    private void eraseCalibration() {
+        drift.noteInteraction();
+        DeviceTimestampDrift.Model model = viewer.liveTimestampDriftModel();
+        if (model == null || !DeviceTimestampDrift.isStored(model)) {
+            keepStatusNote = false;
+            storeNote = "Nothing to erase. This model is already at the factory factor.";
+            refresh();
+            return;
+        }
+        double scale = DeviceTimestampDrift.deviceUsPerHostUs(model);
+        String message = String.format(Locale.ROOT,
+                "Erase the stored clock calibration for every %s camera?\n\n"
+                        + "deviceUsPerHostUs is %.8f. It returns to the factory 1.\n"
+                        + "The next packets are not corrected. You do not need to restart jAER or the device.\n"
+                        + "The timestamp can step. Events already on screen or already recorded keep the old timestamps.\n"
+                        + "This does not erase the plot.",
+                model.displayName(), scale);
+        int choice = JOptionPane.showOptionDialog(this, message, "Erase calibration",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null,
+                new Object[] {"Erase calibration", "Cancel"}, "Cancel");
+        if (choice != 0) {
+            return;
+        }
+        if (!DeviceTimestampDrift.erase(model)) {
+            keepStatusNote = false;
+            storeNote = "Nothing erased. This model is already at the factory factor.";
+            refresh();
+            return;
+        }
+        keepStatusNote = true;
+        storeNote = String.format(Locale.ROOT,
+                "Erased %s %s (was %.8f). Factory %.1f. The next packets are not corrected.",
+                model.displayName(), DeviceTimestampDrift.PREF_KEY_DEVICE_US_PER_HOST_US,
+                scale, DeviceTimestampDrift.FACTORY_DEVICE_US_PER_HOST_US);
         refresh();
     }
 
@@ -376,11 +461,18 @@ public final class LiveClockDriftDialog extends JFrame {
         plotChart.setYAxisLabelVertical(true);
         plotChart.setTickLabelsEnabled(true);
         plotChart.setInsets(new Insets(96, 240, 130, 28));
-        plotChart.setToolTipText("Cyan: residual drift accumulated since the start. Yellow: that residual rate.");
+        plotChart.setToolTipText("Cyan: residual drift accumulated since the start. Yellow: that residual rate. "
+                + "Green, on the right axis: board temperature when the sensor provides it.");
+        plotTemperatureAxis = new Axis(0, 1);
+        plotTemperatureAxis.title = "temperature";
+        plotTemperatureAxis.unit = "°C";
+        plotTemperature = new Series(2, 2_002);
+        Category temperature = new Category(plotTemperature, new Axis[] {plotTime, plotTemperatureAxis});
+        temperature.setColor(TEMP_COLOR);
+        temperature.setLineWidth(2f);
         plotChart.addCategory(samples);
         plotChart.addCategory(plotFitCategory);
-        plotChart.addLegendEntry("samples", SAMPLE_COLOR[0], SAMPLE_COLOR[1], SAMPLE_COLOR[2]);
-        plotChart.addLegendEntry("fitted line", FIT_COLOR[0], FIT_COLOR[1], FIT_COLOR[2]);
+        plotChart.addCategory(temperature);
         plotFrame = new JFrame(driftChartName());
         plotFrame.setName("LiveClockDriftPlot");
         plotFrame.setDefaultCloseOperation(WindowConstants.HIDE_ON_CLOSE);
@@ -443,6 +535,21 @@ public final class LiveClockDriftDialog extends JFrame {
             plotFit.add(0f, 0f);
             plotFit.add((float) snap.fitTime1Sec, (float) fit1Ms);
         }
+        boolean haveTemperature = fillTemperature(plotTemperature, snap);
+        if (haveTemperature && !temperatureAxisShown) {
+            plotChart.setRightAxis(plotTemperatureAxis, "temperature [°C]",
+                    TEMP_COLOR[0], TEMP_COLOR[1], TEMP_COLOR[2]);
+            temperatureAxisShown = true;
+        } else if (!haveTemperature && temperatureAxisShown) {
+            plotChart.clearRightAxis();
+            temperatureAxisShown = false;
+        }
+        plotChart.clearLegend();
+        plotChart.addLegendEntry("samples", SAMPLE_COLOR[0], SAMPLE_COLOR[1], SAMPLE_COLOR[2]);
+        plotChart.addLegendEntry("fitted line", FIT_COLOR[0], FIT_COLOR[1], FIT_COLOR[2]);
+        if (haveTemperature) {
+            plotChart.addLegendEntry("temperature", TEMP_COLOR[0], TEMP_COLOR[1], TEMP_COLOR[2]);
+        }
         String title = driftChartName();
         if (snap.hasFit) {
             double residual = residualPpm(snap, stored);
@@ -495,6 +602,92 @@ public final class LiveClockDriftDialog extends JFrame {
             accumulated[i] = recordedDriftMs - interceptMs;
         }
         return accumulated;
+    }
+
+    /**
+     * Board temperature on its own vertical scale. Returns false when this run has none.
+     */
+    private boolean fillTemperature(Series data, LiveClockDrift.Snapshot snap) {
+        data.clear();
+        double[] temp = snap.temperatureC;
+        if (temp == null || temp.length != snap.timeSec.length) {
+            return false;
+        }
+        double lo = Double.POSITIVE_INFINITY;
+        double hi = Double.NEGATIVE_INFINITY;
+        int count = 0;
+        for (int i = 0; i < temp.length; i++) {
+            if (!Double.isFinite(temp[i])) {
+                continue;
+            }
+            lo = Math.min(lo, temp[i]);
+            hi = Math.max(hi, temp[i]);
+            count++;
+        }
+        if (count == 0) {
+            return false;
+        }
+        double pad = Math.max(0.2, 0.08 * (hi - lo));
+        if (hi - lo < 0.05) {
+            pad = 0.5;
+        }
+        plotTemperatureAxis.setRange(lo - pad, hi + pad);
+        if (count == 1) {
+            for (int i = 0; i < temp.length; i++) {
+                if (Double.isFinite(temp[i])) {
+                    data.add((float) snap.timeSec[i], (float) temp[i]);
+                    data.add((float) (snap.timeSec[i] + 0.5), (float) temp[i]);
+                    break;
+                }
+            }
+            return true;
+        }
+        for (int i = 0; i < temp.length; i++) {
+            if (Double.isFinite(temp[i])) {
+                data.add((float) snap.timeSec[i], (float) temp[i]);
+            }
+        }
+        return true;
+    }
+
+    private void exportCsv() {
+        drift.noteInteraction();
+        DeviceTimestampDrift.Model model = viewer.liveTimestampDriftModel();
+        String modelName = model == null ? "camera" : model.displayName();
+        Preferences clockPrefs = JaerConstants.PREFS_ROOT.node("LiveClockDrift");
+        String dir = clockPrefs.get("csvDirectory", System.getProperty("user.home"));
+        File folder = new File(dir);
+        if (!folder.isDirectory()) {
+            folder = new File(System.getProperty("user.home"));
+        }
+        String name = LiveClockDrift.csvFileName(modelName, Instant.now());
+        JFileChooser chooser = new JFileChooser(folder);
+        chooser.setDialogTitle("Export clock drift");
+        chooser.setSelectedFile(new File(folder, name));
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        File file = chooser.getSelectedFile();
+        if (file == null) {
+            return;
+        }
+        if (!file.getName().toLowerCase(Locale.ROOT).endsWith(".csv")) {
+            File parent = file.getParentFile() == null ? folder : file.getParentFile();
+            file = new File(parent, file.getName() + ".csv");
+        }
+        String csv = drift.toCsv(modelName, storedScale(model));
+        try {
+            Files.writeString(file.toPath(), csv, StandardCharsets.UTF_8);
+        } catch (IOException ex) {
+            exportNote = "Could not write " + file.getName() + ".";
+            refresh();
+            return;
+        }
+        if (file.getParent() != null) {
+            clockPrefs.put("csvDirectory", file.getParent());
+        }
+        exportNote = "Wrote " + file.getName() + ".";
+        refresh();
     }
 
     private static void fillTrace(Series data, double[] timeSec, double[] driftMs) {

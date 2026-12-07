@@ -35,6 +35,13 @@ public class XYChart extends Chart {
 	private boolean zeroLineEnabled;
 	/** Draw the Y axis title up the left side instead of across the top. */
 	private boolean yAxisLabelVertical;
+	/** Optional second Y axis, drawn on the right. Null leaves the plot unchanged. */
+	private Axis rightAxis;
+	private String rightAxisLabel = "";
+	private float rightAxisR = 1f;
+	private float rightAxisG = 1f;
+	private float rightAxisB = 1f;
+	private int rightTickWidth;
 
 	/**
 	 * Get the value of gridEnabled
@@ -62,6 +69,26 @@ public class XYChart extends Chart {
 	/** Rotate the Y axis title so it reads upward along the left side. */
 	public void setYAxisLabelVertical(boolean yAxisLabelVertical) {
 		this.yAxisLabelVertical = yAxisLabelVertical;
+	}
+
+	/**
+	 * A second vertical scale on the right. {@code label} is the full caption,
+	 * including the unit. Pass null to remove it.
+	 */
+	public void setRightAxis(Axis axis, String label, float r, float g, float b) {
+		this.rightAxis = axis;
+		this.rightAxisLabel = label == null ? "" : label;
+		this.rightAxisR = r;
+		this.rightAxisG = g;
+		this.rightAxisB = b;
+		if (axis == null) {
+			rightTickWidth = 0;
+		}
+		requestLayout();
+	}
+
+	public void clearRightAxis() {
+		setRightAxis(null, "", 1f, 1f, 1f);
 	}
 	protected String[] axesLabels;
 	protected TextRenderer axisLabelRenderer;
@@ -183,6 +210,9 @@ public class XYChart extends Chart {
 		if (yAxisLabelVertical && bodyArea != null) {
 			drawVerticalYAxisLabel(gl, width, height);
 		}
+		if (rightAxis != null && !rightAxisLabel.isEmpty() && bodyArea != null) {
+			drawVerticalRightAxisLabel(gl);
+		}
 		if (textRenderer != null && bodyArea != null && (tickLabelsEnabled || !legendLabels.isEmpty())) {
 			textRenderer.beginRendering(width, height);
 			if (tickLabelsEnabled && categories.length > 0) {
@@ -252,6 +282,20 @@ public class XYChart extends Chart {
 		if (!legendLabels.isEmpty() && bodyArea.height > legendH + 40) {
 			bodyArea.height -= legendH;
 		}
+		rightTickWidth = 0;
+		if (rightAxis != null && textRenderer != null && bodyArea.width > 160) {
+			int rightW = AXIS_FONT_SIZE * 3;
+			float[] atRight = {0f, 0.25f, 0.5f, 0.75f, 1f};
+			for (float f : atRight) {
+				Rectangle2D rb = textRenderer.getBounds(formatTick(rightAxis.min + f * rightAxis.size));
+				rightW = Math.max(rightW, (int) Math.ceil(rb.getWidth()));
+			}
+			int rightNeed = rightW + AXIS_FONT_SIZE + 28;
+			if (bodyArea.width > rightNeed + 80) {
+				bodyArea.width -= rightNeed;
+				rightTickWidth = rightW;
+			}
+		}
 		axisLabelAreas[0].x = bodyArea.x + Math.max(0, (bodyArea.width - axisLabelAreas[0].width) / 2);
 		axisLabelAreas[0].y = 6;
 		axisLabelAreas[1].x = 12;
@@ -286,6 +330,32 @@ public class XYChart extends Chart {
 		gl.glRotatef(90f, 0f, 0f, 1f);
 		axisLabelRenderer.begin3DRendering();
 		applyLabelColor(axisLabelRenderer);
+		axisLabelRenderer.draw3D(label, 0f, 0f, 0f, scale);
+		axisLabelRenderer.end3DRendering();
+		gl.glPopMatrix();
+	}
+
+	/** Temperature caption reading upward, to the right of its tick numbers. */
+	private void drawVerticalRightAxisLabel(GL2 gl) {
+		String label = rightAxisLabel;
+		Rectangle2D bounds = axisLabelRenderer.getBounds(label);
+		float textW = Math.max(1f, (float) bounds.getWidth());
+		float avail = Math.max(40f, bodyArea.height - 8f);
+		float scale = textW > avail ? avail / textW : 1f;
+		float drawn = textW * scale;
+		float x = bodyArea.x + bodyArea.width + rightTickWidth + 16 + AXIS_FONT_SIZE;
+		float y = bodyArea.y + (bodyArea.height - drawn) / 2f;
+		gl.glDisable(GL2ES1.GL_CLIP_PLANE0);
+		gl.glDisable(GL2ES1.GL_CLIP_PLANE1);
+		gl.glDisable(GL2ES1.GL_CLIP_PLANE2);
+		gl.glDisable(GL2ES1.GL_CLIP_PLANE3);
+		gl.glMatrixMode(GLMatrixFunc.GL_MODELVIEW);
+		gl.glPushMatrix();
+		gl.glLoadIdentity();
+		gl.glTranslatef(x, y, 0f);
+		gl.glRotatef(90f, 0f, 0f, 1f);
+		axisLabelRenderer.begin3DRendering();
+		axisLabelRenderer.setColor(rightAxisR, rightAxisG, rightAxisB, 1f);
 		axisLabelRenderer.draw3D(label, 0f, 0f, 0f, scale);
 		axisLabelRenderer.end3DRendering();
 		gl.glPopMatrix();
@@ -332,6 +402,17 @@ public class XYChart extends Chart {
 			int yx = bodyArea.x - (int) yb.getWidth() - 8;
 			int yy = bodyArea.y + Math.round(f * bodyArea.height) - (int) (yb.getHeight() / 2.0);
 			renderer.draw(ys, Math.max(2, yx), Math.max(2, yy));
+		}
+		if (rightAxis != null && rightTickWidth > 0) {
+			renderer.setColor(rightAxisR, rightAxisG, rightAxisB, 1f);
+			for (float f : at) {
+				String rs = formatTick(rightAxis.min + f * rightAxis.size);
+				Rectangle2D rb = renderer.getBounds(rs);
+				int rx = bodyArea.x + bodyArea.width + 8;
+				int ry = bodyArea.y + Math.round(f * bodyArea.height) - (int) (rb.getHeight() / 2.0);
+				renderer.draw(rs, rx, Math.max(2, ry));
+			}
+			applyLabelColor(renderer);
 		}
 	}
 

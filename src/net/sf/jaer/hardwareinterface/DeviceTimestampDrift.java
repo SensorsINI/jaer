@@ -112,6 +112,32 @@ public final class DeviceTimestampDrift {
         return true;
     }
 
+    /**
+     * Remove the stored factor for this model. The next packets use the factory
+     * value 1. Returns false when there is no model or nothing is stored.
+     * One preference per model, not per serial number.
+     */
+    public static boolean erase(Model model) {
+        if (model == null) {
+            return false;
+        }
+        Slot slot = slot(model);
+        if (!slot.stored) {
+            return false;
+        }
+        double previous = slot.deviceUsPerHostUs;
+        slot.node.remove(PREF_KEY_DEVICE_US_PER_HOST_US);
+        // The preference listener applies the factory value. If it did not, apply it here.
+        if (slot.stored) {
+            apply(slot, FACTORY_DEVICE_US_PER_HOST_US, false);
+        }
+        log.info(String.format(Locale.ROOT,
+                "Erased %s %s (was %.8f). Factory %.1f. hostTime = deviceTime.",
+                model.displayName(), PREF_KEY_DEVICE_US_PER_HOST_US, previous,
+                FACTORY_DEVICE_US_PER_HOST_US));
+        return true;
+    }
+
     /** Finite and inside the range a crystal measurement can have. */
     public static boolean isUsableScale(double deviceUsPerHostUs) {
         return Double.isFinite(deviceUsPerHostUs)
@@ -199,8 +225,38 @@ public final class DeviceTimestampDrift {
             if (!isUsableScale(FACTORY_DEVICE_US_PER_HOST_US) || isUsableScale(2.0d)) {
                 throw new AssertionError("scale range");
             }
+            assertEraseRestoresFactory();
         } finally {
             replaceCachedScaleForTest(model, saved, savedStored);
+        }
+    }
+
+    /** Store then erase, and put the previous preference back. */
+    private static void assertEraseRestoresFactory() {
+        Model model = Model.COCHLEA;
+        Slot slot = slot(model);
+        String saved = slot.node.get(PREF_KEY_DEVICE_US_PER_HOST_US, null);
+        try {
+            if (!store(model, 1.000021d) || !isStored(model)) {
+                throw new AssertionError("store before erase failed");
+            }
+            if (!erase(model)) {
+                throw new AssertionError("erase did not remove a stored factor");
+            }
+            if (isStored(model) || Math.abs(deviceUsPerHostUs(model) - FACTORY_DEVICE_US_PER_HOST_US) > 1e-15) {
+                throw new AssertionError("factory factor was not restored");
+            }
+            if (erase(model)) {
+                throw new AssertionError("erase with no stored factor should do nothing");
+            }
+        } finally {
+            if (saved == null) {
+                if (slot.node.get(PREF_KEY_DEVICE_US_PER_HOST_US, null) != null) {
+                    slot.node.remove(PREF_KEY_DEVICE_US_PER_HOST_US);
+                }
+            } else {
+                slot.node.put(PREF_KEY_DEVICE_US_PER_HOST_US, saved);
+            }
         }
     }
 

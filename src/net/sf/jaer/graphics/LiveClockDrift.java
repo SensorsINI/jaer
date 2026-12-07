@@ -91,6 +91,8 @@ public final class LiveClockDrift {
     private int n;
     private long[] hostUs = new long[256];
     private long[] deviceUs = new long[256];
+    /** Board temperature in °C for each stored sample. NaN when that sample had none. */
+    private float[] tempC = new float[256];
     private String camera = "";
     private String timeBase = "";
     private volatile boolean useSystemTimeMillis;
@@ -214,6 +216,14 @@ public final class LiveClockDrift {
      * @param signed32 true when {@code deviceUs} is a sign-extended 32-bit timestamp
      */
     public synchronized void offer(long deviceUs, long hostNanos, boolean signed32) {
+        offer(deviceUs, hostNanos, signed32, Float.NaN);
+    }
+
+    /**
+     * One packet, with a board temperature in °C when the sensor has one.
+     * {@link Float#NaN} leaves that sample without a temperature.
+     */
+    public synchronized void offer(long deviceUs, long hostNanos, boolean signed32, float temperatureC) {
         maybeStop(System.nanoTime(), remainingHeap());
         if (!active || stopped || hostOriginNs < 0) {
             return;
@@ -264,13 +274,66 @@ public final class LiveClockDrift {
             leadingLeft--;
             return;
         }
-        addSample(hostElapsed, unwrapped);
+        addSample(hostElapsed, unwrapped, temperatureC);
+    }
+
+    /**
+     * Newest signed 32-bit timestamp in {@code stamps[0..n)}.
+     * A numeric maximum is the newest time until the counter passes
+     * {@link Integer#MAX_VALUE}. After that overflow the new timestamps are
+     * negative, and the maximum is the stale pre-overflow value.
+     */
+    public static long newestSigned32(long[] stamps, int n) {
+        if (stamps == null || n <= 0 || n > stamps.length) {
+            throw new IllegalArgumentException("no timestamp");
+        }
+        long min = stamps[0];
+        long max = stamps[0];
+        for (int i = 1; i < n; i++) {
+            long v = stamps[i];
+            if (v < min) {
+                min = v;
+            }
+            if (v > max) {
+                max = v;
+            }
+        }
+        if (max - min <= HALF_WRAP_US) {
+            return max;
+        }
+        long newest = Long.MIN_VALUE;
+        boolean found = false;
+        for (int i = 0; i < n; i++) {
+            long v = stamps[i];
+            if (v < 0L && (!found || v > newest)) {
+                newest = v;
+                found = true;
+            }
+        }
+        return found ? newest : max;
+    }
+
+    /**
+     * Default export name. The model token is first, then the local date and time.
+     * Example: {@code DAVIS_clock-drift_2026-12-07T11-51-00.csv}.
+     */
+    public static String csvFileName(String modelName, Instant when) {
+        String who = modelName == null ? "" : modelName.trim();
+        if (who.isEmpty()) {
+            who = "camera";
+        }
+        who = who.replaceAll("[^A-Za-z0-9._-]+", "_");
+        String stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH-mm-ss")
+                .withZone(ZoneId.systemDefault())
+                .format(when == null ? Instant.now() : when);
+        return who + "_clock-drift_" + stamp + ".csv";
     }
 
     public synchronized Snapshot snapshot() {
         Fit fit = haveSample ? fit() : null;
         double[] timeSec = new double[0];
         double[] driftMs = new double[0];
+        double[] temperatureC = new double[0];
         double fitTime1Sec = 0;
         double fitDrift0Ms = 0;
         double fitDrift1Ms = 0;
@@ -286,10 +349,12 @@ public final class LiveClockDrift {
             }
             timeSec = new double[plotN];
             driftMs = new double[plotN];
+            temperatureC = new double[plotN];
             for (int p = 0; p < plotN; p++) {
                 int i = p == plotN - 1 ? n - 1 : p * stride;
                 timeSec[p] = hostUs[i] / 1e6;
                 driftMs[p] = (deviceUs[i] - hostUs[i]) / 1000.0;
+                temperatureC[p] = tempC[i];
             }
         }
         boolean hasFit = fit != null;
@@ -302,7 +367,88 @@ public final class LiveClockDrift {
         double interceptUs = hasFit ? fit.interceptUs : Double.NaN;
         double deviceUsPerHostUs = hasFit ? fit.slope : Double.NaN;
         return new Snapshot(report(fit), n, ignored, hasFit, stopped, stopReason, ppm, interceptUs,
-                deviceUsPerHostUs, timeSec, driftMs, fitTime1Sec, fitDrift0Ms, fitDrift1Ms);
+                deviceUsPerHostUs, timeSec, driftMs, temperatureC, fitTime1Sec, fitDrift0Ms, fitDrift1Ms);
+    }
+
+    /**
+     * One row per stored sample. Comment lines start with {@code #}.
+     * {@code storedScale} is the factor already applied to recorded timestamps.
+     */
+    public synchronized String toCsv(String modelName, double storedScale) {
+        double stored = storedScale > 0.0 && Double.isFinite(storedScale) ? storedScale : 1.0;
+        Fit fit = haveSample ? fit() : null;
+        StringBuilder sb = new StringBuilder();
+        sb.append("# Live clock drift\n");
+        sb.append("# device model: ").append(modelName == null || modelName.isBlank() ? "camera" : modelName.trim()).append('\n');
+        if (!camera.isEmpty()) {
+            sb.append("# camera: ").append(camera.replace('\n', ' ')).append('\n');
+        }
+        if (!timeBase.isEmpty()) {
+            sb.append("# time base: ").append(timeBase.replace('\n', ' ')).append('\n');
+        }
+        if (wallStartMs >= 0) {
+            sb.append("# started: ").append(DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(
+                    Instant.ofEpochMilli(wallStartMs).atZone(ZoneId.systemDefault()))).append('\n');
+        }
+        sb.append("# computer clock: ").append(useSystemTimeMillis
+                ? "System.currentTimeMillis (wall clock, NTP can steer it)"
+                : "System.nanoTime (CPU counter, not steered by NTP)").append('\n');
+        sb.append("# samples: ").append(n).append('\n');
+        sb.append(String.format(Locale.ROOT, "# sample_interval_s: %.3f%n", sampleIntervalNs / 1e9));
+        if (ignored > 0) {
+            sb.append("# ignored_packets: ").append(ignored).append('\n');
+        }
+        int leftOut = LEADING_SAMPLES_LEFT_OUT - Math.max(leadingLeft, 0);
+        if (leftOut > 0) {
+            sb.append("# left_out_leading: ").append(leftOut).append('\n');
+        }
+        if (fit != null) {
+            sb.append(String.format(Locale.ROOT, "# measured_ppm: %.4f%n", fit.ppm));
+            if (Double.isFinite(fit.ppmSe)) {
+                sb.append(String.format(Locale.ROOT, "# ppm_uncertainty: %.4f%n", fit.ppmSe));
+            }
+            sb.append(String.format(Locale.ROOT, "# scale_device_us_per_host_us: %.8f%n", fit.slope));
+            sb.append(String.format(Locale.ROOT, "# stored_device_us_per_host_us: %.8f%n", stored));
+            sb.append(String.format(Locale.ROOT, "# residual_ppm: %.4f%n", (fit.slope / stored - 1.0) * 1e6));
+            if (Double.isFinite(fit.driftR2)) {
+                sb.append(String.format(Locale.ROOT, "# drift_line_r2: %.4f%n", fit.driftR2));
+            }
+            if (fit.outliers > 0) {
+                sb.append("# outliers_left_out_of_fit: ").append(fit.outliers).append('\n');
+            }
+        }
+        sb.append("# time_s is computer time since the timestamp zero\n");
+        sb.append("# device_us is the unwrapped device timestamp\n");
+        sb.append("# host_us is computer time since the zero, in microseconds\n");
+        sb.append("# drift_ms is device_us minus host_us\n");
+        sb.append("# residual_ms is that drift after the stored scale, with the fitted delay removed, so the line starts at 0\n");
+        sb.append("# temperature_C is the board temperature when the sensor provides one. The field is empty when that sample had none\n");
+        sb.append("time_s,device_us,host_us,drift_ms,residual_ms,temperature_C\n");
+        double interceptUs = fit == null ? Double.NaN : fit.interceptUs;
+        for (int i = 0; i < n; i++) {
+            double hostSec = hostUs[i] / 1e6;
+            double driftMs = (deviceUs[i] - hostUs[i]) / 1000.0;
+            double residual = residualMs(driftMs, hostSec, stored, interceptUs);
+            sb.append(String.format(Locale.ROOT, "%.6f,%d,%d,%.6f,%.6f,",
+                    hostSec, deviceUs[i], hostUs[i], driftMs, residual));
+            if (Float.isFinite(tempC[i])) {
+                sb.append(String.format(Locale.ROOT, "%.3f", tempC[i]));
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Residual of the recorded timestamps, minus the fitted delay at the zero.
+     * {@code driftMs} is raw device time minus computer time.
+     */
+    public static double residualMs(double driftMs, double hostSec, double stored, double interceptUs) {
+        double scale = stored > 0.0 && Double.isFinite(stored) ? stored : 1.0;
+        double interceptMs = Double.isFinite(interceptUs) ? interceptUs / scale / 1000.0 : 0.0;
+        double hostMs = hostSec * 1000.0;
+        double recorded = driftMs / scale + hostMs * (1.0 / scale - 1.0);
+        return recorded - interceptMs;
     }
 
     /** Numeric check. No camera and no window. */
@@ -317,6 +463,9 @@ public final class LiveClockDrift {
         assertLeadingSamplesAreLeftOut();
         assertWallClockHostDoesNotIdleStop();
         assertOutliersDoNotPullTheFit();
+        assertNewestSigned32PrefersTheOverflow();
+        assertOfferedWrapDoesNotStep();
+        assertCsvCarriesTemperature();
     }
 
     public static void main(String[] args) {
@@ -551,6 +700,91 @@ public final class LiveClockDrift {
         }
     }
 
+    /** A negative timestamp just after the overflow is newer than the positive value it replaced. */
+    private static void assertNewestSigned32PrefersTheOverflow() {
+        long pre = 2_147_480_000L;
+        long post = -2_147_400_000L;
+        if (newestSigned32(new long[] {pre, post}, 2) != post) {
+            throw new AssertionError("wrap pick");
+        }
+        if (newestSigned32(new long[] {-2_000L, -500L, 100L}, 3) != 100L) {
+            throw new AssertionError("forward pick");
+        }
+        if (newestSigned32(new long[] {1_000L, 2_000L, 3_000L}, 3) != 3_000L) {
+            throw new AssertionError("rising pick");
+        }
+        if (newestSigned32(new long[] {-5_000L, -4_000L, -100L}, 3) != -100L) {
+            throw new AssertionError("negative pick");
+        }
+    }
+
+    /**
+     * Offering the post-overflow timestamp, not the stale positive one still in the
+     * same bundle, keeps a matched clock on the line through 2147 s.
+     */
+    private static void assertOfferedWrapDoesNotStep() {
+        LiveClockDrift drift = new LiveClockDrift();
+        long t0 = 25_000_000_000L;
+        drift.onReset(t0);
+        int steps = 2152;
+        for (int i = 1; i <= steps; i++) {
+            long hostUs = i * 1_000_000L;
+            long signedTs = (int) hostUs;
+            long stale = signedTs < 0L ? (long) Integer.MAX_VALUE - 1000L : signedTs;
+            long picked = newestSigned32(new long[] {stale, signedTs}, 2);
+            drift.offer(picked, t0 + (long) i * 1_000_000_000L, true, 33.25f);
+        }
+        Snapshot snap = drift.snapshot();
+        if (!(Math.abs(snap.ppm) < 0.05)) {
+            throw new AssertionError("wrap ppm " + snap.ppm);
+        }
+        double last = snap.driftMs[snap.driftMs.length - 1];
+        if (!(Math.abs(last) < 1.0)) {
+            throw new AssertionError("wrap drift ms " + last);
+        }
+        if (!(Math.abs(snap.temperatureC[snap.temperatureC.length - 1] - 33.25) < 0.001)) {
+            throw new AssertionError("temperature " + snap.temperatureC[snap.temperatureC.length - 1]);
+        }
+    }
+
+    private static void assertCsvCarriesTemperature() {
+        String name = csvFileName("DAVIS", Instant.parse("2026-12-07T10:51:00Z"));
+        if (!name.startsWith("DAVIS_clock-drift_") || !name.endsWith(".csv")) {
+            throw new AssertionError(name);
+        }
+        LiveClockDrift drift = new LiveClockDrift();
+        drift.setCamera("Davis346blue");
+        long t0 = 27_000_000_000L;
+        drift.onReset(t0);
+        for (int i = 1; i <= 6; i++) {
+            drift.offer(i * 1_000_000L, t0 + (long) i * 1_000_000_000L, true, 36.5f);
+        }
+        String csv = drift.toCsv("DAVIS", 1.0);
+        if (!csv.startsWith("# Live clock drift\n")) {
+            throw new AssertionError(csv);
+        }
+        if (!csv.contains("# device model: DAVIS\n") || !csv.contains("temperature_C")) {
+            throw new AssertionError(csv);
+        }
+        if (!csv.contains(",36.500\n")) {
+            throw new AssertionError(csv);
+        }
+        if (!csv.contains("time_s,device_us,host_us,drift_ms,residual_ms,temperature_C\n")) {
+            throw new AssertionError(csv);
+        }
+        int header = 0;
+        for (String line : csv.split("\n")) {
+            if (line.startsWith("#") || line.startsWith("time_s,")) {
+                header++;
+            } else {
+                break;
+            }
+        }
+        if (header < 5) {
+            throw new AssertionError("comments " + header);
+        }
+    }
+
     /** One stored sample just below the signed 32-bit top, one second after the zero. */
     private void primeNearIntMax(long hostNanos) {
         active = true;
@@ -563,7 +797,7 @@ public final class LiveClockDrift {
         nextSampleNs = hostNanos;
         n = 0;
         leadingLeft = 0;
-        addSample(lastHostUs, lastUnwrapped);
+        addSample(lastHostUs, lastUnwrapped, Float.NaN);
     }
 
     private void clearSamples() {
@@ -578,7 +812,7 @@ public final class LiveClockDrift {
         nextSampleNs = 0;
     }
 
-    private void addSample(long host, long device) {
+    private void addSample(long host, long device, float temperatureC) {
         if (n >= hostUs.length) {
             if (hostUs.length >= MAX_STORED) {
                 compact();
@@ -586,10 +820,12 @@ public final class LiveClockDrift {
                 int grown = Math.min(MAX_STORED, hostUs.length * 2);
                 hostUs = Arrays.copyOf(hostUs, grown);
                 deviceUs = Arrays.copyOf(deviceUs, grown);
+                tempC = Arrays.copyOf(tempC, grown);
             }
         }
         hostUs[n] = host;
         deviceUs[n] = device;
+        tempC[n] = temperatureC;
         n++;
     }
 
@@ -598,11 +834,13 @@ public final class LiveClockDrift {
         for (int i = 0; i < n; i += 2) {
             hostUs[w] = hostUs[i];
             deviceUs[w] = deviceUs[i];
+            tempC[w] = tempC[i];
             w++;
         }
         if ((n % 2) == 0) {
             hostUs[w] = hostUs[n - 1];
             deviceUs[w] = deviceUs[n - 1];
+            tempC[w] = tempC[n - 1];
             w++;
         }
         n = w;
@@ -718,8 +956,36 @@ public final class LiveClockDrift {
                 sb.append("\nThe run continues until Stop, 4 h without this window or the plot, or low memory.\n");
             }
         }
+        appendTemperature(sb);
         appendEarlier(sb);
         return sb.toString();
+    }
+
+    private void appendTemperature(StringBuilder sb) {
+        boolean any = false;
+        float min = Float.POSITIVE_INFINITY;
+        float max = Float.NEGATIVE_INFINITY;
+        float last = Float.NaN;
+        for (int i = 0; i < n; i++) {
+            float t = tempC[i];
+            if (!Float.isFinite(t)) {
+                continue;
+            }
+            any = true;
+            last = t;
+            if (t < min) {
+                min = t;
+            }
+            if (t > max) {
+                max = t;
+            }
+        }
+        if (!any) {
+            return;
+        }
+        sb.append(String.format(Locale.ROOT,
+                "Board temperature: %.2f °C at the last sample (%.2f to %.2f °C).\n",
+                last, min, max));
     }
 
     private void appendEarlier(StringBuilder sb) {
@@ -939,13 +1205,16 @@ public final class LiveClockDrift {
         public final double[] timeSec;
         /** Raw device time minus computer time, in milliseconds. */
         public final double[] driftMs;
+        /** Board temperature in °C, aligned with {@link #timeSec}. NaN when that sample had none. */
+        public final double[] temperatureC;
         public final double fitTime1Sec;
         public final double fitDrift0Ms;
         public final double fitDrift1Ms;
 
         Snapshot(String report, int samples, int ignored, boolean hasFit, boolean stopped, String stopReason,
                 double ppm, double interceptUs, double deviceUsPerHostUs,
-                double[] timeSec, double[] driftMs, double fitTime1Sec, double fitDrift0Ms, double fitDrift1Ms) {
+                double[] timeSec, double[] driftMs, double[] temperatureC,
+                double fitTime1Sec, double fitDrift0Ms, double fitDrift1Ms) {
             this.report = report;
             this.samples = samples;
             this.ignored = ignored;
@@ -957,6 +1226,7 @@ public final class LiveClockDrift {
             this.deviceUsPerHostUs = deviceUsPerHostUs;
             this.timeSec = timeSec;
             this.driftMs = driftMs;
+            this.temperatureC = temperatureC;
             this.fitTime1Sec = fitTime1Sec;
             this.fitDrift0Ms = fitDrift0Ms;
             this.fitDrift1Ms = fitDrift1Ms;
