@@ -60,7 +60,7 @@ You can also
 
 ## Event camera software comparison
 
-Sources, definitions, and projects left off these tables are in the [full comparison](docs/event-sensor-software-comparison-table.md). Four tables, same columns. Recording formats and export types are adjacent under I/O.
+**See  [full comparison](docs/event-sensor-software-comparison-table.md) for sources, definitions, and projects left off these tables.**
 
 ### Software
 
