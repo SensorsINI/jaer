@@ -37,10 +37,30 @@ is a singleton. Registered factories (`HardwareInterfaceFactory.factories`):
 | `UDPInterfaceFactory` | UDP AE |
 
 Thesycon USBIO factories are **not** in this list.
-`eDVS128_InterfaceFactory`, `SpiNNaker_InterfaceFactory`, and
-`OpalKellyFX3Factory` are currently unregistered (sources remain). OpalKelly
-needs FrontPanel `okjFrontPanel.jar` on the classpath and the native
-`okjFrontPanel` library on `java.library.path` if re-enabled.
+`eDVS128_InterfaceFactory` and `SpiNNaker_InterfaceFactory` are currently
+unregistered (sources remain). `OpalKellyFX3Factory` (OKAERTool on XEM6310 /
+XEM7310) is registered; OpalKelly
+needs FrontPanel `okjFrontPanel.jar` on the classpath and, in `jars/`
+(`java.library.path`), the matching native libraries. Windows x64 requires
+`okjFrontPanel.dll` and its dependency `okFrontPanel.dll`; Linux requires
+`libokjFrontPanel.so`. The JVM and native libraries must match the host
+architecture. If the native library cannot be loaded, the factory reports no
+devices. On open, a dialog asks for a compatible OKAERTool `.bit` file matching
+the board; obtain this separately for the FPGA design and board in use.
+
+When an OKAERTool is open, **HW Configuration** provides input port A/B/C
+selection and IDLE, MONITOR and PASS modes. The tool opens in IDLE with no
+inputs selected; choose at least one input before applying MONITOR or PASS.
+IDLE also allows no inputs. Apply restarts MONITOR when the
+selection changes. MONITOR resets the OKAERTool capture counter; with multiple
+inputs, raw addresses retain their two port-identification bits. The selected
+chip's extractor must support those bits to distinguish ports in its display.
+The configuration chooser sends the Cascade NAS JSON configuration file to the
+selected CONF port, together with the existing PDM/I2S defaults, and leaves the
+tool in IDLE. It is not a generic configuration-file loader for other devices.
+If the chip also has its own configuration, its usual window remains available.
+SEQUENCER is not implemented: the current FPGA protocol does not report when
+the output FIFO and AER handshake have finished.
 
 `buildInterfaceList()` walks every factory. It is expensive. The Interface menu
 uses `getCachedNumInterfacesAvailable()` / `getInterface(n)` on the **last

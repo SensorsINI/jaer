@@ -6,7 +6,9 @@
 /${build.dir}/
 /lib
 /ivy
-/jars
+/jars/*
+!/jars/okFrontPanel.dll
+!/jars/okjFrontPanel.dll
 /dist/
 hs_err*.log
 replay_pid*.log

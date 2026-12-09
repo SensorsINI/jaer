@@ -1,0 +1,655 @@
+{
+  "formatVersion": 1,
+  "filters": [
+    {
+      "index": 0,
+      "idealCutoffHz": 23257.3762,
+      "realCutoffHz": 23256.1566,
+      "errorPercent": 0.0052,
+      "freqDiv": 4,
+      "spikesDivFb": 31921,
+      "spikesDivOut": 31921,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 1,
+      "idealCutoffHz": 20810.6020,
+      "realCutoffHz": 20809.6739,
+      "errorPercent": 0.0045,
+      "freqDiv": 4,
+      "spikesDivFb": 28563,
+      "spikesDivOut": 28563,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 2,
+      "idealCutoffHz": 18621.2388,
+      "realCutoffHz": 18620.6135,
+      "errorPercent": 0.0034,
+      "freqDiv": 2,
+      "spikesDivFb": 30670,
+      "spikesDivOut": 30670,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 3,
+      "idealCutoffHz": 16662.2058,
+      "realCutoffHz": 16661.4117,
+      "errorPercent": 0.0048,
+      "freqDiv": 2,
+      "spikesDivFb": 27443,
+      "spikesDivOut": 27443,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 4,
+      "idealCutoffHz": 14909.2714,
+      "realCutoffHz": 14908.4816,
+      "errorPercent": 0.0053,
+      "freqDiv": 3,
+      "spikesDivFb": 32741,
+      "spikesDivOut": 32741,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 5,
+      "idealCutoffHz": 13340.7531,
+      "realCutoffHz": 13340.2701,
+      "errorPercent": 0.0036,
+      "freqDiv": 3,
+      "spikesDivFb": 29297,
+      "spikesDivOut": 29297,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 6,
+      "idealCutoffHz": 11937.2495,
+      "realCutoffHz": 11936.4386,
+      "errorPercent": 0.0068,
+      "freqDiv": 3,
+      "spikesDivFb": 26214,
+      "spikesDivOut": 26214,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 7,
+      "idealCutoffHz": 10681.4005,
+      "realCutoffHz": 10680.9588,
+      "errorPercent": 0.0041,
+      "freqDiv": 4,
+      "spikesDivFb": 29321,
+      "spikesDivOut": 29321,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 8,
+      "idealCutoffHz": 9557.6720,
+      "realCutoffHz": 9557.1043,
+      "errorPercent": 0.0059,
+      "freqDiv": 2,
+      "spikesDivFb": 31483,
+      "spikesDivOut": 31483,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 9,
+      "idealCutoffHz": 8552.1646,
+      "realCutoffHz": 8551.7004,
+      "errorPercent": 0.0054,
+      "freqDiv": 2,
+      "spikesDivFb": 28171,
+      "spikesDivOut": 28171,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 10,
+      "idealCutoffHz": 7652.4407,
+      "realCutoffHz": 7651.9368,
+      "errorPercent": 0.0066,
+      "freqDiv": 2,
+      "spikesDivFb": 25207,
+      "spikesDivOut": 25207,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 11,
+      "idealCutoffHz": 6847.3716,
+      "realCutoffHz": 6847.0370,
+      "errorPercent": 0.0049,
+      "freqDiv": 3,
+      "spikesDivFb": 30074,
+      "spikesDivOut": 30074,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 12,
+      "idealCutoffHz": 6126.9992,
+      "realCutoffHz": 6126.6797,
+      "errorPercent": 0.0052,
+      "freqDiv": 3,
+      "spikesDivFb": 26910,
+      "spikesDivOut": 26910,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 13,
+      "idealCutoffHz": 5482.4130,
+      "realCutoffHz": 5482.1830,
+      "errorPercent": 0.0042,
+      "freqDiv": 4,
+      "spikesDivFb": 30099,
+      "spikesDivOut": 30099,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 14,
+      "idealCutoffHz": 4905.6400,
+      "realCutoffHz": 4905.4419,
+      "errorPercent": 0.0040,
+      "freqDiv": 2,
+      "spikesDivFb": 32319,
+      "spikesDivOut": 32319,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 15,
+      "idealCutoffHz": 4389.5460,
+      "realCutoffHz": 4389.3831,
+      "errorPercent": 0.0037,
+      "freqDiv": 2,
+      "spikesDivFb": 28919,
+      "spikesDivOut": 28919,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 16,
+      "idealCutoffHz": 3927.7472,
+      "realCutoffHz": 3927.5106,
+      "errorPercent": 0.0060,
+      "freqDiv": 2,
+      "spikesDivFb": 25876,
+      "spikesDivOut": 25876,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 17,
+      "idealCutoffHz": 3514.5316,
+      "realCutoffHz": 3514.3600,
+      "errorPercent": 0.0049,
+      "freqDiv": 3,
+      "spikesDivFb": 30872,
+      "spikesDivOut": 30872,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 18,
+      "idealCutoffHz": 3144.7880,
+      "realCutoffHz": 3144.6191,
+      "errorPercent": 0.0054,
+      "freqDiv": 3,
+      "spikesDivFb": 27624,
+      "spikesDivOut": 27624,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 19,
+      "idealCutoffHz": 2813.9431,
+      "realCutoffHz": 2813.7647,
+      "errorPercent": 0.0063,
+      "freqDiv": 4,
+      "spikesDivFb": 30897,
+      "spikesDivOut": 30897,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 20,
+      "idealCutoffHz": 2517.9044,
+      "realCutoffHz": 2517.7899,
+      "errorPercent": 0.0045,
+      "freqDiv": 4,
+      "spikesDivFb": 27647,
+      "spikesDivOut": 27647,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 21,
+      "idealCutoffHz": 2253.0102,
+      "realCutoffHz": 2252.9000,
+      "errorPercent": 0.0049,
+      "freqDiv": 2,
+      "spikesDivFb": 29686,
+      "spikesDivOut": 29686,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 22,
+      "idealCutoffHz": 2015.9840,
+      "realCutoffHz": 2015.8924,
+      "errorPercent": 0.0045,
+      "freqDiv": 2,
+      "spikesDivFb": 26563,
+      "spikesDivOut": 26563,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 23,
+      "idealCutoffHz": 1803.8940,
+      "realCutoffHz": 1803.7960,
+      "errorPercent": 0.0054,
+      "freqDiv": 3,
+      "spikesDivFb": 31691,
+      "spikesDivOut": 31691,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 24,
+      "idealCutoffHz": 1614.1167,
+      "realCutoffHz": 1614.0306,
+      "errorPercent": 0.0053,
+      "freqDiv": 3,
+      "spikesDivFb": 28357,
+      "spikesDivOut": 28357,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 25,
+      "idealCutoffHz": 1444.3048,
+      "realCutoffHz": 1444.2207,
+      "errorPercent": 0.0058,
+      "freqDiv": 4,
+      "spikesDivFb": 31717,
+      "spikesDivOut": 31717,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 26,
+      "idealCutoffHz": 1292.3578,
+      "realCutoffHz": 1292.2718,
+      "errorPercent": 0.0067,
+      "freqDiv": 4,
+      "spikesDivFb": 28380,
+      "spikesDivOut": 28380,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 27,
+      "idealCutoffHz": 1156.3963,
+      "realCutoffHz": 1156.3510,
+      "errorPercent": 0.0039,
+      "freqDiv": 2,
+      "spikesDivFb": 30474,
+      "spikesDivOut": 30474,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 28,
+      "idealCutoffHz": 1034.7386,
+      "realCutoffHz": 1034.6978,
+      "errorPercent": 0.0039,
+      "freqDiv": 2,
+      "spikesDivFb": 27268,
+      "spikesDivOut": 27268,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 29,
+      "idealCutoffHz": 925.8797,
+      "realCutoffHz": 925.8321,
+      "errorPercent": 0.0051,
+      "freqDiv": 3,
+      "spikesDivFb": 32532,
+      "spikesDivOut": 32532,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 30,
+      "idealCutoffHz": 828.4732,
+      "realCutoffHz": 828.4166,
+      "errorPercent": 0.0068,
+      "freqDiv": 3,
+      "spikesDivFb": 29109,
+      "spikesDivOut": 29109,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 31,
+      "idealCutoffHz": 741.3144,
+      "realCutoffHz": 741.2804,
+      "errorPercent": 0.0046,
+      "freqDiv": 4,
+      "spikesDivFb": 32559,
+      "spikesDivOut": 32559,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 32,
+      "idealCutoffHz": 663.3250,
+      "realCutoffHz": 663.2797,
+      "errorPercent": 0.0068,
+      "freqDiv": 4,
+      "spikesDivFb": 29133,
+      "spikesDivOut": 29133,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 33,
+      "idealCutoffHz": 593.5404,
+      "realCutoffHz": 593.5055,
+      "errorPercent": 0.0059,
+      "freqDiv": 2,
+      "spikesDivFb": 31282,
+      "spikesDivOut": 31282,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 34,
+      "idealCutoffHz": 531.0974,
+      "realCutoffHz": 531.0662,
+      "errorPercent": 0.0059,
+      "freqDiv": 2,
+      "spikesDivFb": 27991,
+      "spikesDivOut": 27991,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 35,
+      "idealCutoffHz": 475.2237,
+      "realCutoffHz": 475.1914,
+      "errorPercent": 0.0068,
+      "freqDiv": 2,
+      "spikesDivFb": 25046,
+      "spikesDivOut": 25046,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 36,
+      "idealCutoffHz": 425.2282,
+      "realCutoffHz": 425.2077,
+      "errorPercent": 0.0048,
+      "freqDiv": 3,
+      "spikesDivFb": 29882,
+      "spikesDivOut": 29882,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 37,
+      "idealCutoffHz": 380.4924,
+      "realCutoffHz": 380.4700,
+      "errorPercent": 0.0059,
+      "freqDiv": 3,
+      "spikesDivFb": 26738,
+      "spikesDivOut": 26738,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 38,
+      "idealCutoffHz": 340.4630,
+      "realCutoffHz": 340.4508,
+      "errorPercent": 0.0036,
+      "freqDiv": 4,
+      "spikesDivFb": 29907,
+      "spikesDivOut": 29907,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 39,
+      "idealCutoffHz": 304.6448,
+      "realCutoffHz": 304.6264,
+      "errorPercent": 0.0060,
+      "freqDiv": 2,
+      "spikesDivFb": 32112,
+      "spikesDivOut": 32112,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 40,
+      "idealCutoffHz": 272.5949,
+      "realCutoffHz": 272.5815,
+      "errorPercent": 0.0049,
+      "freqDiv": 2,
+      "spikesDivFb": 28734,
+      "spikesDivOut": 28734,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 41,
+      "idealCutoffHz": 243.9168,
+      "realCutoffHz": 243.9042,
+      "errorPercent": 0.0052,
+      "freqDiv": 2,
+      "spikesDivFb": 25711,
+      "spikesDivOut": 25711,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 42,
+      "idealCutoffHz": 218.2557,
+      "realCutoffHz": 218.2459,
+      "errorPercent": 0.0045,
+      "freqDiv": 3,
+      "spikesDivFb": 30675,
+      "spikesDivOut": 30675,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 43,
+      "idealCutoffHz": 195.2943,
+      "realCutoffHz": 195.2865,
+      "errorPercent": 0.0040,
+      "freqDiv": 3,
+      "spikesDivFb": 27448,
+      "spikesDivOut": 27448,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 44,
+      "idealCutoffHz": 174.7485,
+      "realCutoffHz": 174.7390,
+      "errorPercent": 0.0054,
+      "freqDiv": 4,
+      "spikesDivFb": 30700,
+      "spikesDivOut": 30700,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 45,
+      "idealCutoffHz": 156.3642,
+      "realCutoffHz": 156.3544,
+      "errorPercent": 0.0063,
+      "freqDiv": 4,
+      "spikesDivFb": 27470,
+      "spikesDivOut": 27470,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 46,
+      "idealCutoffHz": 139.9140,
+      "realCutoffHz": 139.9050,
+      "errorPercent": 0.0064,
+      "freqDiv": 2,
+      "spikesDivFb": 29496,
+      "spikesDivOut": 29496,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 47,
+      "idealCutoffHz": 125.1945,
+      "realCutoffHz": 125.1869,
+      "errorPercent": 0.0060,
+      "freqDiv": 2,
+      "spikesDivFb": 26393,
+      "spikesDivOut": 26393,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 48,
+      "idealCutoffHz": 112.0235,
+      "realCutoffHz": 112.0187,
+      "errorPercent": 0.0043,
+      "freqDiv": 3,
+      "spikesDivFb": 31489,
+      "spikesDivOut": 31489,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 49,
+      "idealCutoffHz": 100.2382,
+      "realCutoffHz": 100.2330,
+      "errorPercent": 0.0051,
+      "freqDiv": 3,
+      "spikesDivFb": 28176,
+      "spikesDivOut": 28176,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 50,
+      "idealCutoffHz": 89.6927,
+      "realCutoffHz": 89.6889,
+      "errorPercent": 0.0042,
+      "freqDiv": 4,
+      "spikesDivFb": 31515,
+      "spikesDivOut": 31515,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 51,
+      "idealCutoffHz": 80.2566,
+      "realCutoffHz": 80.2519,
+      "errorPercent": 0.0059,
+      "freqDiv": 4,
+      "spikesDivFb": 28199,
+      "spikesDivOut": 28199,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 52,
+      "idealCutoffHz": 71.8133,
+      "realCutoffHz": 71.8095,
+      "errorPercent": 0.0053,
+      "freqDiv": 2,
+      "spikesDivFb": 30279,
+      "spikesDivOut": 30279,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 53,
+      "idealCutoffHz": 64.2582,
+      "realCutoffHz": 64.2536,
+      "errorPercent": 0.0072,
+      "freqDiv": 2,
+      "spikesDivFb": 27093,
+      "spikesDivOut": 27093,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 54,
+      "idealCutoffHz": 57.4980,
+      "realCutoffHz": 57.4945,
+      "errorPercent": 0.0060,
+      "freqDiv": 3,
+      "spikesDivFb": 32324,
+      "spikesDivOut": 32324,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 55,
+      "idealCutoffHz": 51.4490,
+      "realCutoffHz": 51.4470,
+      "errorPercent": 0.0039,
+      "freqDiv": 3,
+      "spikesDivFb": 28924,
+      "spikesDivOut": 28924,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 56,
+      "idealCutoffHz": 46.0363,
+      "realCutoffHz": 46.0341,
+      "errorPercent": 0.0049,
+      "freqDiv": 4,
+      "spikesDivFb": 32351,
+      "spikesDivOut": 32351,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 57,
+      "idealCutoffHz": 41.1931,
+      "realCutoffHz": 41.1903,
+      "errorPercent": 0.0068,
+      "freqDiv": 4,
+      "spikesDivFb": 28947,
+      "spikesDivOut": 28947,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 58,
+      "idealCutoffHz": 36.8594,
+      "realCutoffHz": 36.8581,
+      "errorPercent": 0.0035,
+      "freqDiv": 2,
+      "spikesDivFb": 31083,
+      "spikesDivOut": 31083,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 59,
+      "idealCutoffHz": 32.9816,
+      "realCutoffHz": 32.9794,
+      "errorPercent": 0.0069,
+      "freqDiv": 2,
+      "spikesDivFb": 27812,
+      "spikesDivOut": 27812,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 60,
+      "idealCutoffHz": 29.5118,
+      "realCutoffHz": 29.5097,
+      "errorPercent": 0.0071,
+      "freqDiv": 2,
+      "spikesDivFb": 24886,
+      "spikesDivOut": 24886,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 61,
+      "idealCutoffHz": 26.4071,
+      "realCutoffHz": 26.4056,
+      "errorPercent": 0.0055,
+      "freqDiv": 3,
+      "spikesDivFb": 29691,
+      "spikesDivOut": 29691,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 62,
+      "idealCutoffHz": 23.6289,
+      "realCutoffHz": 23.6273,
+      "errorPercent": 0.0069,
+      "freqDiv": 3,
+      "spikesDivFb": 26567,
+      "spikesDivOut": 26567,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 63,
+      "idealCutoffHz": 21.1431,
+      "realCutoffHz": 21.1423,
+      "errorPercent": 0.0037,
+      "freqDiv": 4,
+      "spikesDivFb": 29716,
+      "spikesDivOut": 29716,
+      "spikesDivBpf": 8229
+    },
+    {
+      "index": 64,
+      "idealCutoffHz": 18.9187,
+      "realCutoffHz": 18.9176,
+      "errorPercent": 0.0059,
+      "freqDiv": 2,
+      "spikesDivFb": 31907,
+      "spikesDivOut": 31907,
+      "spikesDivBpf": 8229
+    }
+  ]
+}

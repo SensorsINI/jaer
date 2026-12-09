@@ -478,6 +478,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     //    private PropertyChangeSupport support = new PropertyChangeSupport(this); // already has support as Componenent!!!
     EventExtractor2D extractor = null;
     private BiasgenFrame biasgenFrame = null;
+    private javax.swing.JFrame okaerConfigFrame;
+    private es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor okaerConfigMonitor;
     Biasgen biasgen = null;
     /**
      * First-hardware-use dialog / Hardware Configuration open, run on EDT after
@@ -5696,7 +5698,14 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 if (chip == null) {
                     return;
                 }
-                if (chip.getBiasgen() == null) {
+                HardwareInterface assigned = chip.getAssignedHardwareInterface();
+                boolean okaer = assigned instanceof es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor && assigned.isOpen();
+                if (okaerConfigFrame != null && (!okaer || assigned != okaerConfigMonitor)) {
+                    okaerConfigFrame.dispose();
+                    okaerConfigFrame = null;
+                    okaerConfigMonitor = null;
+                }
+                if (chip.getBiasgen() == null && !okaer) {
                     log.info("setting hardware config / biasgen buttons false");
                     biasesToggleButton.setEnabled(false);
                     biasesToggleButton.setVisible(false);
@@ -5707,10 +5716,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     biasesToggleButton.setVisible(true);
                     viewBiasesMenuItem.setEnabled(true);
                 }
-                if (biasgenFrame != null) {
-                    boolean vis = biasgenFrame.isVisible();
-                    biasesToggleButton.setSelected(vis);
-                }
+                biasesToggleButton.setSelected(isBiasgenVisible());
             }
         });
     }
@@ -5722,6 +5728,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             chip.setHardwareInterface(null); // should set chip's biasgen to null also
             //            if(chip.getBiasgen()!=null) chip.getBiasgen().setHardwareInterface(null);
         }
+        fixBiasgenControls();
         notifyOtherViewersOfHardwareClaimChange();
         pendingOpeningCameraLabel = null;
         pendingOpeningCameraStatus = null;
@@ -6157,7 +6164,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     boolean abandoned = false;
                     final long openWaitMs = (opening instanceof PropheseeHardwareInterface)
                             ? HARDWARE_OPEN_WAIT_PROPHESEE_MS : HARDWARE_OPEN_WAIT_MS;
-                    final long openDeadline = System.currentTimeMillis() + openWaitMs;
+                    long openDeadline = System.currentTimeMillis() + openWaitMs;
                     long lastOpenWaitFineMs = 0;
                     while (true) {
                         try {
@@ -6201,6 +6208,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                             opener.interrupt();
                             abandoned = true;
                             break;
+                        }
+                        if (opening instanceof es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor
+                                && ((es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor) opening).isAwaitingUserInput()) {
+                            // the user is choosing the FPGA .bit file; the timeout starts again when the dialog closes
+                            openDeadline = now + openWaitMs;
                         }
                         if (now >= openDeadline) {
                             log.warning("openAEMonitor: open of " + opening + " timed out after "
@@ -6753,14 +6765,20 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         return hw == hardwareOpenTarget && opener != null && opener.isAlive();
     }
 
-    private boolean shouldSkipCloseWait(HardwareInterface next, HardwareInterface closing) {
+    static boolean shouldSkipCloseWait(HardwareInterface next, HardwareInterface closing, boolean closingHung) {
         if (closing == null) {
+            return false;
+        }
+        // FrontPanel wrappers do not expose libusb identities; a new wrapper may
+        // refer to the device whose previous handle is still closing.
+        if (next instanceof es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor
+                && closing instanceof es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor) {
             return false;
         }
         if (next != null && !UsbIds.samePhysicalDevice(next, closing)) {
             return true;
         }
-        if (next == null && (isHungNativeHardware(closing)
+        if (next == null && (closingHung
                 || SessionCameraOpenCoordinator.isClassicDvxHardware(closing))) {
             return true;
         }
@@ -6808,7 +6826,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         }
         HardwareInterface next = chip != null ? chip.getHardwareInterface() : null;
         HardwareInterface closing = hardwareCloseTarget;
-        if (shouldSkipCloseWait(next, closing)) {
+        if (shouldSkipCloseWait(next, closing, isHungNativeHardware(closing))) {
             log.info("openAEMonitor: not waiting for close of " + closing
                     + " before opening " + (next == null ? "unbound next camera" : next));
             return;
@@ -8149,6 +8167,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 return;
             }
             if (!forceRenderForVideo && !isRenderBlankFramesEnabled() && bundle.getNumPolarityEvents() == 0
+                    && (cookedPacket == null || cookedPacket.isEmpty())
                     && bundle.getFirstFramePacket() == null && bundle.getFirstImuPacket() == null) {
                 if (aviWriter != null) {
                     aviWriter.cancelPendingFrameCapture();
@@ -11781,10 +11800,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      * @return true if really visible
      */
     public boolean isBiasgenVisible() {
-        if (getBiasgenFrame() == null) {
-            return false;
-        }
-        return getBiasgenFrame().isVisible();
+        return (getBiasgenFrame() != null && getBiasgenFrame().isVisible())
+                || (okaerConfigFrame != null && okaerConfigFrame.isVisible());
     }
 
     /**
@@ -11818,7 +11835,25 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         if (chip == null) {
             return;
         }
-        if (chip.getBiasgen() == null) {
+        if (!yes) {
+            if (getBiasgenFrame() != null) {
+                getBiasgenFrame().dispose();
+                biasgenFrame = null;
+            }
+            if (okaerConfigFrame != null) {
+                okaerConfigFrame.dispose();
+                okaerConfigFrame = null;
+                okaerConfigMonitor = null;
+            }
+            biasesToggleButton.setSelected(false);
+            biasgen = null;
+            return;
+        }
+        HardwareInterface assigned = chip.getAssignedHardwareInterface();
+        es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor okaer =
+                assigned instanceof es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor && assigned.isOpen()
+                ? (es.us.atc.jaer.hardwareinterface.OpalKellyFX3Monitor) assigned : null;
+        if (chip.getBiasgen() == null && okaer == null) {
             if (getBiasgenFrame() != null) {
                 getBiasgenFrame().dispose();
                 biasgenFrame = null;
@@ -11829,16 +11864,33 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         biasesToggleButton.setEnabled(true);
         viewBiasesMenuItem.setEnabled(true);
         try {
-            if (!yes) {
-                if (getBiasgenFrame() != null) {
-                    getBiasgenFrame().dispose();
-                    biasgenFrame = null;
+            if (okaer != null && (okaerConfigFrame == null || okaerConfigMonitor != okaer)) {
+                if (okaerConfigFrame != null) {
+                    okaerConfigFrame.dispose();
                 }
-                biasesToggleButton.setSelected(false);
-                biasgen = null;
-                return;
+                okaerConfigMonitor = okaer;
+                okaerConfigFrame = new OkaerConfigFrame();
+                okaerConfigFrame.setDefaultCloseOperation(javax.swing.WindowConstants.DISPOSE_ON_CLOSE);
+                okaerConfigFrame.add(new es.us.atc.jaer.hardwareinterface.OKAERToolControlPanel(okaer));
+                okaerConfigFrame.pack();
+                okaerConfigFrame.addWindowListener(new WindowAdapter() {
+                    @Override
+                    public void windowClosed(WindowEvent e) {
+                        if (okaerConfigFrame == e.getWindow()) {
+                            okaerConfigFrame = null;
+                            okaerConfigMonitor = null;
+                        }
+                        if (!isBiasgenVisible()) {
+                            biasesToggleButton.setSelected(false);
+                        }
+                    }
+                });
+                WindowSaver.placeAdjacent(this, okaerConfigFrame);
             }
-            if (biasgen != chip.getBiasgen() || getBiasgenFrame() == null) {
+            if (okaerConfigFrame != null && okaer != null) {
+                okaerConfigFrame.setVisible(true);
+            }
+            if (chip.getBiasgen() != null && (biasgen != chip.getBiasgen() || getBiasgenFrame() == null)) {
                 if (getBiasgenFrame() != null) {
                     getBiasgenFrame().dispose();
                 }
@@ -11846,16 +11898,26 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 biasgenFrame.addWindowListener(new WindowAdapter() {
                     @Override
                     public void windowClosed(WindowEvent e) {
-                        biasesToggleButton.setSelected(false);
+                        if (!isBiasgenVisible()) {
+                            biasesToggleButton.setSelected(false);
+                        }
                     }
                 });
-                WindowSaver.placeAdjacent(this, biasgenFrame);
+                WindowSaver.placeAdjacent(okaerConfigFrame != null && okaer != null ? okaerConfigFrame : this, biasgenFrame);
             }
-            getBiasgenFrame().setVisible(true);
+            if (getBiasgenFrame() != null) {
+                getBiasgenFrame().setVisible(true);
+            }
             biasesToggleButton.setSelected(true);
             biasgen = chip.getBiasgen();
         } catch (Exception e) {
             log.warning("Caught exception when trying to set up Biasgen: " + e);
+        }
+    }
+
+    private static final class OkaerConfigFrame extends javax.swing.JFrame implements WindowSaver.DontResize {
+        OkaerConfigFrame() {
+            super("OKAERTool - HW Configuration");
         }
     }
 
