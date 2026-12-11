@@ -101,6 +101,13 @@ public class Aedat4FileOutputStream implements Closeable {
     private long framesWritten;
     private long imuSamplesWritten;
     private long[] evTimestamps;
+    /** Last WARNING for a packet rewound under the writer. */
+    private long livePacketRewindLogMs;
+    /**
+     * Test hook. Runs after the size snapshot and before the copy loop so a
+     * test can zero {@code size} the way a USB timestamp reset does.
+     */
+    static volatile Runnable beforeEventCopy;
     private short[] evXs;
     private short[] evYs;
     private boolean[] evPolarities;
@@ -514,20 +521,43 @@ public class Aedat4FileOutputStream implements Closeable {
         if (size == 0) {
             return;
         }
+        Runnable hook = beforeEventCopy;
+        if (hook != null) {
+            hook.run();
+        }
         evTimestamps = ensureLongs(evTimestamps, size);
         evXs = ensureShorts(evXs, size);
         evYs = ensureShorts(evYs, size);
         evPolarities = ensureBooleans(evPolarities, size);
         int n = 0;
-        if (skipFilteredOut) {
-            // Same as display / reconstructRawPacket: iterator skips filteredOut.
-            for (BasicEvent event : packet) {
-                n = appendPolarityEvent(event, evTimestamps, evXs, evYs, evPolarities, n);
+        boolean rewound = false;
+        IndexOutOfBoundsException rewindFailure = null;
+        try {
+            if (skipFilteredOut) {
+                // Same as display / reconstructRawPacket: iterator skips filteredOut.
+                // InItr snapshots the array, so a later size=0 does not throw here.
+                for (BasicEvent event : packet) {
+                    n = appendPolarityEvent(event, evTimestamps, evXs, evYs, evPolarities, n);
+                }
+            } else {
+                // getEvent checks the live size. USB timestamp reset calls outputIterator(),
+                // which sets size to 0 on this same EventPacket while the loop is running.
+                for (int k = 0; k < size; k++) {
+                    if (k >= packet.getSize()) {
+                        rewound = true;
+                        break;
+                    }
+                    n = appendPolarityEvent(packet.getEvent(k), evTimestamps, evXs, evYs, evPolarities, n);
+                }
             }
-        } else {
-            for (int k = 0; k < size; k++) {
-                n = appendPolarityEvent(packet.getEvent(k), evTimestamps, evXs, evYs, evPolarities, n);
-            }
+        } catch (IndexOutOfBoundsException ex) {
+            rewound = true;
+            rewindFailure = ex;
+        }
+        if (rewound) {
+            // Pre-reset events. Drop the copy so the file starts on the new clock.
+            noteLivePacketRewound(size, n, rewindFailure);
+            return;
         }
         if (n == 0) {
             return;
@@ -537,6 +567,27 @@ public class Aedat4FileOutputStream implements Closeable {
             return;
         }
         writeRawEvents(n);
+    }
+
+    /**
+     * USB readers reuse one {@link net.sf.jaer.event.EventPacket} per pool slot.
+     * Timestamp zero calls {@code outputIterator()}, which sets {@code size} to 0
+     * on that packet. Drop the slice instead of killing the writer.
+     */
+    private void noteLivePacketRewound(int capturedSize, int copied, IndexOutOfBoundsException ex) {
+        long now = System.currentTimeMillis();
+        if (now - livePacketRewindLogMs < 2000L) {
+            return;
+        }
+        livePacketRewindLogMs = now;
+        String msg = String.format(
+                "AEDAT-4 skipped a polarity packet rewound during write (copied %,d of %,d); recording continues",
+                copied, capturedSize);
+        if (ex != null) {
+            log.log(Level.WARNING, msg, ex);
+        } else {
+            log.warning(msg);
+        }
     }
 
     private void writeRawEvents(int n) throws IOException {

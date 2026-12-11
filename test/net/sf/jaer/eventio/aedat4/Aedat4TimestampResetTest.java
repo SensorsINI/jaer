@@ -79,6 +79,47 @@ public class Aedat4TimestampResetTest {
         }
     }
 
+    /**
+     * USB timestamp zero sets the live packet's {@code size} to 0 after the
+     * writer has snapshotted it. {@code getEvent} then throws. The slice is
+     * dropped and the file stays valid.
+     */
+    @Test
+    public void rewindDuringWriteDropsTheSlice() throws Exception {
+        File file = File.createTempFile("jaer-live-rewind", ".aedat4");
+        DVS128 chip = new DVS128();
+        EventPacket<PolarityEvent> packet = new EventPacket<>(PolarityEvent.class);
+        OutputEventIterator<PolarityEvent> outItr = packet.outputIterator();
+        for (int i = 0; i < 100; i++) {
+            PolarityEvent e = outItr.nextOutput();
+            e.timestamp = i;
+            e.x = 1;
+            e.y = 2;
+            e.setPolarity(PolarityEvent.Polarity.On);
+        }
+        PacketBundle bundle = new PacketBundle();
+        bundle.add(packet);
+        Aedat4FileOutputStream.beforeEventCopy = () -> packet.size = 0;
+        try {
+            try (Aedat4FileOutputStream out = new Aedat4FileOutputStream(
+                    file, chip, CompressionType.NONE, BASE_US)) {
+                out.writeBundle(bundle);
+                Aedat4FileOutputStream.beforeEventCopy = null;
+                packet.size = 100;
+                out.writeBundle(bundle);
+            }
+            Aedat4FileInputStream in = new Aedat4FileInputStream(file, chip);
+            try {
+                assertEquals(100L, in.size());
+            } finally {
+                in.close();
+            }
+        } finally {
+            Aedat4FileOutputStream.beforeEventCopy = null;
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
     @Test
     public void playbackThumbIgnoresAResetGluedIntoOnePacket() throws Exception {
         File file = File.createTempFile("jaer-ts-reset-thumb", ".aedat4");

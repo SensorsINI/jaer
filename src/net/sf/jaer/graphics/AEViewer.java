@@ -8559,6 +8559,20 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             recordPacketLocked(rawPacket, cookedPacket, cookedBundle);
         }
 
+        /** Last WARNING when a live-packet rewind skipped a recording slice. */
+        private long recordPacketSkipLogMs;
+
+        private void noteRecordPacketSkipped(RuntimeException e) {
+            long now = System.currentTimeMillis();
+            if (now - recordPacketSkipLogMs < 2000L) {
+                return;
+            }
+            recordPacketSkipLogMs = now;
+            log.log(Level.WARNING,
+                    "skipped a recording slice because the live packet changed during write; recording continues",
+                    e);
+        }
+
         void recordPacketLocked(AEPacketRaw rawPacket, EventPacket cookedPacket, PacketBundle cookedBundle) {
             if (recordingVcrSession != null && recordingTimeLimit > 0
                     && recordingElapsedMs() > recordingTimeLimit) {
@@ -8607,6 +8621,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     }
                 } catch (IOException e) {
                     writeFailure = e;
+                } catch (RuntimeException e) {
+                    // FlyEye / MultiDevice / raw reconstruct also walk the live packet
+                    // with getEvent. A rewind must not kill ViewLoop.
+                    noteRecordPacketSkipped(e);
                 }
             }
             if (writeFailure == null) {
