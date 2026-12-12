@@ -13765,9 +13765,22 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     v.sparklineHighpass = sparklineHighpass;
                 }
                 v.rebindEventRateSparkline();
+                v.syncSparklineModeControls();
             }
         } else {
             rebindEventRateSparkline();
+            syncSparklineModeControls();
+        }
+    }
+
+    /** Keep the histogram right-click radios and an open Preferences checkbox on this mode. */
+    private void syncSparklineModeControls() {
+        AePlayerAdvancedControlsPanel controls = getPlayerControls();
+        if (controls != null) {
+            controls.syncHistogramModeMenu();
+        }
+        if (preferencesDialog != null && preferencesDialog.isVisible()) {
+            preferencesDialog.syncSparklineHighpassFromViewer();
         }
     }
 

@@ -367,6 +367,17 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
         super.setVisible(visible);
     }
 
+    /** Match the histogram right-click choice without re-applying the preference. */
+    void syncSparklineHighpassFromViewer() {
+        if (sparklineHighpassCB == null || viewer == null) {
+            return;
+        }
+        boolean wasUpdating = updatingUi;
+        updatingUi = true;
+        sparklineHighpassCB.setSelected(viewer.isSparklineHighpass());
+        updatingUi = wasUpdating;
+    }
+
     private void buildUi() {
         tabs = new JTabbedPane();
         tabs.addTab("AEViewer", buildAeViewerTab());
@@ -1451,9 +1462,9 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
 
         sparklineHighpassCB = new JCheckBox("High-pass event-rate sparkline");
         sparklineHighpassCB.setToolTipText(
-                "<html>Subtract a slow moving average from the log event-rate sparkline so a drifting "
+                "<html>Activity increase mode. Subtract a slow moving average from the log event-rate sparkline so a drifting "
                 + "background rate (temperature, lighting) does not hide sparse bursts.<br>"
-                + "Shift+J / Shift+K use the same trace. Default on.</html>");
+                + "Shift+J / Shift+K use the same trace. Right-click the histogram to choose Activity or Activity increase. Default on.</html>");
         sparklineHighpassCB.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {

@@ -26,7 +26,9 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.swing.AbstractAction;
 import javax.swing.Action;
+import javax.swing.ButtonGroup;
 import javax.swing.JCheckBox;
+import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
@@ -82,6 +84,8 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     private final JLabel markInLabel, markOutLabel, markerLabel;
     private Integer markInPosition = null, markOutPosition = null, markPosition = null; // store keys in markTable so we can remove them
     private JPopupMenu markerPopupMenu = null;
+    private JRadioButtonMenuItem activityHistogramItem;
+    private JRadioButtonMenuItem activityIncreaseHistogramItem;
     /** Slider x of the right-click that opened the marker menu, or -1. */
     private int popupClickX = -1;
     /** Mouse slop around a jump-marker tick. The line itself is only a few pixels wide. */
@@ -115,15 +119,30 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         setAePlayer(viewer.getAePlayer()); // TODO double set needed because aePlayer is needed in initComponents and we still need to do more component binding in setAePlayer
         moreControlsPanel.setVisible(false);
         markerPopupMenu = new JPopupMenu("Markers");
-        markerPopupMenu.add(aePlayer.pausePlayAction);
-        markerPopupMenu.add(aePlayer.markInAction);
-        markerPopupMenu.add(aePlayer.markOutAction);
-        markerPopupMenu.add(aePlayer.toggleMarkerAction);
-        markerPopupMenu.add(aePlayer.clearJumpMarkersAction);
-        markerPopupMenu.add(aePlayer.clearMarksAction);
+        ButtonGroup histogramMode = new ButtonGroup();
+        activityHistogramItem = new JRadioButtonMenuItem("Activity");
+        activityHistogramItem.setToolTipText("Log event rate vs time, including a slow baseline.");
+        activityIncreaseHistogramItem = new JRadioButtonMenuItem("Activity increase");
+        activityIncreaseHistogramItem.setToolTipText(
+                "<html>High-pass the activity histogram so rises stand out.<br>"
+                + "Shift+J and Shift+K use this trace.</html>");
+        histogramMode.add(activityHistogramItem);
+        histogramMode.add(activityIncreaseHistogramItem);
+        activityHistogramItem.addActionListener(e -> {
+            if (activityHistogramItem.isSelected()) {
+                aeViewer.setSparklineHighpass(false);
+            }
+        });
+        activityIncreaseHistogramItem.addActionListener(e -> {
+            if (activityIncreaseHistogramItem.isSelected()) {
+                aeViewer.setSparklineHighpass(true);
+            }
+        });
+        fillMarkerPopupMenu();
         markerPopupMenu.addPopupMenuListener(new PopupMenuListener() {
             @Override
             public void popupMenuWillBecomeVisible(PopupMenuEvent e) {
+                syncHistogramModeMenu();
                 // mousePressed/Released already stored the click on the slider.
                 // MouseInfo is only a fallback, and it can be off once the menu is up.
                 if (popupClickX >= 0) {
@@ -215,6 +234,47 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
      */
     public void bindEventRateSparkline(AEFileInputStreamInterface stream) {
         bindSliderToStream(stream);
+    }
+
+    /**
+     * Marker actions plus the histogram radios. {@link #setAePlayer} rebuilds
+     * this menu when the player is replaced, so the radios have to be added here
+     * and not only in the constructor.
+     */
+    private void fillMarkerPopupMenu() {
+        if (markerPopupMenu == null || aePlayer == null) {
+            return;
+        }
+        markerPopupMenu.removeAll();
+        markerPopupMenu.add(aePlayer.pausePlayAction);
+        markerPopupMenu.add(aePlayer.markInAction);
+        markerPopupMenu.add(aePlayer.markOutAction);
+        markerPopupMenu.add(aePlayer.toggleMarkerAction);
+        markerPopupMenu.add(aePlayer.clearJumpMarkersAction);
+        markerPopupMenu.add(aePlayer.clearMarksAction);
+        if (activityHistogramItem == null) {
+            return;
+        }
+        markerPopupMenu.addSeparator();
+        markerPopupMenu.add(activityHistogramItem);
+        markerPopupMenu.add(activityIncreaseHistogramItem);
+        syncHistogramModeMenu();
+    }
+
+    /** Right-click radios: Activity, or Activity increase (high-pass). */
+    void syncHistogramModeMenu() {
+        if (activityHistogramItem == null || aeViewer == null) {
+            return;
+        }
+        boolean increase = aeViewer.isSparklineHighpass();
+        activityIncreaseHistogramItem.setSelected(increase);
+        activityHistogramItem.setSelected(!increase);
+    }
+
+    private String histogramModeLabel() {
+        return aeViewer.isSparklineHighpass()
+                ? "activity increase (high-passed log event rate vs time)"
+                : "activity (log event rate vs time)";
     }
 
     /**
@@ -416,7 +476,9 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
     private void bindSliderToStream(AEFileInputStreamInterface stream) {
         if (stream instanceof net.sf.jaer.eventio.aedat4.Aedat4FileInputStream a4 && a4.isLiveTail()) {
             playerSlider.setToolTipText(
-                    "Recording time since this file started. Overlay is log event rate vs time.");
+                    "Recording time since this file started. Overlay is "
+                    + histogramModeLabel()
+                    + ". Right-click to choose Activity or Activity increase.");
             reapplyMarksFromStream(stream);
             return;
         }
@@ -427,14 +489,14 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         applySyncedSparklineSpan();
         if (timeMapped && night != null) {
             playerSlider.setToolTipText(
-                    "Playback position in recording time. Overlay is log event rate vs time"
-                    + (aeViewer.isSparklineHighpass() ? ", high-passed" : "")
-                    + ". Blue is local daytime (06:00–18:00), red is night.");
+                    "Playback position in recording time. Overlay is "
+                    + histogramModeLabel()
+                    + ". Blue is local daytime (06:00–18:00), red is night. Right-click to choose Activity or Activity increase.");
         } else if (timeMapped) {
             playerSlider.setToolTipText(
-                    "Playback position in recording time. Overlay is log event rate vs time (5th–98th percentile"
-                    + (aeViewer.isSparklineHighpass() ? ", high-passed" : "")
-                    + ").");
+                    "Playback position in recording time. Overlay is "
+                    + histogramModeLabel()
+                    + " (5th–98th percentile). Right-click to choose Activity or Activity increase.");
         } else {
             playerSlider.setToolTipText("Shows and controls playback position (in events, not time)");
         }
@@ -705,15 +767,7 @@ public class AePlayerAdvancedControlsPanel extends javax.swing.JPanel implements
         setOutB.setAction(aePlayer.markOutAction);
         toggleMarkerB.setAction(aePlayer.toggleMarkerAction);
 
-        if (markerPopupMenu != null) {
-            markerPopupMenu.removeAll();
-            markerPopupMenu.add(aePlayer.pausePlayAction);
-            markerPopupMenu.add(aePlayer.markInAction);
-            markerPopupMenu.add(aePlayer.markOutAction);
-            markerPopupMenu.add(aePlayer.toggleMarkerAction);
-            markerPopupMenu.add(aePlayer.clearJumpMarkersAction);
-            markerPopupMenu.add(aePlayer.clearMarksAction);
-        }
+        fillMarkerPopupMenu();
 
         showMoreControlsButton.setAction(moreLessAction);
 
