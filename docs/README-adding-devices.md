@@ -4,7 +4,7 @@ How to add a live camera (or a playback-only chip) and open a pull request
 against [SensorsINI/jaer](https://github.com/SensorsINI/jaer). Follow this
 when implementing device support.
 
-A device PR includes the driver, a row in the main README hardware table, and
+A device PR includes the driver, a row in the [camera comparison table](event-camera-comparison-table.md), and
 **test results from real hardware**: a log that shows the checklist below
 running, with no exceptions and no warnings you can fix.
 
@@ -111,8 +111,10 @@ Also:
   when the chip is chosen from the **Sensor** menu with no camera open
   (`loadMissingDefaultBiases`) and when it first goes live. Playback-only
   chips use the same file and the same menu path.
-- Add a row to the hardware table in the repo-root [README.md](../README.md)
-  (product, manufacturer, resolution, interface, chip class, status).
+- Add a row to the [camera comparison table](event-camera-comparison-table.md)
+  (product, manufacturer, array, pitch, outputs, interface, chip class, status).
+  Pitch comes from `setPixelWidthUm` when the class sets it. Recompute active area
+  from that pitch. Status is the class `@DevelopmentStatus`.
 - A short `src/<vendor>/README.md` for a new family (USB IDs, event format,
   timestamp notes, bias mapping).
 

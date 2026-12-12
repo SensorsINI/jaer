@@ -47,6 +47,8 @@ public class NRVS5KRC1S extends AETemporalConstastRetina implements Serializable
         setName("NRVS5KRC1S");
         setSizeX(S5KRC1SParser.WIDTH);
         setSizeY(S5KRC1SParser.HEIGHT);
+        setPixelWidthUm(9);
+        setPixelHeightUm(9);
         setNumCellTypes(2);
         setEventExtractor(new Extractor(this));
         setBiasgen(new NRVConfig(this));

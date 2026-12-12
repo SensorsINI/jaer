@@ -45,6 +45,8 @@ public class PropheseeIMX636HD extends AETemporalConstastRetina implements Seria
         setDefaultPreferencesFileForFamily("PropheseeIMX636HD");
         setSizeX(Evt3Parser.WIDTH);
         setSizeY(Evt3Parser.HEIGHT);
+        setPixelWidthUm(5);
+        setPixelHeightUm(5);
         setNumCellTypes(2);
         setEventExtractor(new Extractor(this));
         setBiasgen(new PropheseeConfig(this));

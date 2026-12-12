@@ -19,7 +19,7 @@ import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.DAViSFX3HardwareInterf
  * menu or the USB AEChip chooser. The GAER {@code SciDVSHardwareInterface} is
  * not factory-registered.
  */
-@Description("SciDVS 126x112 pixel with APS-DVS DAVIS sensor (experimental; same USB VID/PID as Davis346)")
+@Description("SciDVS 126x112 pixel, 30um pitch, APS-DVS DAVIS sensor (experimental; same USB VID/PID as Davis346)")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
 @UsbDevices({
     @UsbDevice(vid = CypressFX3.VID, pid = DAViSFX3HardwareInterface.PID_FX3),
@@ -36,6 +36,8 @@ public class SciDVS extends DavisBaseCamera {
 
 		setSizeX(SciDVS.WIDTH_PIXELS);
 		setSizeY(SciDVS.HEIGHT_PIXELS);
+		setPixelWidthUm(30);
+		setPixelHeightUm(30);
 
 		setBiasgen(davisConfig = new SciDVSConfig(this));
 
