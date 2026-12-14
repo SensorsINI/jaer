@@ -5811,9 +5811,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      * bulk or classic DVX SPI). WinUSB times those out while other cameras
      * sit in {@code handleEventsTimeout}.
      *
-     * @param leaveNrvStreaming EVK4 open must not {@code MODE_SELECT=0} the FX20.
+     * @param leaveNrvStreaming do not {@code MODE_SELECT=0} an FX20 sibling.
      *        Standing the sensor down and restarting it left bulk IN at 0
-     *        completions (9 Nov 2026 17:37:11). The NRV reader stays queued.
+     *        completions (9 Nov 2026 17:37:11) or dropped the device off the bus.
+     *        Callers pass true. The NRV reader stays queued.
      */
     private java.util.List<AEMonitorInterface> pauseSiblingEventAcquisition(boolean leaveNrvStreaming) {
         java.util.ArrayList<AEMonitorInterface> paused = new java.util.ArrayList<>();
@@ -5830,7 +5831,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             }
             try {
                 if (leaveNrvStreaming && m instanceof NRVHardwareInterface) {
-                    log.info("leaving NRV streaming during EVK4 open (no MODE_SELECT): " + m);
+                    log.info("leaving NRV streaming (no MODE_SELECT): " + m);
                     continue;
                 }
                 if (m instanceof net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CypressFX3 fx3) {
@@ -6148,10 +6149,19 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     Thread opener = new Thread(() -> {
                         log.fine("openAEMonitor worker begin open() of " + opening + " " + UsbLog.t());
                         java.util.List<AEMonitorInterface> pausedSiblings = java.util.List.of();
-                        // FX20 bulk IN does not survive MODE_SELECT 0→1. Leave it
-                        // queued through EVK4 ISSD instead of pausing the sibling.
-                        final boolean leaveNrvStreaming = opening instanceof PropheseeHardwareInterface;
-                        boolean pausedLoops = LibUsbAsyncReaderRegistry.siblingEventLoopsLive(
+                        // FX20 bulk IN does not survive MODE_SELECT 0→1: the reader
+                        // then reports 0 completions, or the device drops off the bus
+                        // (DAVIS None→reselect, 14:27:37; earlier LIBUSB_TRANSFER_ERROR).
+                        // Never stop an NRV sibling. On Linux, do not stop other live
+                        // cameras either. File playback is what stops acquisition.
+                        // Windows WinUSB still pauses non-NRV siblings: Treuzell bulk
+                        // and classic DVX SPI time out while another camera sits in
+                        // handleEventsTimeout.
+                        final boolean leaveNrvStreaming = true;
+                        final boolean pauseOtherLiveReaders = System.getProperty("os.name", "")
+                                .startsWith("Windows");
+                        boolean pausedLoops = pauseOtherLiveReaders
+                                && LibUsbAsyncReaderRegistry.siblingEventLoopsLive(
                                 false, leaveNrvStreaming);
                         try {
                             if (pausedLoops) {
@@ -12879,6 +12889,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     /**
      * Stop the USB reader before a modal recording dialog. Returns false when
      * there is nothing to resume (not live, or acquisition already off).
+     * {@link #stopRecording} does not call this. Live cameras stay up until
+     * playback ({@link #beginFilePlaybackOpen}).
      */
     private boolean pauseLiveUsbForRecordingDialog() {
         if (getPlayMode() != PlayMode.LIVE && getPlayMode() != PlayMode.SEQUENCING) {
@@ -13020,20 +13032,12 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 // a single FlyEye window with File→Synchronize on skipped Save As
                 // (jAER-0.log 18:30:37).
                 //
-                // Stop USB before the warning dialog, not only before Save As.
-                // stopRecording runs on the EDT via invokeAndWait, so ViewLoop
-                // cannot swap the live frame while either dialog is open. On
-                // 2026-10-01 the warning stayed up overnight and the Prophesee
-                // reader allocated a 2,097,152-event frame nine seconds later.
+                // Live USB stays up through Save As. Pausing it stopped the DAVIS
+                // reader, and setPaused interrupted the other viewer's ViewLoop
+                // (InterruptedException while that loop was in invokeAndWait,
+                // 14:24:18). Acquisition stops only when playback starts
+                // ({@link #beginFilePlaybackOpen}).
                 final boolean showStopWarning = autoStopMessage != null && !vcrSession;
-                final boolean modalRecordingDialog = showStopWarning || confirmFilename || vcrSession;
-                final boolean wasPausedForRecordingDialog = isPaused();
-                final boolean pausedUsbForRecordingDialog = modalRecordingDialog
-                        && pauseLiveUsbForRecordingDialog();
-                if (modalRecordingDialog && !wasPausedForRecordingDialog) {
-                    setPaused(true);
-                }
-                try {
                 if (showStopWarning) {
                     JOptionPane.showMessageDialog(this, autoStopMessage, "Recording stopped",
                             JOptionPane.WARNING_MESSAGE);
@@ -13143,17 +13147,6 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     }
                     showVcrSessionFinishedDialog(recordingFile, fileInfo, vcrElapsedMs, autoStopMessage);
                     recordingVcrSession = null;
-                }
-                } finally {
-                    if (modalRecordingDialog && !wasPausedForRecordingDialog) {
-                        setPaused(false);
-                        synchronized (viewLoopPauseLock) {
-                            viewLoopPauseLock.notifyAll();
-                        }
-                    }
-                    if (pausedUsbForRecordingDialog) {
-                        resumeLiveUsbAfterRecordingDialog();
-                    }
                 }
 
             if ((retValue == JFileChooser.APPROVE_OPTION) && isRecordingPlaybackImmediatelyEnabled()) {
@@ -15623,6 +15616,12 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         } else {
             try {
                 SwingUtilities.invokeAndWait(stop);
+            } catch (InterruptedException e) {
+                // setPaused used to interrupt this ViewLoop while it waited here.
+                // The EDT runnable may still be in the dialog. Do not log a severe
+                // failure, and do not start a second stop.
+                Thread.currentThread().interrupt();
+                log.info("recording stop wait interrupted; dialog still owns the stop");
             } catch (Exception e) {
                 log.log(Level.SEVERE, "Exception stopping recording: " + e.toString(), e);
             }

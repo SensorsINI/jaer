@@ -56,13 +56,18 @@ public class Aedat4FileOutputStream implements Closeable {
      */
     static final long EVENT_PACKET_INTERVAL_US = 100_000L;
     /**
-     * Backward step that ends the open event row. A timestamp reset (key {@code 0},
-     * or the clock zeroed just as recording starts) must not share a packet with
-     * the previous clock: FileDataTable min/max would smear those events across
-     * the gap and the playback thumb would race through it.
-     * 32-bit wraps are already unwrapped in {@link #toUnixUs(int)} before this.
+     * Backward step that ends the open event row. A timestamp reset (the clock
+     * zeroed just as recording starts) must not share a packet with the previous
+     * clock: FileDataTable min/max would smear those events across the gap and
+     * the playback thumb would race through it.
+     * <p>
+     * DAVIS readout is not strictly monotonic. A live NRV+DAVIS recording showed
+     * backward steps of 1–32 ms on almost every packet. A 1 ms threshold treated
+     * each of those as a reset, dropped the open row, and logged thousands of
+     * warnings. A real reset jumps by seconds. This matches the reader's 1 s
+     * packet-end clamp. 32-bit wraps are already unwrapped in {@link #toUnixUs(int)}.
      */
-    static final long TIMESTAMP_BACKWARD_BREAK_US = 1_000L;
+    static final long TIMESTAMP_BACKWARD_BREAK_US = 1_000_000L;
     /**
      * One polarity row is closed early at this many events so a bright 100 ms
      * slice cannot grow a single FlatBuffer without bound. Playback reads at
