@@ -61,6 +61,8 @@ tool in IDLE. It is not a generic configuration-file loader for other devices.
 If the chip also has its own configuration, its usual window remains available.
 SEQUENCER is not implemented: the current FPGA protocol does not report when
 the output FIFO and AER handshake have finished.
+Changes to the OKAERTool USB block size during MONITOR are stored for the next
+MONITOR start; USB Tuning shows both requested and active values.
 
 `buildInterfaceList()` walks every factory. It is expensive. The Interface menu
 uses `getCachedNumInterfacesAvailable()` / `getInterface(n)` on the **last

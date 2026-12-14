@@ -164,13 +164,13 @@ public class PhaseLockDisplayMethod extends DisplayMethod implements DisplayMeth
 
 			for (Object o : ae) {
 				TypedEvent ev = (TypedEvent) o;
-                                int addr = ev.x;
+                                int addr = NAS128Stereo.displayChannel(ev.address);
                                 int pol = ev.address&0x0001 ;
                                 if(eventPolarity[addr] != pol){
 
                                     gl.glColor3fv(getSelColor(ev.address), 0);
                                     z = (float) (ev.timestamp-t0) / dt; // z goes from 0 (oldest) to 1 (youngest)
-                                    gl.glRectf(z,ev.x,z+rasterWidth,ev.x+1); // taps increse upwards
+                                    gl.glRectf(z,addr,z+rasterWidth,addr+1); // taps increse upwards
                                 }
                                 eventPolarity[addr] = pol;
 			}

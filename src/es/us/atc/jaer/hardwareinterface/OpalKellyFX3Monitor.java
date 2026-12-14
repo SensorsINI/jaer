@@ -60,6 +60,7 @@ import net.sf.jaer.aemonitor.AEPacketRawPool;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 import net.sf.jaer.hardwareinterface.usb.ReaderBufferControl;
+import net.sf.jaer.hardwareinterface.usb.UsbAsyncBulkReaderLifecycle;
 
 /**
  * Monitor-only interface to the OKAERTool AER tool running on an Opal Kelly USB 3.0 board.
@@ -151,7 +152,7 @@ public class OpalKellyFX3Monitor implements AEMonitorInterface, PnPNotifyInterfa
     public final PropertyChangeEvent NEW_EVENTS_PROPERTY_CHANGE = new PropertyChangeEvent(this, "NewEvents", null, null);
 
     private int aeBufferSize; // Must be a multiple of usbBlockSize
-    private int usbBlockSize;
+    private volatile int usbBlockSize;
     private volatile int inputsMask;
     private volatile OperationMode operationMode = OperationMode.IDLE;
 
@@ -159,7 +160,7 @@ public class OpalKellyFX3Monitor implements AEMonitorInterface, PnPNotifyInterfa
         IDLE, MONITOR, PASS
     }
 
-    protected AEOpalKellyReader AEReader;
+    protected volatile AEOpalKellyReader AEReader;
     /** Accumulated timestamp wrap offset in FPGA ticks; only touched by the reader thread. */
     private long globalTicks;
 
@@ -195,20 +196,19 @@ public class OpalKellyFX3Monitor implements AEMonitorInterface, PnPNotifyInterfa
 
     @Override
     public AEPacketRaw acquireAvailableEventsFromDriver() throws HardwareInterfaceException {
-        if (isEventAcquisitionEnabled()) {
-            this.overrunOccuredFlag = false;
-            // get the 'active' buffer for events (the one that has just been written by the hardware thread)
-            synchronized (aePacketRawPool) {
-                if (!eventAcquisitionEnabled) {
-                    return lastEventsAcquired;
-                }
-                aePacketRawPool.swap();
-                this.lastEventsAcquired = aePacketRawPool.readBuffer();
+        synchronized (aePacketRawPool) {
+            if (!eventAcquisitionEnabled) {
+                lastEventsAcquired = new AEPacketRaw();
+                estimatedEventRate = 0;
+                return lastEventsAcquired;
             }
-            computeEstimatedEventRate(lastEventsAcquired);
-            if (lastEventsAcquired.getNumEvents() != 0) {
-                support.firePropertyChange(NEW_EVENTS_PROPERTY_CHANGE); // call listeners
-            }
+            aePacketRawPool.swap();
+            this.lastEventsAcquired = aePacketRawPool.readBuffer();
+            this.overrunOccuredFlag = lastEventsAcquired.overrunOccuredFlag;
+        }
+        computeEstimatedEventRate(lastEventsAcquired);
+        if (lastEventsAcquired.getNumEvents() != 0) {
+            support.firePropertyChange(NEW_EVENTS_PROPERTY_CHANGE); // call listeners
         }
         return this.lastEventsAcquired;
     }
@@ -467,7 +467,9 @@ public class OpalKellyFX3Monitor implements AEMonitorInterface, PnPNotifyInterfa
 
     private void stopCapture() throws HardwareInterfaceException {
         synchronized (aePacketRawPool) {
-            eventAcquisitionEnabled = false;
+            synchronized (aePacketRawPool) {
+                eventAcquisitionEnabled = false;
+            }
             lastEventsAcquired = new AEPacketRaw();
         }
         AEOpalKellyReader reader = AEReader;
@@ -837,12 +839,34 @@ public class OpalKellyFX3Monitor implements AEMonitorInterface, PnPNotifyInterfa
     }
 
     @Override
+    public int getActiveFifoSize() {
+        AEOpalKellyReader reader = AEReader;
+        return eventAcquisitionEnabled && reader != null ? reader.blockSize : usbBlockSize;
+    }
+
+    @Override
+    public UsbAsyncBulkReaderLifecycle.Status getUsbBufferConfigStatus() {
+        int requested = getFifoSize();
+        int active = getActiveFifoSize();
+        boolean pending = eventAcquisitionEnabled && requested != active;
+        return new UsbAsyncBulkReaderLifecycle.Status(
+                !eventAcquisitionEnabled || pending ? UsbAsyncBulkReaderLifecycle.Phase.STORED_FOR_NEXT_START
+                        : UsbAsyncBulkReaderLifecycle.Phase.ACTIVE,
+                new UsbAsyncBulkReaderLifecycle.Config(requested, NUM_USB_PIPES),
+                new UsbAsyncBulkReaderLifecycle.Config(active, NUM_USB_PIPES), 0,
+                pending ? "Restart MONITOR to apply" : null);
+    }
+
+    @Override
     public void setFifoSize(int fifoSize) {
         int size = Math.max(MIN_USBBLOCKSIZE, Math.min(MAX_USBBLOCKSIZE, fifoSize));
         if (size != fifoSize) {
             LOG.log(Level.WARNING, "USB block size {0} out of range [{1}, {2}], using {3}", new Object[]{fifoSize, MIN_USBBLOCKSIZE, MAX_USBBLOCKSIZE, size});
         }
         usbBlockSize = size;
+        if (eventAcquisitionEnabled && getActiveFifoSize() != size) {
+            LOG.info("USB block size stored for next MONITOR start; current capture keeps its active size");
+        }
         if (aeBufferSize % usbBlockSize != 0) {
             aeBufferSize = alignToBlock(aeBufferSize);
             LOG.log(Level.INFO, "Transfer length adjusted to {0} to be a multiple of the USB block size", aeBufferSize);
@@ -908,7 +932,9 @@ public class OpalKellyFX3Monitor implements AEMonitorInterface, PnPNotifyInterfa
                     if (running) {
                         LOG.log(Level.SEVERE, "OKAERTool USB read timeout with inputs {0}: switching to IDLE. "
                                 + "Select the OKAERTool interface again and reprogram the FPGA with the .bit file.", captureInputsMask);
-                        eventAcquisitionEnabled = false;
+                        synchronized (aePacketRawPool) {
+                            eventAcquisitionEnabled = false;
+                        }
                         operationMode = OperationMode.IDLE;
                         try {
                             writeWire(INWIRE_COMMAND_ENDPOINT, COMMAND_IDLE);
@@ -949,10 +975,6 @@ public class OpalKellyFX3Monitor implements AEMonitorInterface, PnPNotifyInterfa
             synchronized (aePacketRawPool) {
                 AEPacketRaw buffer = aePacketRawPool.writeBuffer();
                 int n = buffer.getNumEvents();
-                // Grow instead of dropping: the viewer may take longer than the buffer fill time at high event rates
-                if (n + words.remaining() / 2 > buffer.getCapacity()) {
-                    buffer.ensureCapacity(Math.max(2 * buffer.getCapacity(), n + words.remaining() / 2));
-                }
                 int[] addresses = buffer.getAddresses();
                 int[] timestamps = buffer.getTimestamps();
                 buffer.lastCaptureIndex = n;
@@ -973,7 +995,8 @@ public class OpalKellyFX3Monitor implements AEMonitorInterface, PnPNotifyInterfa
                     }
                     long ticks = globalTicks + (ts & 0xFFFFFFFFL);
                     addresses[n] = multiPort ? addr : (addr & ADDRESS_MASK);
-                    timestamps[n] = (int) (ticks * TICK_US_CLK_FPGA);
+                    // Convert through long so the 32-bit microsecond timestamp wraps instead of saturating.
+                    timestamps[n] = (int) (long) (ticks * TICK_US_CLK_FPGA);
                     n++;
                 }
                 buffer.setNumEvents(n);

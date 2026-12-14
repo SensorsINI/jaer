@@ -140,7 +140,8 @@ public class CochleaGramNASDisplayMethod extends DisplayMethod implements Displa
 				//            CochleaGramDisplayMethod.typeColor(gl, ev.type);
 				//            if(ev.type==0) gl.glColor4f(1,0,0,alpha); else gl.glColor4f(0,1,0,alpha); // red right
 				z = (float) (ev.timestamp-t0) / dt; // z goes from 0 (oldest) to 1 (youngest)
-				gl.glRectf(z,ev.x,z+rasterWidth,ev.x+1); // taps increse upwards
+				int channel = NAS128Stereo.displayChannel(ev.address);
+				gl.glRectf(z,channel,z+rasterWidth,channel+1); // taps increse upwards
 			}
 		} catch (ClassCastException e) {
 			log.warning("while rendering events caught " + e + ", some filter is casting events to BasicEvent?");

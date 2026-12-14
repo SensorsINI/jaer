@@ -26,21 +26,17 @@ import net.sf.jaer.graphics.AEChipRenderer;
 import ch.unizh.ini.jaer.projects.cochsoundloc.ITDFilter;
 
 /**
- * For Shih-Chii's AMS cochlea with binaraul 64 stage cochlea each tap with 8 ganglion cells, 4 of LPF type and 4 of BPF
- * type.
- * The bits in the raw address and the histogram display are arranged as shown in the following sketch. This class
- * doesn't define the bias generator
- * so that it can be used when another besides the on-chip source supplies the bias voltages or inputs to the on-chip
- * bias generator.
- * <p>
- * <img src="doc-files/cochleaAMSSketch.jpg" />
- * </p>
+ * Stereo NAS with 64 channels per ear. Events carry an ear, channel and spike polarity.
  *
  * @author tobi
  */
 public class NAS128Stereo extends CochleaChip {
 
-	/** Creates a new instance of Tmpdiff128 */
+	static int displayChannel(int address) {
+		return (address & 0xfe) >>> 1;
+	}
+
+	/** Creates a stereo NAS chip. */
 	public NAS128Stereo() {
 		setName("NAS128Stereo");
 		setSizeX(128);
@@ -83,67 +79,9 @@ public class NAS128Stereo extends CochleaChip {
 	}
 
 	/**
-	 * Extract cochlea events. The event class returned by the extractor is CochleaAMSEvent.
-	 * The address are mapped as follows
-	 *
-	 * <pre>
-	 * TX0 - AE0
-	 * TX1 - AE1
-	 * ...
-	 * TX7 - AE7
-	 * TY0 - AE8
-	 * TY1 - AE9
-	 * AE15:10 are unused and are unconnected - they should be masked out in software.
-	 * </pre>
-	 *
-	 * <table border="1px">
-	 * <tr>
-	 * <td>15
-	 * <td>14
-	 * <td>13
-	 * <td>12
-	 * <td>11
-	 * <td>10
-	 * <td>9
-	 * <td>8
-	 * <td>7
-	 * <td>6
-	 * <td>5
-	 * <td>4
-	 * <td>3
-	 * <td>2
-	 * <td>1
-	 * <td>0
-	 * <tr>
-	 * <td>x
-	 * <td>x
-	 * <td>x
-	 * <td>x
-	 * <td>x
-	 * <td>x
-	 * <td>TH1
-	 * <td>TH0
-	 * <td>CH5
-	 * <td>CH4
-	 * <td>CH3
-	 * <td>CH2
-	 * <td>CH1
-	 * <td>CH0
-	 * <td>EAR
-	 * <td>LPFBPF
-	 * </table>
-	 * <ul>
-	 * <li>
-	 * TH1:0 are the ganglion cell. TH1:0=00 is the one biased with Vth1, TH1:0=01 is biased with Vth2, etc. TH1:0=11 is
-	 * biased with Vth4. Vth1 and Vth4 are external voltage biaes.
-	 * <li>
-	 * CH5:0 are the channel address. 0 is the base (input) responsive to high frequencies. 63 is the apex responding to
-	 * low frequencies.
-	 * <li>
-	 * EAR is the binaural ear. EAR=0 is left ear, EAR=1 is right ear.
-	 * <li>
-	 * LPFBPF is the ganglion cell type. LPFBPF=1 is a low-pass neuron, LPFBPF=1 is a bandpass neuron.
-	 * </ul>
+	 * Decodes the low eight address bits: bit 7 is the ear (0 left, 1 right),
+	 * bits 6:1 are the channel within the ear, and bit 0 is spike polarity.
+	 * OKAERTool input-port bits, when present, remain in the raw address.
 	 */
 	public class Extractor extends TypedEventExtractor implements java.io.Serializable {
 
@@ -192,8 +130,12 @@ public class NAS128Stereo extends CochleaChip {
 
 			int skipBy = 1, incEach = 0, j = 0;
 			if (isSubSamplingEnabled()) {
-				skipBy = n / getSubsampleThresholdEventCount();
-				incEach = getSubsampleThresholdEventCount() / (n % getSubsampleThresholdEventCount());
+				int threshold = getSubsampleThresholdEventCount();
+				skipBy = n / threshold;
+				int remainder = n % threshold;
+				if (skipBy > 0 && remainder > 0) {
+					incEach = threshold / remainder;
+				}
 			}
 			if (skipBy == 0) {
 				incEach = 0;
@@ -234,12 +176,12 @@ public class NAS128Stereo extends CochleaChip {
 		 */
 		@Override
 		public short getXFromAddress(int addr) {
-			short tap = (short) (((addr & 0xfe) >>> 1)); // addr&(1111 1100) >>2, 6 bits, max 63, min 0
+			short tap = (short) ((addr & 0x7e) >>> 1);
 			return tap;
 		}
 
 		/**
-		 * Overrides default extract to define type of event the same as the Y address.
+		 * Encodes the ear in the type bit used by CochleaAMSEvent.
 		 *
 		 * @param addr
 		 *            the raw address.
@@ -248,7 +190,7 @@ public class NAS128Stereo extends CochleaChip {
 		@Override
 		public byte getTypeFromAddress(int addr) {
 
-			return (byte)((addr&0x01)<<2);
+			return (byte) ((addr & 0x80) >>> 5);
 		}
 
 		/**

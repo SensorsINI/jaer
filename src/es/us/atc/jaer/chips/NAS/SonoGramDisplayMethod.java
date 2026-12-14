@@ -139,18 +139,7 @@ public class SonoGramDisplayMethod extends DisplayMethod implements DisplayMetho
 			return;
 		}
 		int n = ae.getSize();
-		int t0 = ae.getFirstTimestamp();
-		int dt = (ae.getLastTimestamp() - t0) + 1;
-
-                eventHistogram = new float[(int)xs][chip.getSizeX()];
-                float tsScale = (float) xs / (float)dt;
-
-                for(Object o: ae){
-                    float currentY;
-                    TypedEvent ev = (TypedEvent) o;
-                    currentY = ((float)(ev.timestamp-t0))*tsScale;
-                    eventHistogram[(int)currentY][ev.address/2]++;
-                }
+                eventHistogram = buildHistogram(ae, (int) xs, chip.getSizeX());
                 float contrastLevel = 4;
                 for(int i=0;i<xs;i++){
                     for (int j=0; j<chip.getSizeX();j++){
@@ -224,6 +213,26 @@ public class SonoGramDisplayMethod extends DisplayMethod implements DisplayMetho
 
 		getChipCanvas().checkGLError(gl, glu, "after CochleaGramDisplayMethod");
 
+	}
+
+	static float[][] buildHistogram(EventPacket<?> events, int width, int channels) {
+		float[][] histogram = new float[width][channels];
+		if (width == 0 || events.isEmpty()) {
+			return histogram;
+		}
+		int t0 = events.getFirstTimestamp();
+		long dt = (long) events.getLastTimestamp() - t0;
+		dt += dt < 0 ? -1 : 1;
+		double tsScale = width / (double) dt;
+		for (Object o : events) {
+			TypedEvent ev = (TypedEvent) o;
+			int bin = (int) (((long) ev.timestamp - t0) * tsScale);
+			int channel = NAS128Stereo.displayChannel(ev.address);
+			if (bin >= 0 && bin < width && channel < channels) {
+				histogram[bin][channel]++;
+			}
+		}
+		return histogram;
 	}
 
 	private float sc = 1.0f;
