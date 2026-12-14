@@ -3,6 +3,7 @@ package prophesee.chip;
 import java.io.Serializable;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.Help;
 import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.UsbDevice;
@@ -23,19 +24,28 @@ import ch.unizh.ini.jaer.chip.EventOnlyChipDisplay;
 import ch.unizh.ini.jaer.chip.retina.AETemporalConstastRetina;
 
 /**
- * Prophesee EVK4 HD with Sony IMX636 (1280x720) over Cypress USB3, EVT3 events.
- * Also used for the EVK4-compatible Century Arks SilkyEvCam HD and HD Lite.
+ * One AEChip for the Sony IMX636 cameras that share the EVK4 protocol:
+ * Prophesee EVK4 HD, Century Arks SilkyEvCam HD, and SilkyEvCam HD Lite.
  *
  * @see https://www.prophesee.ai/
  */
-@Description("Prophesee EVK4 HD Sony IMX636 1280x720; 5um pitch with Sony pure DVS chip; EVT3 events")
+@Description("Sony IMX636 1280x720; 5um pitch; EVT3. This AEChip covers Prophesee EVK4 HD, SilkyEvCam HD, and SilkyEvCam HD Lite.")
+@Help("""
+<html>
+One AEChip, <code>PropheseeIMX636HD</code>, covers every matching camera:
+Prophesee EVK4 HD (<code>04b4:00f5</code>),
+SilkyEvCam HD (<code>31f7:0003</code>),
+and SilkyEvCam HD Lite (<code>31f7:0004</code>).
+SilkyEvCam VGA (<code>31f7:0002</code>) is a different sensor and is not this chip.
+</html>
+""")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
 @UsbDevices({
     @UsbDevice(vid = PropheseeHardwareInterface.VID, pid = PropheseeHardwareInterface.PID_EVK4_HD),
     @UsbDevice(vid = PropheseeHardwareInterface.VID_CENTURYARKS, pid = PropheseeHardwareInterface.PID_SILKYEVCAM_HD),
     @UsbDevice(vid = PropheseeHardwareInterface.VID_CENTURYARKS, pid = PropheseeHardwareInterface.PID_SILKYEVCAM_HD_LITE)
 })
-@SensorProduct(manufacturer = "Prophesee", model = "EVK4 HD")
+@SensorProduct(manufacturer = "Prophesee/SilkyCam", model = "EVK4 HD")
 public class PropheseeIMX636HD extends AETemporalConstastRetina implements Serializable {
 
     @Override

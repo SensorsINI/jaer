@@ -28,7 +28,7 @@ public final class SensorMenuLabelDemo {
         expect(DAVIS240C.class, "iniVation:DAVIS240C");
         expect(DVS128.class, "inilabs:DVS128");
         expect(DVXplorerMicro.class, "iniVation:DVXplorer Micro");
-        expect(PropheseeIMX636HD.class, "Prophesee:EVK4 HD");
+        expect(PropheseeIMX636HD.class, "Prophesee/SilkyCam:EVK4 HD");
         expect(NRVS5KRC1S.class, "NRV:DELTA01/DELTA10");
         expect(FlyEye.class, "FlyEye");
         expect(FlyBox2Cam.class, "FlyBox2Cam");

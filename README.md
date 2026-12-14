@@ -121,7 +121,7 @@ Live USB cameras selectable in the AEViewer **AEChip** menu. Live USB operation 
 
 **Camera comparison** (array, pixel pitch, active area, outputs, USB, chip class, status): **[event-camera-comparison-table.md](docs/event-camera-comparison-table.md)**.
 
-That table covers DAVIS346 (red, color, blue), DAVIS240C, DVXplorer / Mini / Micro, DVS128, Prophesee EVK4 HD, NRV DELTA01 / DELTA10, experimental CDAVIS and SciDVS, playback-only viewers, and the silicon cochleas. File playback for many more sensors is listed in [`docs/README-file-formats.md`](docs/README-file-formats.md).
+That table covers DAVIS346 (red, color, blue), DAVIS240C, DVXplorer / Mini / Micro, DVS128, Prophesee EVK4 HD, Century Arks SilkyEvCam HD / HD Lite (same chip as EVK4 HD), NRV DELTA01 / DELTA10, experimental CDAVIS and SciDVS, playback-only viewers, and the silicon cochleas. File playback for many more sensors is listed in [`docs/README-file-formats.md`](docs/README-file-formats.md).
 
 Hardware docs in Help → Manufacturers: iniVation cameras, Prophesee sensors, NRV cameras, and the iniVation Flashy reflashing guide.
 USB enumeration, the Interface menu, EDT rules, and per-camera libusb quirks: [`docs/README-usb.md`](docs/README-usb.md).

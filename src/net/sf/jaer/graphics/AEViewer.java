@@ -144,6 +144,7 @@ import javax.swing.AbstractButton;
 import javax.swing.Action;
 import javax.swing.KeyStroke;
 import net.sf.jaer.Description;
+import net.sf.jaer.Help;
 import net.sf.jaer.JAERViewer;
 import net.sf.jaer.JaerConstants;
 import net.sf.jaer.Welcome;
@@ -1360,8 +1361,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             manufacturersMenu.setToolTipText("Hardware documentation from camera manufacturers");
             manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_URL_INIVATION_CAMERAS, "Inivation Cameras",
                     "iniVation hardware product guides (DVXplorer, DAVIS, sync, connectors)"));
-            manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_URL_PROPHESEE_CAMERAS, "Prophesee cameras",
-                    "Prophesee / Sony event sensor technical docs (IMX636, GenX320)"));
+            manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_URL_PROPHESEE_CAMERAS, "Prophesee / SilkyCam cameras",
+                    "One Sensor chip (Prophesee/SilkyCam:EVK4 HD) covers Prophesee EVK4 HD, SilkyEvCam HD, and SilkyEvCam HD Lite. Opens Prophesee sensor docs."));
             manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_URL_NRV_CAMERAS, "NRV cameras",
                     "NRV DELTA / RC1S technical documentation (SDK, event format, products)"));
             manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_USER_GUIDE_URL_FLASHY, "Inivation Flashy reflashing guide",
@@ -2513,15 +2514,37 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
-     * Sensor item tooltip. When the label is manufacturer:model, the class
-     * name stays available here.
+     * Sensor item tooltip. {@link Description} is the short text. {@link Help}
+     * follows when the class has it. A manufacturer:model label also keeps the
+     * class name here.
      */
     private static String sensorMenuTooltip(Class<?> c) {
         String tip = descriptionTooltipForClass(c);
+        String help = helpTooltipFragment(c);
+        if (help != null) {
+            tip = appendHtml(tip, help);
+        }
         if (c == null || AEChip.sensorMenuLabel(c).equals(c.getSimpleName())) {
             return tip;
         }
-        String extra = "<br>" + c.getName();
+        return appendHtml(tip, c.getName());
+    }
+
+    /** Inner HTML of {@link Help} on {@code c}, or null when the class has none. */
+    private static String helpTooltipFragment(Class<?> c) {
+        String html = Help.Html.of(c);
+        if (html == null) {
+            return null;
+        }
+        String t = html.trim()
+                .replaceAll("(?i)</?html>", "")
+                .replaceAll("(?i)</?body>", "")
+                .trim();
+        return t.isEmpty() ? null : t;
+    }
+
+    private static String appendHtml(String tip, String fragment) {
+        String extra = "<br>" + fragment;
         String close = "</html>";
         if (tip.endsWith(close)) {
             return tip.substring(0, tip.length() - close.length()) + extra + close;
