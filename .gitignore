@@ -108,29 +108,22 @@ deviceSettings/olderSystemsAndExperimental/
 # Eclipse JDT language-server output (not Ant's build/classes)
 /.jdt-output/
 
+# Local source clips under release-notes/; published frames are webp.
+release-notes/**/*.mp4
+
 .cursor/plans/jaer3_60s_shot_list_6114896f.plan.md
-release-notes/3.2.0/roshambo-example.mp4
 .cursor/plans/*.plan.md
 .cursor/progress-reports/*.md
 images/supported-cameras.jpg
 images/supported-cameras.pdf
-release-notes/3.4.0/dvxplorer-micro-steadicam.mp4
 release-notes/3.4.0/dvxplorer-micro-steadicam.webp
 images/dvxplorer-micro.jpg
-release-notes/3.4.0/firenet.mp4
-release-notes/3.4.0/jaer-zoom-2026-08-28_11.17.56.mp4
 release-notes/3.4.0/jaer-zoom.webp
-release-notes/3.4.0/6-event-cams.mp4
-release-notes/3.4.0/8-cams-startup-cellphone-video.mp4
 release-notes/3.4.0/8-cams-startup.webp
-release-notes/3.4.0/8-event-cams-12pc-cpu-load.mp4
 release-notes/3.4.0/8-event-cams-12pc-cpu-load.webp
-release-notes/3.4.0/8-event-cams-startup.mp4
 release-notes/3.4.0/8-event-cams-startup.webp
 docs/Tobi_home_PC_USB Host_Controllers.md
-release-notes/3.4.0/recording-preview.mp4
 release-notes/3.4.0/recording-preview.webp
-release-notes/3.4.0/hotel-bar-activity-histogram.mp4
 release-notes/3.4.0/hotel-bar-activity-histogram.webp
 
 # Version overlay on splash (ant generate-splash). Source art is images/SplashScreen.png.
@@ -157,15 +150,9 @@ release-notes/3.4.0/hotel-bar-activity-histogram.webp
 !/sampleData/previews/
 !/sampleData/previews/*.webp
 !/sampleData/previews/offsets.txt
-release-notes/3.4.0/adapitive-render-skipping-speedup.mp4
-release-notes/3.4.0/adaptive-render-skipping.mp4
 release-notes/3.4.0/adaptive-render-skipping.webp
-release-notes/3.4.0/jaer3.mp4
-release-notes/3.5.0/event-frame-multicam.mp4
 release-notes/3.5.0/event-frame-multicam.webp
-release-notes/3.5.0/NRV+webcam-synchronized.mp4
 release-notes/3.5.0/NRV+webcam-synchronized.webp
-release-notes/3.5.2/jaer-startup-AOT.mp4
 release-notes/3.5.2/jaer-startup-AOT.webp
 
 # Baked by website/bake-latest.py at Pages deploy.
@@ -288,7 +275,6 @@ docs/user-guide/assets/media/image111.png
 docs/user-guide/assets/media/image112.png
 docs/user-guide/assets/media/image113.png
 docs/user-guide/assets/media/image114.png
-release-notes/3.6.1/search-actions.mp4
 jaer3.mp4
 deviceSettings/PropheseeIMX636HD/flies.xml
 deviceSettings/Davis346/davis346-imu-2k-dps.xml
