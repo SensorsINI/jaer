@@ -212,7 +212,11 @@ public final class SessionCameraOpenCoordinator {
             return true;
         }
         ViewerInterfaceBindingMap.Binding b = ViewerInterfaceBindingMap.get(v.getViewerInstanceIndex());
-        return b != null && "04b4:00f5".equals(b.vidPid());
+        if (b == null) {
+            return false;
+        }
+        final String vp = b.vidPid();
+        return "04b4:00f5".equals(vp) || "31f7:0003".equals(vp) || "31f7:0004".equals(vp);
     }
 
     /**

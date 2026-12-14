@@ -21,6 +21,7 @@ The [README](../README.md#device-hardware-support) keeps the photo and the links
 | **DVXplorer Micro** | [iniVation](https://inivation.com/) | Samsung S5K231Y | 640×480 | 9 µm | 5.76 × 4.32 mm | DVS, IMU | USB 3.0 (5 Gbps, CX3 MIPI, USB-C) | `DVXplorer` / `DVXplorerMicro` | Stable |
 | **DVS128** | [inilabs](https://inilabs.com/) / [SensorsINI](https://sensors.ini.ch) | Tmpdiff128 | 128×128 | 40 µm | 5.12 × 5.12 mm | DVS | USB 2.0 (480 Mbps, FX2) | `DVS128` | Stable |
 | **EVK4 HD** | [Prophesee](https://www.prophesee.ai/) | Sony IMX636 | 1280×720 | 5 µm | 6.40 × 3.60 mm | DVS (EVT3) | USB 3.0 (5 Gbps, Cypress) | `PropheseeIMX636HD` | Stable ([notes](../src/prophesee/README.md)) |
+| **SilkyEvCam HD** / **HD Lite** | [Century Arks](https://centuryarks.com/) | Sony IMX636 | 1280×720 | 5 µm | 6.40 × 3.60 mm | DVS (EVT3) | USB 3.0 (5 Gbps) | `PropheseeIMX636HD` | EVK4 driver; not yet tested on SilkyEvCam hardware ([notes](../src/prophesee/README.md#century-arks-silkyevcam)) |
 | **DELTA01** | [NRV](https://nrvcorp.github.io/docs/) | Samsung S5KRC1S | 960×720 | 9 µm | 8.64 × 6.48 mm | DVS | USB 3.0 (5 Gbps, CX3) | `NRVS5KRC1S` | Stable ([notes](../src/nrv/README.md)) |
 | **DELTA10** | [NRV](https://nrvcorp.github.io/docs/) | Samsung S5KRC1S | 960×720 | 9 µm | 8.64 × 6.48 mm | DVS | USB 3.2 Gen 2×2 (20 Gbps, FX20) | `NRVS5KRC1S` | Stable ([notes](../src/nrv/README.md)) |
 

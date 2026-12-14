@@ -141,7 +141,7 @@ The factories that write the registry:
 | `LibUsb3HardwareInterfaceFactory` | `152a:841a` DAVIS/SciDVS, `152a:841b` DAVIS FX2 PID, `152a:8419` DVXplorer, `152a:841c` Cochlea FX3 |
 | `LibUsbHardwareInterfaceFactory` | `152a:8400` DVS128, `152a:8700` Tmpdiff128, `152a:8406` CochleaAMS, `152a:8411` SiLabs PAER, … |
 | `NRVHardwareInterfaceFactory` | `04b4:00f0` FX20, `04b4:00f1` CX3 |
-| `PropheseeHardwareInterfaceFactory` | `04b4:00f5` EVK4 HD |
+| `PropheseeHardwareInterfaceFactory` | `04b4:00f5` EVK4 HD, `31f7:0003` SilkyEvCam HD, `31f7:0004` SilkyEvCam HD Lite |
 
 **Numeric constants** live on the HardwareInterface class (`DAViSFX3HardwareInterface.PID_FX3`,
 `PropheseeHardwareInterface.PID_EVK4_HD`, …). Factory `addDeviceToMap` calls
@@ -445,7 +445,11 @@ byte (`DEVICE_TYPE_CX3_MIPI = 4`). Classic SPI is not used on this type.
   SPI. Abort of a hung wrapper must not set `nullInterface` if the user
   already bound another camera. USB reset on close/open is off.
 
-### Prophesee EVK4 HD — VID:PID `04b4:00f5`
+### Prophesee EVK4 HD — VID:PID `04b4:00f5` (also SilkyEvCam HD `31f7:0003`, HD Lite `31f7:0004`)
+
+Century Arks SilkyEvCam HD / HD Lite are EVK4-compatible (same IMX636 and
+board protocol) and take the same path below; the session-restore EVK4-first
+rule also matches their remembered VID:PID.
 
 - No `LibUsb.getStringDescriptor` on open (serial comes from ISSD).
 - Interface menu lists every enumerated VID:PID; it does not claim. “Already

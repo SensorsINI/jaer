@@ -23,7 +23,9 @@ import net.sf.jaer.hardwareinterface.usb.UsbHardwareRegistry;
 import net.sf.jaer.hardwareinterface.usb.UsbIds;
 
 /**
- * Enumerates Prophesee EVK4 HD cameras (Cypress 0x04B4:0x00F5).
+ * Enumerates Prophesee EVK4 HD cameras (Cypress 0x04B4:0x00F5) and the
+ * EVK4-compatible Century Arks SilkyEvCam HD (0x31F7:0x0003) and HD Lite
+ * (0x31F7:0x0004).
  *
  * @see https://www.prophesee.ai/
  */
@@ -55,8 +57,9 @@ public class PropheseeHardwareInterfaceFactory implements HardwareInterfaceFacto
         }
 
         LibUsbHotplug.ensureStarted();
-        addDeviceToMap(PropheseeHardwareInterface.VID, PropheseeHardwareInterface.PID_EVK4_HD,
-                PropheseeHardwareInterface.class);
+        for (final short[] id : PropheseeHardwareInterface.SUPPORTED_USB_IDS) {
+            addDeviceToMap(id[0], id[1], PropheseeHardwareInterface.class);
+        }
         refreshCompatibleDevicesList();
     }
 
@@ -103,7 +106,8 @@ public class PropheseeHardwareInterfaceFactory implements HardwareInterfaceFacto
         final int numAvailable = compatibleDevicesList.size();
         if (n > numAvailable - 1) {
             if (numAvailable == 0) {
-                log.warning("No Prophesee EVK4 HD interfaces available (0x04B4:0x00F5)");
+                log.warning("No Prophesee EVK4 HD / SilkyEvCam HD interfaces available"
+                        + " (0x04B4:0x00F5, 0x31F7:0x0003, 0x31F7:0x0004)");
             } else {
                 log.warning("Requested Prophesee interface " + n + " but only " + numAvailable + " available");
             }

@@ -44,6 +44,10 @@ public final class WinUsbDriverHelp {
     /** Cypress VID used by Prophesee EVK4 and NRV cameras. */
     private static final short CYPRESS_VID = (short) 0x04B4;
     private static final short PROPHESEE_EVK4_PID = (short) 0x00F5;
+    /** Century Arks VID; SilkyEvCam HD 0x0003 and HD Lite 0x0004 are EVK4-compatible. */
+    private static final short CENTURYARKS_VID = (short) 0x31F7;
+    private static final short SILKYEVCAM_HD_PID = (short) 0x0003;
+    private static final short SILKYEVCAM_HD_LITE_PID = (short) 0x0004;
 
     private static final Logger log = Logger.getLogger("net.sf.jaer");
 
@@ -118,7 +122,8 @@ public final class WinUsbDriverHelp {
         final String vidPid = (vid != 0 || pid != 0)
                 ? String.format("%04x:%04x", vid & 0xffff, pid & 0xffff)
                 : "unknown";
-        final boolean propheseeEvk4 = vid == CYPRESS_VID && pid == PROPHESEE_EVK4_PID;
+        final boolean propheseeEvk4 = (vid == CYPRESS_VID && pid == PROPHESEE_EVK4_PID)
+                || (vid == CENTURYARKS_VID && (pid == SILKYEVCAM_HD_PID || pid == SILKYEVCAM_HD_LITE_PID));
 
         final StringBuilder html = new StringBuilder();
         html.append("jAER cannot open <b>").append(escape(typeName)).append("</b>");
@@ -135,7 +140,7 @@ public final class WinUsbDriverHelp {
         html.append(" Interface menu (or restart jAER).<br><br>");
 
         if (propheseeEvk4) {
-            html.append("For Prophesee EVK4 you can instead install Prophesee's ");
+            html.append("For Prophesee EVK4 / SilkyEvCam HD you can instead install Prophesee's ");
             html.append("<a href=\"").append(PROPHESEE_WDI_SIMPLE_URL).append("\">wdi-simple</a>");
             html.append(" WinUSB package (see ");
             html.append("<a href=\"").append(PROPHESEE_CAMERA_PLUGINS_URL)
@@ -236,6 +241,12 @@ public final class WinUsbDriverHelp {
         }
         if (vid == (CYPRESS_VID & 0xffff) && pid == (PROPHESEE_EVK4_PID & 0xffff)) {
             return "Prophesee EVK4 (" + name + ")";
+        }
+        if (vid == (CENTURYARKS_VID & 0xffff) && pid == (SILKYEVCAM_HD_PID & 0xffff)) {
+            return "SilkyEvCam HD (" + name + ")";
+        }
+        if (vid == (CENTURYARKS_VID & 0xffff) && pid == (SILKYEVCAM_HD_LITE_PID & 0xffff)) {
+            return "SilkyEvCam HD Lite (" + name + ")";
         }
         return name;
     }
