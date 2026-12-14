@@ -237,7 +237,8 @@ public class Biasgen implements BiasgenPreferences, Observer, BiasgenHardwareInt
     public void importPreferences(java.io.InputStream is) throws java.io.IOException, InvalidPreferencesFormatException, HardwareInterfaceException {
         log.info("importing preferences from InputStream=" + is + " to prefs=" + prefs);
         startBatchEdit();
-        Preferences.importPreferences(is);  // this uses the Preferences object to load all preferences from the input stream which an xml file
+        // files saved for a related chip class (e.g. SciDVS for SciDVSFX10) or with chip-name-prefixed keys are rewritten for this chip
+        Preferences.importPreferences(ChipPreferencesRetarget.retarget(is, chip));  // this uses the Preferences object to load all preferences from the input stream which an xml file
         
         loadPreferences();
         // the preference change listeners may not have been called by the time this endBatchEdit is called
