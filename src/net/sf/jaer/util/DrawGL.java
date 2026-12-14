@@ -5,6 +5,8 @@
  */
 package net.sf.jaer.util;
 
+import com.jogamp.nativewindow.NativeSurface;
+import com.jogamp.nativewindow.ScalableSurface;
 import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
 import com.jogamp.opengl.GLAutoDrawable;
@@ -509,6 +511,37 @@ public final class DrawGL {
     private static final Map<Integer, Float> cachedAtlasLineHeights = new HashMap<>();
     /** Smallest chip-pixel font size {@link #drawString} will draw. */
     public static final float MIN_FONT_SIZE = 0.5f;
+
+    /**
+     * X scale that JOGL {@link TextRenderer} multiplies into the Font point
+     * size ({@code ScalableSurface.getCurrentSurfaceScale}). Typically 1.5–2
+     * on HiDPI macOS and Windows, and 1 on X11. Call on the GL thread.
+     *
+     * @return the surface x scale when it is in {@code [0.25, 8]}; otherwise 1
+     *         (no current context, not a scalable surface, or any
+     *         {@link RuntimeException})
+     */
+    public static float textRendererSurfaceScale() {
+        try {
+            GLContext ctx = GLContext.getCurrent();
+            if (ctx == null) {
+                return 1f;
+            }
+            NativeSurface surface = ctx.getGLDrawable().getNativeSurface();
+            if (surface instanceof ScalableSurface scalable) {
+                float[] scale = scalable.getCurrentSurfaceScale(new float[2]);
+                if (scale != null && scale.length > 0) {
+                    float s = scale[0];
+                    if (s >= 0.25f && s <= 8f) {
+                        return s;
+                    }
+                }
+            }
+        } catch (RuntimeException ex) {
+            return 1f;
+        }
+        return 1f;
+    }
 
     /**
      * Atlas size for {@code TextRenderer}'s Font. Chip-pixel size is

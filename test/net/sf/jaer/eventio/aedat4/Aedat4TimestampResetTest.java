@@ -54,6 +54,34 @@ public class Aedat4TimestampResetTest {
         }
     }
 
+    /**
+     * DAVIS readout steps backward by milliseconds without a clock reset.
+     * Those events stay in the file. A 1 ms threshold used to drop the open row.
+     */
+    @Test
+    public void smallBackwardStepIsNotAReset() throws Exception {
+        File file = File.createTempFile("jaer-ts-jitter", ".aedat4");
+        DVS128 chip = new DVS128();
+        // 40 ms, then 30 ms backward, then forward again. All inside one 100 ms row.
+        int[] ts = {0, 10_000, 40_000, 10_000, 50_000, 80_000};
+        try {
+            try (Aedat4FileOutputStream out = new Aedat4FileOutputStream(
+                    file, chip, CompressionType.NONE, BASE_US)) {
+                out.writeBundle(bundle(ts));
+            }
+            Aedat4FileInputStream in = new Aedat4FileInputStream(file, chip);
+            try {
+                assertEquals(ts.length, in.size());
+                assertTrue(in.getDurationUsLong() < Aedat4FileOutputStream.TIMESTAMP_BACKWARD_BREAK_US);
+                assertTrue(in.getDurationUsLong() >= 80_000L);
+            } finally {
+                in.close();
+            }
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
     @Test
     public void resetAfterACommittedPacketClosesTheOpenRow() throws Exception {
         File file = File.createTempFile("jaer-ts-reset-flush", ".aedat4");

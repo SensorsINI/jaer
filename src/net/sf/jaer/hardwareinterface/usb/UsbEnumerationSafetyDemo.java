@@ -922,14 +922,16 @@ public final class UsbEnumerationSafetyDemo {
                 "private void showUsbLinkOverlayAfterOpen()");
         require(aeViewerOpen.contains("pauseSiblingEventAcquisition(leaveNrvStreaming)"),
                 "exclusive USB open pauses sibling USB AEReaders (WinUSB bulk/SPI timeout)");
-        require(aeViewerOpen.contains("leaveNrvStreaming = opening instanceof PropheseeHardwareInterface"),
-                "EVK4 open leaves NRV streaming and does not write MODE_SELECT");
+        require(aeViewerOpen.contains("leaveNrvStreaming = true"),
+                "camera open leaves NRV streaming and does not write MODE_SELECT");
+        require(aeViewerOpen.contains("pauseOtherLiveReaders"),
+                "Linux open does not pause other live cameras; Windows WinUSB still may");
         String pauseSiblings = methodBody(Paths.get("src", "net", "sf", "jaer", "graphics",
                 "AEViewer.java"),
                 "private java.util.List<AEMonitorInterface> pauseSiblingEventAcquisition(boolean leaveNrvStreaming) {",
                 "private void resumeSiblingEventAcquisition(");
-        require(pauseSiblings.contains("leaving NRV streaming during EVK4 open"),
-                "NRV sibling is not stopped for an EVK4 open");
+        require(pauseSiblings.contains("leaving NRV streaming (no MODE_SELECT)"),
+                "NRV sibling is not stopped when another camera opens");
         require(pauseSiblings.contains("instanceof NRVHardwareInterface"),
                 "the EVK4 pause skip is the NRV interface, not every sibling");
         require(aeViewerOpen.contains("LibUsbAsyncReaderRegistry.beginPauseEventLoops()"),

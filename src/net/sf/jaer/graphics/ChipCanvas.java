@@ -675,6 +675,10 @@ public class ChipCanvas implements GLEventListener, Observer {
 
     /** Semi-transparent red for the Recording overlay. */
     private static final Color RECORDING_OVERLAY_COLOR = new Color(1f, 0.12f, 0.12f, 0.55f);
+    /** Minimum on-screen height of the recording title, in AWT pixels. */
+    private static final float RECORDING_TITLE_MIN_SCREEN_PX = 20f;
+    /** Minimum on-screen height of recording detail lines, in AWT pixels. */
+    private static final float RECORDING_DETAIL_MIN_SCREEN_PX = 16f;
     /** Solid red for the frozen-timestamp warning. */
     private static final Color FROZEN_TIMESTAMP_OVERLAY_COLOR = new Color(1f, 0.05f, 0.05f, 1f);
     /** Blink period while timestamps stay frozen: on, then off. */
@@ -746,13 +750,23 @@ public class ChipCanvas implements GLEventListener, Observer {
             // Title ("Recording") and details (elapsed, VCR, disk, ARS) are two
             // sizes: details start at 75% of the title, then both shrink independently
             // so the longest line of that group still fits in 70% of chip width.
+            // JOGL then multiplies by the surface scale (1 on X11), so lift each
+            // size to an AWT-pixel floor and let a long line shrink to 92% of
+            // the unzoomed clip. Detail never exceeds the title.
             float fontsize = overlayFontSize(7);
             fontsize = DrawGL.fontSizeToFitWidth(fontsize, new String[]{recordingLine}, maxW);
+            fontsize = raiseRecordingFontToScreenFloor(fontsize, RECORDING_TITLE_MIN_SCREEN_PX,
+                    new String[]{recordingLine});
             float limitFontsize = Math.max(DrawGL.MIN_FONT_SIZE, fontsize * 0.75f);
             String[] detailLines = new String[1 + limitLines.length];
             detailLines[0] = applyFiltersLine;
             System.arraycopy(limitLines, 0, detailLines, 1, limitLines.length);
             limitFontsize = DrawGL.fontSizeToFitWidth(limitFontsize, detailLines, maxW);
+            limitFontsize = raiseRecordingFontToScreenFloor(limitFontsize, RECORDING_DETAIL_MIN_SCREEN_PX,
+                    detailLines);
+            if (limitFontsize > fontsize) {
+                limitFontsize = fontsize;
+            }
             // Title→first detail uses title size; later rows use the smaller detail size.
             float lineSpace = fontsize * 1.6f;
             float detailLineSpace = limitFontsize * 1.6f;
@@ -776,6 +790,45 @@ public class ChipCanvas implements GLEventListener, Observer {
         } catch (GLException e) {
             log.log(Level.FINE, "recording overlay: {0}", e.toString());
         }
+    }
+
+    /**
+     * Chip-pixel font whose drawn height is {@code minScreenPx} AWT pixels.
+     * Drawn height is {@code chipFont * surfaceScale * unzoomedScale}. A
+     * surface scale outside {@code [0.25, 8]} is treated as 1. An unzoomed
+     * scale below {@code 1e-3} is treated as 1.
+     */
+    private static float chipFontForMinScreenPixels(float minScreenPx, float surfaceScale, float unzoomedScale) {
+        float surface = (surfaceScale >= 0.25f && surfaceScale <= 8f) ? surfaceScale : 1f;
+        float view = unzoomedScale < 1e-3f ? 1f : unzoomedScale;
+        return minScreenPx / (surface * view);
+    }
+
+    /**
+     * Lift a recording-overlay font to at least {@code minScreenPx} AWT pixels
+     * on the unzoomed view. A size already that tall is returned unchanged.
+     * A raised size is then fit to 92% of the unzoomed clip; a line that does
+     * not fit may shrink.
+     */
+    private float raiseRecordingFontToScreenFloor(float fontSize, float minScreenPx, String[] lines) {
+        Zoom.ClipArea clip = getClipArea();
+        float view = clip != null ? clip.getUnzoomedScale() : 0f;
+        if (view < 1e-3f) {
+            view = getScale();
+        }
+        float minChip = chipFontForMinScreenPixels(minScreenPx, DrawGL.textRendererSurfaceScale(), view);
+        if (fontSize >= minChip) {
+            return fontSize;
+        }
+        float viewW;
+        if (glCanvas != null && glCanvas.getWidth() > 0 && view >= 1e-3f) {
+            viewW = glCanvas.getWidth() / view;
+        } else if (clip != null && clip.getWidth() > 1e-3f) {
+            viewW = clip.getWidth();
+        } else {
+            viewW = chip != null ? chip.getSizeX() : 0f;
+        }
+        return DrawGL.fontSizeToFitWidth(minChip, lines, viewW * 0.92f);
     }
 
     /** Amber reminder while file playback direction is backwards. */
