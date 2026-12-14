@@ -12,19 +12,21 @@ import net.sf.jaer.graphics.DavisRenderer;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CypressFX3;
 import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.DAViSFX3HardwareInterface;
+import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.SciDVSHardwareInterface;
 
 /**
  * SciDVS APS-DVS. Live USB opens as {@code DAViSFX3HardwareInterface} (same
  * VID/PID as Davis346 FX3; firmware cannot distinguish them). jAER does not
  * open the camera to read FPGA geometry; pick {@code SciDVS} from the AEChip
  * menu or the USB AEChip chooser. The GAER {@code SciDVSHardwareInterface} is
- * not factory-registered.
+ * factory-registered only for the SciDVS FX2 G-AER board (PID 0x841C).
  */
 @Description("SciDVS 126x112 pixel, 30um pitch, APS-DVS DAVIS sensor (experimental; same USB VID/PID as Davis346)")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
 @UsbDevices({
     @UsbDevice(vid = CypressFX3.VID, pid = DAViSFX3HardwareInterface.PID_FX3),
-    @UsbDevice(vid = CypressFX3.VID, pid = DAViSFX3HardwareInterface.PID_FX2)
+    @UsbDevice(vid = CypressFX3.VID, pid = DAViSFX3HardwareInterface.PID_FX2),
+    @UsbDevice(vid = CypressFX3.VID, pid = SciDVSHardwareInterface.PID_FX2_GAER)
 })
 @SensorProduct(manufacturer = "SensorsINI", model = "SciDVS")
 public class SciDVS extends DavisBaseCamera {

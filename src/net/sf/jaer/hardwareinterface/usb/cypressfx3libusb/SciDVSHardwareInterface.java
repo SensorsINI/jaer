@@ -17,13 +17,13 @@ import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.hardwareinterface.HardwareInterfaceException;
 
 /**
- * GAER-format SciDVS USB decode (orphaned).
+ * GAER-format SciDVS USB decode.
  * <p>
- * <b>Not registered</b> in {@link LibUsb3HardwareInterfaceFactory}: PID
+ * Registered in {@link LibUsb3HardwareInterfaceFactory} only for the SciDVS FX2
+ * G-AER board ({@link #PID_FX2_GAER}, {@code 0x841C}). PID
  * {@code 0x841A}/{@code 0x841B} open as {@link DAViSFX3HardwareInterface}. Live
- * SciDVS therefore shares the Davis FX3 typed {@code PacketBundle} demux path
- * (prefs {@code hardware/DAViSFX3/usbTypedDemux}). This class remains for
- * reference / experimental GAER boards only — do not assume it is the live path.
+ * SciDVS on those PIDs therefore shares the Davis FX3 typed {@code PacketBundle} demux path
+ * (prefs {@code hardware/DAViSFX3/usbTypedDemux}) — do not assume this class is the live path there.
  *
  * @author Christian/Tobi
  * @deprecated Use {@link DAViSFX3HardwareInterface} for factory-opened SciDVS devices.
@@ -45,6 +45,8 @@ public class SciDVSHardwareInterface extends CypressFX3Biasgen {
 	/** The USB product ID of this device */
 	static public final short PID_FX3 = (short) 0x841A;
 	static public final short PID_FX2 = (short) 0x841B;
+	/** SciDVS board with FX2 and G-AER read-out; the only PID registered for this class. */
+	static public final short PID_FX2_GAER = (short) 0x841C;
 	static public final int REQUIRED_FIRMWARE_VERSION_FX3 = 6;
 	static public final int REQUIRED_FIRMWARE_VERSION_FX2 = 4;
 	static public final int REQUIRED_LOGIC_REVISION_FX3 = 18;

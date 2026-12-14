@@ -366,6 +366,19 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
         if (filePaths.contains(currentPath)) {
             return true;
         }
+        boolean allCompatible = true;
+        for (String p : filePaths) {
+            String leaf = leafNodeName(p);
+            boolean chipNode = p.startsWith("/jaer/chips/") && ChipPreferencesRetarget.isCompatibleChipNode(chip, leaf);
+            boolean olderPackageNode = p.equals("/" + chip.getClass().getPackageName().replace('.', '/'));
+            if (!(chipNode || olderPackageNode)) {
+                allCompatible = false;
+                break;
+            }
+        }
+        if (allCompatible) {
+            return true; // related chip class: Biasgen.importPreferences loads it into the current chip
+        }
         String currentChip = chip.getClass().getSimpleName();
         StringBuilder fileNodes = new StringBuilder();
         for (String p : filePaths) {

@@ -758,6 +758,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         Davis346redColor.class.getName(),
         Davis346blue.class.getName(),
         SciDVS.class.getName(),
+        SciDVSFX10.class.getName(),
         DVXplorer.class.getName(),
         DVXplorerMicro.class.getName(),
         //        CochleaAMS1c.class.getName(),

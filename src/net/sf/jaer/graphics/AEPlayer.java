@@ -918,6 +918,8 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
         if (resumeLive && viewer.aemon != null && viewer.aemon.isOpen()) {
             try {
                 viewer.aemon.setEventAcquisitionEnabled(true);
+                // device timestamps restart, otherwise they are non-monotonic after playback
+                viewer.aemon.resetTimestamps();
                 if (viewer.aemon.getChip().getBiasgen() != null) {
                     viewer.aemon.getChip().getBiasgen().sendConfiguration(viewer.aemon.getChip().getBiasgen());
                 }
@@ -932,6 +934,9 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
             }
         } else {
             viewer.setPlayMode(AEViewer.PlayMode.WAITING);
+        }
+        if (viewer.filterChain != null) {
+            viewer.filterChain.reset();
         }
         viewer.setPlaybackControlsEnabledState(false);
         try {

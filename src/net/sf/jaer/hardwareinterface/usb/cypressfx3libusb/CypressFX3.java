@@ -406,6 +406,12 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
             if (pid == DAViSFX3HardwareInterface.PID_FX3 || pid == DAViSFX3HardwareInterface.PID_FX2) {
                 return "Davis / SciDVS";
             }
+            if (SciDVSFX10HardwareInterface.isFx10Pid(pid)) {
+                return "SciDVS-FX10";
+            }
+            if (pid == SciDVSHardwareInterface.PID_FX2_GAER) {
+                return "SciDVS FX2 G-AER";
+            }
             if (pid == DVXplorerFX3HardwareInterface.PID_FX3) {
                 return "DVXplorer";
             }
@@ -1250,6 +1256,15 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
         protected void resetDecodeState() {
         }
 
+        /**
+         * Bulk IN endpoint that carries the event stream. Default is
+         * {@link CypressFX3#AE_MONITOR_ENDPOINT_ADDRESS} (0x82); the SciDVS-FX10
+         * board streams on 0x81.
+         */
+        protected byte dataEndpointAddress() {
+            return CypressFX3.AE_MONITOR_ENDPOINT_ADDRESS;
+        }
+
         public void startThread() throws HardwareInterfaceException {
             if (usbTransfer != null && usbTransfer.isAlive()) {
                 return;
@@ -1315,7 +1330,7 @@ public class CypressFX3 implements AEMonitorInterface, ReaderBufferControl, USBI
          * often exits before queue (device still settling).
          */
         private void startBulkTransferThreadOnce(long generation) throws HardwareInterfaceException {
-            usbTransfer = new USBTransferThread(monitor.deviceHandle, CypressFX3.AE_MONITOR_ENDPOINT_ADDRESS,
+            usbTransfer = new USBTransferThread(monitor.deviceHandle, dataEndpointAddress(),
                     LibUsb.TRANSFER_TYPE_BULK, new ProcessAEData(generation), getNumBuffers(), getFifoSize(),
                     null, null, () -> UsbAsyncBulkReaderLifecycle.closeHostOffReaderThreadUnlessExclusivePause(
                             monitor::close, CypressFX3.log, "CypressFX3 AEReader"));
