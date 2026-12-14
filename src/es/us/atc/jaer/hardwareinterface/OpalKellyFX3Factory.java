@@ -33,18 +33,34 @@ public class OpalKellyFX3Factory implements HardwareInterfaceFactoryInterface, P
 
     static final Logger log = Logger.getLogger("net.sf.jaer");
     final static Logger LOG = Logger.getLogger("net.sf.jaer");
-    private final String GUID="{c4caf39f-201c-46d2-813b-9f6542cc7686}";
+    private static final String GUID = "{c4caf39f-201c-46d2-813b-9f6542cc7686}";
+    private static final OpalKellyFX3Factory instance = new OpalKellyFX3Factory();
    /** classes can check this before trying to do things with UsbIo */
     private static boolean libraryLoaded = false;
 
     static {
         try {
-            System.loadLibrary("okjFrontPanel");
-            libraryLoaded=true;
+            loadNativeLibraries();
+            libraryLoaded = true;
         } catch (UnsatisfiedLinkError e) {
-            String s = e.getMessage() + ": OpalKelly DLL / library not loaded. \n It be that you are using a runtime configuration that sets the java.library.path to point to 64-bit DLLs but are using a 32-bit JVM, or vice versa.";
-            log.warning(s);
+            log.info(e.getMessage() + ": OpalKelly DLL / library not loaded (OpalKelly devices disabled). Check that java.library.path matches the JVM bitness.");
         }
+    }
+
+    /**
+     * Loads the Opal Kelly native libraries. On Windows the JNI library okjFrontPanel.dll depends on okFrontPanel.dll,
+     * which the JVM does not find next to it unless it is already loaded, so it is loaded first. Both files must be in
+     * java.library.path (the jars folder). Other platforms ship the dependency inside the JNI library.
+     *
+     * @throws UnsatisfiedLinkError if the JNI library cannot be loaded
+     */
+    static synchronized void loadNativeLibraries() {
+        try {
+            System.loadLibrary("okFrontPanel");
+        } catch (UnsatisfiedLinkError e) {
+            // not present as a separate library on this platform; the JNI library load below reports real problems
+        }
+        System.loadLibrary("okjFrontPanel");
     }
 
     public OpalKellyFX3Factory() {
@@ -60,7 +76,7 @@ public class OpalKellyFX3Factory implements HardwareInterfaceFactoryInterface, P
     }
 
     public static OpalKellyFX3Factory instance() {
-        return new OpalKellyFX3Factory();
+        return instance;
     }
 
     @Override
@@ -70,7 +86,13 @@ public class OpalKellyFX3Factory implements HardwareInterfaceFactoryInterface, P
 
     @Override
     public HardwareInterface getInterface(int n) throws HardwareInterfaceException {
-        return new OpalKellyFX3Monitor();
+        if (!libraryLoaded) {
+            throw new HardwareInterfaceException("OpalKelly okjFrontPanel native library not loaded");
+        }
+        if (n < 0 || n >= getNumInterfacesAvailable()) {
+            throw new HardwareInterfaceException("No Opal Kelly device with index " + n);
+        }
+        return new OpalKellyFX3Monitor(n);
     }
 
     @Override
