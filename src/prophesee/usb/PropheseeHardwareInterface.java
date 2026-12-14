@@ -63,7 +63,12 @@ import prophesee.usb.evt3.Evt3Parser;
 import prophesee.usb.evk4.Imx636Init;
 
 /**
- * LibUsb driver for Prophesee EVK4 HD (Sony IMX636, VID 0x04B4 PID 0x00F5).
+ * LibUsb driver for Prophesee EVK4 HD (Sony IMX636, VID 0x04B4 PID 0x00F5)
+ * and the EVK4-compatible Century Arks SilkyEvCam HD (0x31F7:0x0003) and
+ * SilkyEvCam HD Lite (0x31F7:0x0004). The SilkyEvCam HD boards use the same
+ * IMX636 sensor, Treuzell/ISSD protocol and EVT3 stream as EVK4; only the USB
+ * IDs and string descriptors differ (neuromorphic-drivers opens all three with
+ * its prophesee_evk4 driver).
  *
  * @see https://www.prophesee.ai/
  */
@@ -72,6 +77,48 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
 
     public static final short VID = (short) 0x04B4;
     public static final short PID_EVK4_HD = (short) 0x00F5;
+    /** Century Arks (SilkyEvCam) USB vendor ID. */
+    public static final short VID_CENTURYARKS = (short) 0x31F7;
+    /** Century Arks SilkyEvCam HD (IMX636, EVK4-compatible). */
+    public static final short PID_SILKYEVCAM_HD = (short) 0x0003;
+    /** Century Arks SilkyEvCam HD Lite (IMX636, EVK4-compatible). */
+    public static final short PID_SILKYEVCAM_HD_LITE = (short) 0x0004;
+
+    /**
+     * Every VID:PID this driver opens. The factory registers each pair, and
+     * {@link #open()} rejects anything else.
+     */
+    public static final short[][] SUPPORTED_USB_IDS = {
+        {VID, PID_EVK4_HD},
+        {VID_CENTURYARKS, PID_SILKYEVCAM_HD},
+        {VID_CENTURYARKS, PID_SILKYEVCAM_HD_LITE},
+    };
+
+    /** True if {@code vid:pid} is EVK4 or an EVK4-compatible SilkyEvCam HD. */
+    public static boolean isSupportedUsbId(short vid, short pid) {
+        for (short[] id : SUPPORTED_USB_IDS) {
+            if (id[0] == vid && id[1] == pid) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Product name for a supported VID:PID (EVK4 HD when unknown). */
+    public static String productName(short vid, short pid) {
+        if (vid == VID_CENTURYARKS && pid == PID_SILKYEVCAM_HD) {
+            return "SilkyEvCam HD";
+        }
+        if (vid == VID_CENTURYARKS && pid == PID_SILKYEVCAM_HD_LITE) {
+            return "SilkyEvCam HD Lite";
+        }
+        return "EVK4 HD";
+    }
+
+    /** Manufacturer name for a supported VID:PID. */
+    public static String manufacturerName(short vid) {
+        return vid == VID_CENTURYARKS ? "CenturyArks" : "Prophesee";
+    }
 
     private static final Logger log = Logger.getLogger("net.sf.jaer");
     private static final int AE_BUFFER_SIZE = 2_097_152;
@@ -94,7 +141,9 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
     private static final AtomicBoolean LINUX_UDEV_DIALOG_SHOWN = new AtomicBoolean();
     static final String LINUX_UDEV_RULES_FILE = "/etc/udev/rules.d/99-prophesee-evk4.rules";
     static final String LINUX_UDEV_RULE =
-            "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"04b4\", ATTR{idProduct}==\"00f5\", MODE=\"0666\"";
+            "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"04b4\", ATTR{idProduct}==\"00f5\", MODE=\"0666\"\n"
+            + "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"31f7\", ATTR{idProduct}==\"0003\", MODE=\"0666\"\n"
+            + "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"31f7\", ATTR{idProduct}==\"0004\", MODE=\"0666\"";
 
     static {
         VendorPrefsMigration.migrateHardwarePrefs(VendorPrefsMigration.LEGACY_PROPHESEE_HW_PACKAGE, PREFS);
@@ -412,9 +461,9 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
                 throw new HardwareInterfaceException("getDeviceDescriptor(): " + LibUsb.errorName(status));
             }
 
-            if (deviceDescriptor.idProduct() != PID_EVK4_HD) {
-                throw new HardwareInterfaceException("Unsupported Prophesee PID: "
-                        + String.format("%04x", deviceDescriptor.idProduct()));
+            if (!isSupportedUsbId(deviceDescriptor.idVendor(), deviceDescriptor.idProduct())) {
+                throw new HardwareInterfaceException("Unsupported Prophesee VID:PID: "
+                        + String.format("%04x:%04x", deviceDescriptor.idVendor(), deviceDescriptor.idProduct()));
             }
 
             checkOpenAbort();
@@ -425,8 +474,8 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
             // Do NOT call LibUsb.getStringDescriptor here: on Windows it can hang with no
             // timeout (jAER log 10:49:00 — claimed, never reached ISSD; ViewLoop stuck, next
             // Interface selection only showed "Switch interface done"). Serial comes from ISSD.
-            stringDescriptors[0] = "Prophesee";
-            stringDescriptors[1] = "EVK4 HD";
+            stringDescriptors[0] = manufacturerName(deviceDescriptor.idVendor());
+            stringDescriptors[1] = productName(deviceDescriptor.idVendor(), deviceDescriptor.idProduct());
             stringDescriptors[2] = null;
 
             checkOpenAbort();
@@ -474,11 +523,12 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
         }
         final String os = System.getProperty("os.name", "");
         if (os.startsWith("Windows")) {
-            return " Install WinUSB for EVK4 (Prophesee wdi-simple or Zadig, VID 04B4 PID 00F5).";
+            return " Install WinUSB for EVK4 / SilkyEvCam HD (Prophesee wdi-simple or Zadig;"
+                    + " EVK4 04B4:00F5, SilkyEvCam HD 31F7:0003, HD Lite 31F7:0004).";
         }
         if (os.contains("Linux")) {
             if (status == LibUsb.ERROR_ACCESS) {
-                return " Linux: udev rule for 04b4:00f5 (MODE=0666) then unplug/replug;"
+                return " Linux: udev rule for 04b4:00f5 / 31f7:0003 / 31f7:0004 (MODE=0666) then unplug/replug;"
                         + " or another process holds the device.";
             }
             return " Linux: close Metavision/flashy/caer/another jAER that holds the device.";
@@ -492,7 +542,8 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
             return "Install the Prophesee WinUSB driver (wdi-simple) or replace with WinUSB via Zadig.";
         }
         if (os.contains("Linux")) {
-            return "Check lsusb -t / udev for 04b4:00f5, or close Metavision if it claimed the interface.";
+            return "Check lsusb -t / udev for 04b4:00f5 (SilkyEvCam HD 31f7:0003/0004),"
+                    + " or close Metavision if it claimed the interface.";
         }
         return "A kernel driver may be bound; close other software using the camera.";
     }
@@ -533,11 +584,12 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
         final JPanel panel = new JPanel();
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         final JLabel intro = new JLabel("<html>"
-                + "jAER cannot open the Prophesee EVK4 (USB <code>04b4:00f5</code>)."
+                + "jAER cannot open the Prophesee EVK4 / SilkyEvCam HD (USB <code>04b4:00f5</code>,"
+                + " <code>31f7:0003</code> or <code>31f7:0004</code>)."
                 + " Linux denied libusb access (<code>LIBUSB_ERROR_ACCESS</code>).<br><br>"
                 + "<b>1.</b> Copy the commands below.<br>"
                 + "<b>2.</b> Paste them into a terminal and run them (enter your sudo password).<br>"
-                + "<b>3.</b> Unplug the EVK4, plug it back in, then choose it again from the"
+                + "<b>3.</b> Unplug the camera, plug it back in, then choose it again from the"
                 + " Interface menu (or restart jAER).<br><br>"
                 + "If it still fails, close Metavision, flashy, caer, or another jAER instance."
                 + "</html>");
@@ -571,7 +623,7 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
         wrap.add(panel, BorderLayout.CENTER);
 
         JOptionPane.showMessageDialog(parent, wrap,
-                "Linux USB permission for Prophesee EVK4",
+                "Linux USB permission for Prophesee EVK4 / SilkyEvCam HD",
                 JOptionPane.WARNING_MESSAGE);
     }
 
@@ -706,6 +758,16 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
 
     @Override
     public String getTypeName() {
+        if (UsbIds.descriptorReadable(deviceDescriptor)) {
+            try {
+                final short vid = deviceDescriptor.idVendor();
+                if (vid == VID_CENTURYARKS) {
+                    return productName(vid, deviceDescriptor.idProduct());
+                }
+            } catch (RuntimeException e) {
+                // fall through
+            }
+        }
         return "Prophesee EVK4 HD";
     }
 
@@ -1168,8 +1230,10 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
     public String toString() {
         try {
             if (UsbIds.descriptorReadable(deviceDescriptor)) {
-                return String.format("Prophesee EVK4 HD %04x:%04x%s",
-                        deviceDescriptor.idVendor(), deviceDescriptor.idProduct(),
+                final short vid = deviceDescriptor.idVendor();
+                final short pid = deviceDescriptor.idProduct();
+                final String name = vid == VID_CENTURYARKS ? productName(vid, pid) : "Prophesee EVK4 HD";
+                return String.format("%s %04x:%04x%s", name, vid, pid,
                         serial.isEmpty() ? "" : " serial=" + serial);
             }
             if (!serial.isEmpty()) {

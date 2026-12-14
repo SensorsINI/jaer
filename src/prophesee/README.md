@@ -1,6 +1,6 @@
 # Prophesee camera support in jAER
 
-jAER driver for [Prophesee](https://www.prophesee.ai/) EVK4 HD (Sony IMX636, 1280×720), EVT3 event format.
+jAER driver for [Prophesee](https://www.prophesee.ai/) EVK4 HD (Sony IMX636, 1280×720), EVT3 event format. The same driver opens the EVK4-compatible Century Arks SilkyEvCam HD and HD Lite (see [below](#century-arks-silkyevcam)).
 
 | Package | Role |
 |---------|------|
@@ -11,9 +11,18 @@ jAER driver for [Prophesee](https://www.prophesee.ai/) EVK4 HD (Sony IMX636, 128
 
 ## Hardware
 
-- **USB:** Cypress `VID 0x04B4`, `PID 0x00F5` (EVK4 HD)
+- **USB:** Cypress `VID 0x04B4`, `PID 0x00F5` (EVK4 HD); Century Arks `0x31F7:0x0003` (SilkyEvCam HD), `0x31F7:0x0004` (SilkyEvCam HD Lite)
 - **Events:** bulk IN endpoint `0x81`, **EVT3** (2 bytes per token)
 - **Control:** Treuzell bulk protocol via `Evk4BoardCommand` (register read/write on the EVK4 board)
+
+### Century Arks SilkyEvCam
+
+SilkyEvCam HD (`31f7:0003`) and SilkyEvCam HD Lite (`31f7:0004`) carry the same IMX636 sensor, Treuzell/ISSD board protocol and EVT3 stream as EVK4; only the USB IDs and string descriptors differ. `PropheseeHardwareInterface.SUPPORTED_USB_IDS` lists all three IDs, the factory registers each, and `PropheseeIMX636HD` declares them in `@UsbDevices`, so the chip is offered automatically. [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers) opens the same three IDs with its `prophesee_evk4` driver.
+
+- Linux: the udev rule written by the `LIBUSB_ERROR_ACCESS` dialog covers all three IDs.
+- Windows: bind WinUSB to `31F7:0003` / `31F7:0004` with Zadig, as for EVK4.
+- **SilkyEvCam VGA** (`31f7:0002`) is not supported: it uses the Prophesee Gen3.1 VGA sensor (640×480, different registers and event format), for which jAER has no driver.
+- Status: the SilkyEvCam IDs have not yet been tested on hardware in jAER.
 
 ## USB readout
 
