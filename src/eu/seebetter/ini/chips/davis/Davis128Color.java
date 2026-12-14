@@ -5,11 +5,13 @@ import java.awt.Point;
 import eu.seebetter.ini.chips.DavisChip;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.event.ApsDvsEvent.ColorFilter;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
 @Description("Davis128 base class for 128x128 pixel sensitive APS-DVS DAVIS sensor with RGBG color filter")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@SensorProduct(manufacturer = "SensorsINI", model = "DAVIS128 color")
 public class Davis128Color extends DavisBaseCamera {
 
 	public static final short WIDTH_PIXELS = 128;

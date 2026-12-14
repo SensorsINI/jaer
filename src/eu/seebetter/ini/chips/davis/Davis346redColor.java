@@ -3,6 +3,7 @@ package eu.seebetter.ini.chips.davis;
 import eu.seebetter.ini.chips.DavisChip;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.event.ApsDvsEvent.ColorFilter;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
@@ -13,6 +14,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  */
 @Description("DAVIS346 346x260 pixel APS-DVS DAVIS USB 3.0 color sensor (red case)")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
+@SensorProduct(manufacturer = "iniVation", model = "DAVIS346 color")
 public class Davis346redColor extends Davis346red {
 
 	public static final ColorFilter[] COLOR_FILTER = { ColorFilter.G, ColorFilter.B, ColorFilter.G, ColorFilter.R };

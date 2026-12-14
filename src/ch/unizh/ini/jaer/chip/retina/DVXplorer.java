@@ -37,6 +37,7 @@ import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.KeyStroke;
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.UsbDevice;
 import net.sf.jaer.UsbDevices;
@@ -69,6 +70,7 @@ import net.sf.jaer.util.TextRendererScale;
 @UsbDevices({
     @UsbDevice(vid = CypressFX3.VID, pid = DVXplorerFX3HardwareInterface.PID_FX3)
 })
+@SensorProduct(manufacturer = "iniVation", model = "DVXplorer")
 public class DVXplorer extends AETemporalConstastRetina {
     
     private DVXExtractor dvxExtractor;

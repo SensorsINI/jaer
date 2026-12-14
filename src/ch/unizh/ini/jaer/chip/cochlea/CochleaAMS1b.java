@@ -28,6 +28,7 @@ import javax.swing.JTabbedPane;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.biasgen.BiasgenHardwareInterface;
 import net.sf.jaer.biasgen.ChipControlPanel;
@@ -57,6 +58,7 @@ import ch.unizh.ini.jaer.chip.retina.DVSUserControlPanel;
  */
 @Description("Binaural AER silicon cochlea with 64 channels and 8 ganglion cells of two types per channel")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
+@SensorProduct(manufacturer = "SensorsINI", model = "CochleaAMS1b")
 public class CochleaAMS1b extends CochleaAMSNoBiasgen {
 
 	//    // biasgen components implement this interface to send their own messages

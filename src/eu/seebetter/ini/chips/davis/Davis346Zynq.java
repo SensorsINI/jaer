@@ -6,6 +6,7 @@ import eu.seebetter.ini.chips.DavisChip;
 import eu.seebetter.ini.chips.davis.imu.IMUSample;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.chip.Chip;
 import net.sf.jaer.event.ApsDvsEvent;
@@ -24,6 +25,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  */
 @Description("Min Liu's Zynq FPGA DAVIS346 346x260 pixel APS-DVS DAVIS USB 2.0")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@SensorProduct(manufacturer = "SensorsINI", model = "DAVIS346 Zynq")
 public class Davis346Zynq extends Davis346BaseCamera {
 	public Davis346Zynq() {
 		setName("Davis346Zynq");

@@ -3,6 +3,7 @@ package nrv.chip;
 import java.io.Serializable;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.UsbDevice;
 import net.sf.jaer.UsbDevices;
@@ -34,6 +35,7 @@ import ch.unizh.ini.jaer.chip.retina.AETemporalConstastRetina;
     @UsbDevice(vid = NRVHardwareInterface.VID, pid = NRVHardwareInterface.PID_FX20),
     @UsbDevice(vid = NRVHardwareInterface.VID, pid = NRVHardwareInterface.PID_CX3)
 })
+@SensorProduct(manufacturer = "NRV", model = "DELTA01/DELTA10")
 public class NRVS5KRC1S extends AETemporalConstastRetina implements Serializable {
 
     @Override

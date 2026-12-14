@@ -42,6 +42,7 @@ import ch.unizh.ini.jaer.chip.retina.DVSUserControlPanel;
 import ch.unizh.ini.jaer.chip.util.externaladc.ADCHardwareInterfaceProxy;
 import ch.unizh.ini.jaer.chip.util.scanner.ScannerHardwareInterfaceProxy;
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.UsbDevice;
 import net.sf.jaer.UsbDevices;
@@ -89,6 +90,7 @@ import net.sf.jaer.util.WarningDialogWithDontShowPreference;
     // Actual AMS1c board PID is 0x8406 (libusb); USBIO CypressFX2.PID_COCHLEAAMS is still 0x8405 (AMS1b-era).
     @UsbDevice(vid = USBInterface.VID_THESYCON, pid = CochleaAMS1cHardwareInterface.PID)
 })
+@SensorProduct(manufacturer = "SensorsINI", model = "CochleaAMS1c")
 public class CochleaAMS1c extends CochleaAMSNoBiasgen implements Observer, HasSyncEventOutput {
 
     final GLUT glut = new GLUT();

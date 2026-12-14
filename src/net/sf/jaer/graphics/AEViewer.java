@@ -2460,8 +2460,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             try {
                 Class c = FastClassFinder.forName(deviceClassName);
                 chipClasses.add(c);
-                JRadioButtonMenuItem b = new JRadioButtonMenuItem(deviceClassName);
-                b.setToolTipText(descriptionTooltipForClass(c));
+                JRadioButtonMenuItem b = new JRadioButtonMenuItem(AEChip.sensorMenuLabel(c));
+                b.setActionCommand(deviceClassName);
+                b.setToolTipText(sensorMenuTooltip(c));
                 deviceMenu.insert(b, deviceMenu.getItemCount() - 4); // keep above the 4-item footer
                 b.addActionListener((ActionEvent evt) -> {
                     try {
@@ -2507,6 +2508,23 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     /** Tooltip from {@link Description} on a class, or a short placeholder. */
     private static String descriptionTooltipForClass(Class<?> c) {
         return descriptionTooltip(c, null);
+    }
+
+    /**
+     * Sensor item tooltip. When the label is manufacturer:model, the class
+     * name stays available here.
+     */
+    private static String sensorMenuTooltip(Class<?> c) {
+        String tip = descriptionTooltipForClass(c);
+        if (c == null || AEChip.sensorMenuLabel(c).equals(c.getSimpleName())) {
+            return tip;
+        }
+        String extra = "<br>" + c.getName();
+        String close = "</html>";
+        if (tip.endsWith(close)) {
+            return tip.substring(0, tip.length() - close.length()) + extra + close;
+        }
+        return tip + extra;
     }
 
     /**
@@ -4281,7 +4299,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             }
             for (int i = 0; i < deviceMenu.getItemCount(); i++) {
                 JMenuItem m = deviceMenu.getItem(i);
-                if ((m != null) && (m instanceof JRadioButtonMenuItem) && (m.getText() == aeChipClass.getName())) {
+                if ((m != null) && (m instanceof JRadioButtonMenuItem)
+                        && aeChipClass.getName().equals(m.getActionCommand())) {
                     m.setSelected(true);
                     break;
                 }
@@ -10591,7 +10610,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
 
         deviceMenu.setMnemonic('s');
         deviceMenu.setText("Sensor");
-        deviceMenu.setToolTipText("Sensor class (event camera type or silicon cochlea) - formerly AEChip");
+        deviceMenu.setToolTipText("Event camera or silicon cochlea (manufacturer:model)");
 
         viewBiasesMenuItem.setAccelerator(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_B, java.awt.event.InputEvent.CTRL_DOWN_MASK));
         viewBiasesMenuItem.setMnemonic('b');

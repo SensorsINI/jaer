@@ -9,6 +9,7 @@ import java.awt.Point;
 
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
 /**
@@ -18,6 +19,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  */
 @Description("The DAVIS240C camera, 240x180, 18.5um pitch, the original DAVIS camera published 2014 in JSSC")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
+@SensorProduct(manufacturer = "iniVation", model = "DAVIS240C")
 public class DAVIS240C extends DAVIS240BaseCamera {
 
 	public DAVIS240C() {

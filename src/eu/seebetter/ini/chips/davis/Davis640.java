@@ -5,11 +5,13 @@ import java.awt.Point;
 import eu.seebetter.ini.chips.DavisChip;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.graphics.DavisRenderer;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
 @Description("DAVIS APS-DVS camera with 640x480 pixels")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@SensorProduct(manufacturer = "iniVation", model = "DAVIS640")
 public class Davis640 extends DavisBaseCamera {
 
 	public static final short WIDTH_PIXELS = 640;

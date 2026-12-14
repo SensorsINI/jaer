@@ -3,6 +3,7 @@ package prophesee.chip;
 import java.io.Serializable;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.UsbDevice;
 import net.sf.jaer.UsbDevices;
@@ -31,6 +32,7 @@ import ch.unizh.ini.jaer.chip.retina.AETemporalConstastRetina;
 @UsbDevices({
     @UsbDevice(vid = PropheseeHardwareInterface.VID, pid = PropheseeHardwareInterface.PID_EVK4_HD)
 })
+@SensorProduct(manufacturer = "Prophesee", model = "EVK4 HD")
 public class PropheseeIMX636HD extends AETemporalConstastRetina implements Serializable {
 
     @Override

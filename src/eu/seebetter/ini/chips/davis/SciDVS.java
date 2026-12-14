@@ -5,6 +5,7 @@ import java.awt.Point;
 import eu.seebetter.ini.chips.DavisChip;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.UsbDevice;
 import net.sf.jaer.UsbDevices;
 import net.sf.jaer.graphics.DavisRenderer;
@@ -25,6 +26,7 @@ import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.DAViSFX3HardwareInterf
     @UsbDevice(vid = CypressFX3.VID, pid = DAViSFX3HardwareInterface.PID_FX3),
     @UsbDevice(vid = CypressFX3.VID, pid = DAViSFX3HardwareInterface.PID_FX2)
 })
+@SensorProduct(manufacturer = "SensorsINI", model = "SciDVS")
 public class SciDVS extends DavisBaseCamera {
 
 	public static final short WIDTH_PIXELS = 112;

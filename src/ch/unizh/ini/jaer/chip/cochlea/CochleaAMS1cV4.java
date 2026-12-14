@@ -12,6 +12,7 @@
 package ch.unizh.ini.jaer.chip.cochlea;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.biasgen.BiasgenHardwareInterface;
 import net.sf.jaer.biasgen.Pot;
@@ -33,6 +34,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  */
 @Description("Binaural AER silicon cochlea with 64 channels and 8 ganglion cells of two types per channel with many fixes to CochleaAMS1b")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@SensorProduct(manufacturer = "SensorsINI", model = "CochleaAMS1cV4")
 public class CochleaAMS1cV4 extends CochleaAMS1c {
 	/** Creates a new instance of CochleaAMS1c */
 	public CochleaAMS1cV4() {

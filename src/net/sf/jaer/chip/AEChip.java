@@ -66,6 +66,9 @@ import org.apache.commons.io.FilenameUtils;
  * <p>
  * In the AEViewer UI this class is selected from the <b>Sensor</b> menu
  * (formerly labeled AEChip). The Java type name remains {@code AEChip}.
+ * Menu text is {@link #sensorMenuLabel(Class)}: {@code manufacturer:model}
+ * when the concrete class declares {@link SensorProduct}, otherwise the
+ * simple class name.
  * <p>
  * The {@link #onRegistration()} and {@link #onDeregistration() } allows
  * arbitrary actions after the chip is constructed and registered in the
@@ -106,6 +109,18 @@ public class AEChip extends Chip2D {
      * 2.0. Old data files will still be read correctly.
      */
     private int rawAddressNumBits = 16;
+
+    /**
+     * Maker of this sensor. Empty until {@link SensorProduct} on the concrete
+     * class sets it. Empty means the Sensor menu shows the simple class name.
+     */
+    private String manufacturer = "";
+
+    /**
+     * Product model. Defaults to the simple class name.
+     * {@link SensorProduct#model()} replaces that for a real camera or cochlea.
+     */
+    private String model = getClass().getSimpleName();
 
     /**
      * @return list of default filter classes
@@ -161,6 +176,7 @@ public class AEChip extends Chip2D {
      * Creates a new instance of AEChip
      */
     public AEChip() {
+        applyDeclaredProductIdentity();
         StartupProfiler.mark("AEChip ctor start");
 //        setName("unnamed AEChip");
         setRenderer(new AEChipRenderer(this));
@@ -233,6 +249,85 @@ public class AEChip extends Chip2D {
         }
         Steadicam.ensurePresent(this);
         StartupProfiler.mark("AEChip ctor end");
+    }
+
+    /**
+     * Copy {@link SensorProduct} from the concrete class into
+     * {@link #manufacturer} and {@link #model}. Superclass annotations are
+     * ignored so a pair built on {@code DVS128} does not become that camera.
+     */
+    private void applyDeclaredProductIdentity() {
+        String[] id = declaredProductIdentity(getClass());
+        if (id == null) {
+            return;
+        }
+        manufacturer = id[0];
+        model = id[1];
+    }
+
+    /**
+     * {@code manufacturer} and {@code model} from {@link SensorProduct} on
+     * {@code chipClass} only. Null when the menu should use the simple class name.
+     */
+    private static String[] declaredProductIdentity(Class<?> chipClass) {
+        if (chipClass == null) {
+            return null;
+        }
+        SensorProduct product = chipClass.getDeclaredAnnotation(SensorProduct.class);
+        if (product == null) {
+            return null;
+        }
+        String manufacturer = product.manufacturer() == null ? "" : product.manufacturer().trim();
+        String model = product.model() == null ? "" : product.model().trim();
+        if (manufacturer.isEmpty() || model.isEmpty()) {
+            return null;
+        }
+        return new String[]{manufacturer, model};
+    }
+
+    /**
+     * Sensor menu text for {@code chipClass}. {@code manufacturer:model} when
+     * that class declares {@link SensorProduct}; otherwise the simple class name.
+     */
+    public static String sensorMenuLabel(Class<?> chipClass) {
+        if (chipClass == null) {
+            return "";
+        }
+        String[] id = declaredProductIdentity(chipClass);
+        if (id == null) {
+            return chipClass.getSimpleName();
+        }
+        return id[0] + ":" + id[1];
+    }
+
+    /** Same label as {@link #sensorMenuLabel(Class)} for this instance. */
+    public String getSensorMenuLabel() {
+        if (manufacturer == null || manufacturer.isBlank()) {
+            return getClass().getSimpleName();
+        }
+        String shownModel = model == null || model.isBlank()
+                ? getClass().getSimpleName() : model.trim();
+        return manufacturer.trim() + ":" + shownModel;
+    }
+
+    public String getManufacturer() {
+        return manufacturer;
+    }
+
+    public void setManufacturer(String manufacturer) {
+        this.manufacturer = manufacturer == null ? "" : manufacturer.trim();
+    }
+
+    public String getModel() {
+        return model;
+    }
+
+    public void setModel(String model) {
+        if (model == null || model.isBlank()) {
+            this.model = getClass().getSimpleName();
+        } else {
+            this.model = model.trim();
+        }
     }
 
     /**

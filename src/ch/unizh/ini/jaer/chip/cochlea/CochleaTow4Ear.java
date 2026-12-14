@@ -27,6 +27,7 @@ import ch.unizh.ini.jaer.config.spi.SPIConfigInt;
 import ch.unizh.ini.jaer.config.spi.SPIConfigValue;
 import eu.seebetter.ini.chips.davis.TowerOnChip6BitVDAC;
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.biasgen.AddressedIPotArray;
@@ -57,6 +58,7 @@ import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CypressFX3;
 /** 4-Ear AER silicon cochlea with 64 channels per ear. Hardware interface is CochleaFX3HardwareInterface */
 @Description("4-Ear AER silicon cochlea with 64 channels per ear.")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@SensorProduct(manufacturer = "SensorsINI", model = "CochleaTow4Ear")
 public class CochleaTow4Ear extends CochleaChip implements Observer {
 
 	private final GLUT glut = new GLUT();

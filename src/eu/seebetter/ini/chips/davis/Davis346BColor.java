@@ -5,11 +5,13 @@ import java.awt.Point;
 import eu.seebetter.ini.chips.DavisChip;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.event.ApsDvsEvent.ColorFilter;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
 @Description("DAVIS346 346x260 pixel APS-DVS DAVIS sensor with RGBG color filter")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@SensorProduct(manufacturer = "SensorsINI", model = "DAVIS346B color")
 public class Davis346BColor extends Davis346BaseCamera {
 
 	public static final ColorFilter[] COLOR_FILTER = { ColorFilter.G, ColorFilter.B, ColorFilter.G, ColorFilter.R };

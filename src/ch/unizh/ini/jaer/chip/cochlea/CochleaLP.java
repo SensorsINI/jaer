@@ -23,6 +23,7 @@ import ch.unizh.ini.jaer.config.spi.SPIConfigInt;
 import ch.unizh.ini.jaer.config.spi.SPIConfigValue;
 import com.jogamp.opengl.util.gl2.GLUT;
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.UsbDevice;
 import net.sf.jaer.UsbDevices;
@@ -59,6 +60,7 @@ import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.CypressFX3;
 @UsbDevices({
     @UsbDevice(vid = CypressFX3.VID, pid = CochleaFX3HardwareInterface.PID_FX3)
 })
+@SensorProduct(manufacturer = "SensorsINI", model = "CochleaLP")
 public class CochleaLP extends CochleaChip implements Observer {
 
 	private final GLUT glut = new GLUT();

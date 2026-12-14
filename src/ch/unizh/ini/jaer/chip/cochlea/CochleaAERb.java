@@ -1,6 +1,7 @@
 package ch.unizh.ini.jaer.chip.cochlea;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.chip.TypedEventExtractor;
 
@@ -10,6 +11,7 @@ import net.sf.jaer.chip.TypedEventExtractor;
  * @author tobi
  */
 @Description("A 32 channel binaural AER cochlea")
+@SensorProduct(manufacturer = "SensorsINI", model = "CochleaAERb")
 public class CochleaAERb extends CochleaChip  {
     
     /** Creates a new instance of Tmpdiff128 */

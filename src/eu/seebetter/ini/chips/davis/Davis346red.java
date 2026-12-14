@@ -4,6 +4,7 @@ import java.awt.Point;
 
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
 /**
@@ -15,6 +16,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  */
 @Description("Inivation DAVIS346 346x260 hybrid vision sensor (HVS) with events+frames+IMU; pixel APS-DVS DAVIS USB 3.0 sensor (red case); 18.5um pitch")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
+@SensorProduct(manufacturer = "iniVation", model = "DAVIS346 red")
 public class Davis346red extends Davis346blue {
 	public Davis346red() {
 		setName("Davis346red");

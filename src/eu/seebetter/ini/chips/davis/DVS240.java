@@ -9,10 +9,12 @@ import java.awt.Point;
 
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
 @Description("The DVS240 camera")
 @DevelopmentStatus(DevelopmentStatus.Status.Stable)
+@SensorProduct(manufacturer = "iniVation", model = "DVS240")
 public class DVS240 extends DAVIS240BaseCamera {
 
 	public DVS240() {

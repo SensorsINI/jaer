@@ -30,6 +30,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.text.html.HTML;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.UsbDevice;
 import net.sf.jaer.UsbDevices;
@@ -83,6 +84,7 @@ import net.sf.jaer.util.WarningDialogWithDontShowPreference;
     @UsbDevice(vid = USBInterface.VID_THESYCON, pid = CypressFX2.PID_DVS128_REV0),
     @UsbDevice(vid = CypressFX2.VID_DVS128_ORIG_FX2_ONLY, pid = CypressFX2.PID_TMPDIFF128_RETINA)
 })
+@SensorProduct(manufacturer = "inilabs", model = "DVS128")
 public class DVS128 extends AETemporalConstastRetina implements Serializable, Observer, RemoteControlled {
 
     protected JMenu dvs128Menu = null;

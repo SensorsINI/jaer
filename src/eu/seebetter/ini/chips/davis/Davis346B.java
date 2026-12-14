@@ -5,6 +5,7 @@ import java.awt.Point;
 import eu.seebetter.ini.chips.DavisChip;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.graphics.DavisRenderer;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
@@ -15,6 +16,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
 @Deprecated
 @Description("DAVIS346 experimental INI motherboard (deprecated; use Davis346red)")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@SensorProduct(manufacturer = "SensorsINI", model = "DAVIS346B")
 public class Davis346B extends Davis346BaseCamera {
 	public Davis346B() {
 		setName("Davis346B");

@@ -9,6 +9,7 @@
 package ch.unizh.ini.jaer.chip.retina;
 
 import net.sf.jaer.Description;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.UsbDevice;
 import net.sf.jaer.UsbDevices;
@@ -31,6 +32,7 @@ import net.sf.jaer.hardwareinterface.usb.cypressfx3libusb.DVXplorerFX3HardwareIn
 @UsbDevices({
     @UsbDevice(vid = CypressFX3.VID, pid = DVXplorerFX3HardwareInterface.PID_FX3)
 })
+@SensorProduct(manufacturer = "iniVation", model = "DVXplorer Micro")
 public class DVXplorerMicro extends DVXplorer {
 
     public DVXplorerMicro() {

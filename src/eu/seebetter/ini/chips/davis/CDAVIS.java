@@ -17,6 +17,7 @@ import javax.swing.JSeparator;
 import javax.swing.KeyStroke;
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
+import net.sf.jaer.chip.SensorProduct;
 import net.sf.jaer.event.ApsDvsEvent.ColorFilter;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 
@@ -28,6 +29,7 @@ import net.sf.jaer.hardwareinterface.HardwareInterface;
  */
 @Description("CDAVIS APS-DVS camera with RGBW CFA color filter array and 640x480 APS pixels and 320x240 DAVIS pixels")
 @DevelopmentStatus(DevelopmentStatus.Status.Experimental)
+@SensorProduct(manufacturer = "SensorsINI", model = "CDAVIS")
 public class CDAVIS extends DavisBaseCamera {
 
     public static final short WIDTH_PIXELS = 640;
