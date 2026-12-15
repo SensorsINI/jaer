@@ -447,9 +447,12 @@ byte (`DEVICE_TYPE_CX3_MIPI = 4`). Classic SPI is not used on this type.
 
 ### Prophesee EVK4 HD — VID:PID `04b4:00f5` (also SilkyEvCam HD `31f7:0003`, HD Lite `31f7:0004`)
 
-Century Arks SilkyEvCam HD / HD Lite are EVK4-compatible (same IMX636 and
-board protocol) and take the same path below; the session-restore EVK4-first
-rule also matches their remembered VID:PID.
+Century Arks SilkyEvCam HD (IMX636) and HD Lite (IMX646) are EVK4-compatible.
+HD Lite shares the IMX636 resolution, register map, and board protocol; an
+out-of-range bias has little or no effect. Both take the same path below.
+The session-restore EVK4-first rule also matches their remembered VID:PID.
+
+The (AI summary) summary of differences: The Sony IMX636 and IMX646 are both HD (1280×720) stacked event-based vision sensors co-developed by Sony and Prophesee—the main difference is speed vs. low-light dynamic range, with the IMX636 built for ultra-low latency (<100 µs at 1,000 lux) and the IMX646 tuned for wider low-light dynamic range (>110 dB down to 30 mlux) at higher pixel latency (<800 µs at 1,000 lux).
 
 - No `LibUsb.getStringDescriptor` on open (serial comes from ISSD).
 - Interface menu lists every enumerated VID:PID; it does not claim. “Already

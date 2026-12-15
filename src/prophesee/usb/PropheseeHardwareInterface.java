@@ -64,11 +64,12 @@ import prophesee.usb.evk4.Imx636Init;
 
 /**
  * LibUsb driver for Prophesee EVK4 HD (Sony IMX636, VID 0x04B4 PID 0x00F5)
- * and the EVK4-compatible Century Arks SilkyEvCam HD (0x31F7:0x0003) and
- * SilkyEvCam HD Lite (0x31F7:0x0004). The SilkyEvCam HD boards use the same
- * IMX636 sensor, Treuzell/ISSD protocol and EVT3 stream as EVK4; only the USB
- * IDs and string descriptors differ (neuromorphic-drivers opens all three with
- * its prophesee_evk4 driver).
+ * and the EVK4-compatible Century Arks SilkyEvCam HD (0x31F7:0x0003, IMX636)
+ * and SilkyEvCam HD Lite (0x31F7:0x0004, Sony IMX646). HD Lite shares the
+ * IMX636 resolution, register map, and EVT3 stream. It differs in latency and
+ * in the allowable bias ranges; an out-of-range bias has little or no effect,
+ * so this driver reuses the IMX636 settings. neuromorphic-drivers opens all
+ * three USB IDs with its prophesee_evk4 driver.
  *
  * @see https://www.prophesee.ai/
  */
@@ -81,7 +82,7 @@ public class PropheseeHardwareInterface implements BiasgenHardwareInterface, AEM
     public static final short VID_CENTURYARKS = (short) 0x31F7;
     /** Century Arks SilkyEvCam HD (IMX636, EVK4-compatible). */
     public static final short PID_SILKYEVCAM_HD = (short) 0x0003;
-    /** Century Arks SilkyEvCam HD Lite (IMX636, EVK4-compatible). */
+    /** Century Arks SilkyEvCam HD Lite (IMX646; same map as IMX636, EVK4-compatible). */
     public static final short PID_SILKYEVCAM_HD_LITE = (short) 0x0004;
 
     /**

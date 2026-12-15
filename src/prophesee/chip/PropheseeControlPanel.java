@@ -106,7 +106,8 @@ public class PropheseeControlPanel extends JPanel implements PropertyChangeListe
         c.weightx = 1.0;
         c.fill = GridBagConstraints.HORIZONTAL;
         c.insets = new Insets(4, 4, 8, 4);
-        add(new JLabel("<html>Raw 8-bit <b>idac_ctl</b> bytes (0x00–0xFF) written to IMX636 bias registers <b>while you drag</b>.<br>"
+        add(new JLabel("<html>Raw 8-bit <b>idac_ctl</b> bytes (0x00–0xFF) written to the bias registers <b>while you drag</b>.<br>"
+                + "SilkyEvCam HD Lite is an IMX646. It shares this register map. A value outside its bias range has little or no effect.<br>"
                 + "Prefer the <b>User-Friendly Controls</b> tab for threshold, ON/OFF balance, and filters.<br>"
                 + "<b>refr</b>: higher idac shortens dead time (more events). IMX636 can only lengthen dead time by about "
                 + "−20 from factory, so rate limiting is weak — use threshold instead.<br>"

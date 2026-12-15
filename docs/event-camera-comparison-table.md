@@ -22,7 +22,7 @@ The [README](../README.md#device-hardware-support) keeps the photo and the links
 | **DVS128** | [inilabs](https://inilabs.com/) / [SensorsINI](https://sensors.ini.ch) | Tmpdiff128 | 128×128 | 40 µm | 5.12 × 5.12 mm | DVS | USB 2.0 (480 Mbps, FX2) | `DVS128` | Stable |
 | **EVK4 HD** | [Prophesee](https://www.prophesee.ai/) | Sony IMX636 | 1280×720 | 5 µm | 6.40 × 3.60 mm | DVS (EVT3) | USB 3.0 (5 Gbps, Cypress `04b4:00f5`) | `PropheseeIMX636HD` | Stable ([notes](../src/prophesee/README.md)) |
 | **SilkyEvCam HD** | [Century Arks](https://centuryarks.com/) | Sony IMX636 | 1280×720 | 5 µm | 6.40 × 3.60 mm | DVS (EVT3) | USB 3.0 (5 Gbps, `31f7:0003`) | `PropheseeIMX636HD` | Stable ([notes](../src/prophesee/README.md#century-arks-silkyevcam)) |
-| **SilkyEvCam HD Lite** | [Century Arks](https://centuryarks.com/) | Sony IMX636 | 1280×720 | 5 µm | 6.40 × 3.60 mm | DVS (EVT3) | USB 3.0 (5 Gbps, `31f7:0004`) | `PropheseeIMX636HD` | Stable ([notes](../src/prophesee/README.md#century-arks-silkyevcam)) |
+| **SilkyEvCam HD Lite** | [Century Arks](https://centuryarks.com/) | Sony IMX646 | 1280×720 | 5 µm | 6.40 × 3.60 mm | DVS (EVT3) | USB 3.0 (5 Gbps, `31f7:0004`) | `PropheseeIMX636HD` | Stable ([notes](../src/prophesee/README.md#century-arks-silkyevcam)) |
 | **DELTA01** | [NRV](https://nrvcorp.github.io/docs/) | Samsung S5KRC1S | 960×720 | 9 µm | 8.64 × 6.48 mm | DVS | USB 3.0 (5 Gbps, CX3) | `NRVS5KRC1S` | Stable ([notes](../src/nrv/README.md)) |
 | **DELTA10** | [NRV](https://nrvcorp.github.io/docs/) | Samsung S5KRC1S | 960×720 | 9 µm | 8.64 × 6.48 mm | DVS | USB 3.2 Gen 2×2 (20 Gbps, FX20) | `NRVS5KRC1S` | Stable ([notes](../src/nrv/README.md)) |
 
@@ -32,7 +32,7 @@ DAVIS240A and DAVIS240B are experimental and were not produced. The base class n
 
 Mini and Micro share the DVXplorer VID/PID. jAER picks `DVXplorerMicro` from the USB `bcdDevice` descriptor. The AEChip menu still lists `DVXplorer` for that family.
 
-Prophesee EVK4 HD, SilkyEvCam HD, and SilkyEvCam HD Lite share one AEChip, `PropheseeIMX636HD`. The Sensor menu lists that chip once, as **Prophesee/SilkyCam:EVK4 HD**. SilkyEvCam VGA (`31f7:0002`) is a Gen3.1 VGA sensor and is not this chip. SilkyEvCam HD and HD Lite use the EVK4 driver and have not yet been run on that hardware in jAER.
+Prophesee EVK4 HD and SilkyEvCam HD are Sony IMX636. SilkyEvCam HD Lite is Sony IMX646. The three share one AEChip, `PropheseeIMX636HD`, because HD Lite matches the HD resolution, register map, and core specs. It differs in device latency and in the allowable bias ranges; a bias outside the IMX646 range has little or no effect, so jAER reuses the IMX636 settings. The Sensor menu lists that chip once, as **Prophesee/SilkyCam:EVK4 HD**. SilkyEvCam VGA (`31f7:0002`) is a Gen3.1 VGA sensor and is not this chip.
 
 ## Experimental cameras
 
@@ -67,7 +67,7 @@ Stereo and multi-camera wrappers (`DVS128StereoPair`, `MultiDAVIS346BCameraChip`
 
 <p><small id="2-active-area"><strong>2. Active area.</strong> <code>pixels × pitch</code>, in millimetres, from the pitch cell. This is the photosensitive array, not a package drawing (no optical black, scribe, or pads). CDAVIS is the APS array at 10 µm. The DVS array is 320×240; the class does not set a separate DVS pitch.</small></p>
 
-<p><small id="3-outputs"><strong>3. Outputs.</strong> What that jAER chip class decodes. DVS is polarity events. APS is frames. IMU is inertial samples on the DAVIS and DVXplorer path. Color is a CFA on the APS (RGBG on <code>Davis346redColor</code>, RGBW on <code>CDAVIS</code>). EVK4 HD, SilkyEvCam HD, SilkyEvCam HD Lite, and the NRV cameras are event-only (<code>EventOnlyChipDisplay</code>). Their chip descriptions do not mention frames or IMU, so those cells stay DVS. EVT3 is the wire format for the three IMX636 cameras (<a href="../src/prophesee/README.md">Prophesee notes</a>).</small></p>
+<p><small id="3-outputs"><strong>3. Outputs.</strong> What that jAER chip class decodes. DVS is polarity events. APS is frames. IMU is inertial samples on the DAVIS and DVXplorer path. Color is a CFA on the APS (RGBG on <code>Davis346redColor</code>, RGBW on <code>CDAVIS</code>). EVK4 HD, SilkyEvCam HD, SilkyEvCam HD Lite, and the NRV cameras are event-only (<code>EventOnlyChipDisplay</code>). Their chip descriptions do not mention frames or IMU, so those cells stay DVS. EVT3 is the wire format for EVK4 HD, SilkyEvCam HD (IMX636), and SilkyEvCam HD Lite (IMX646) (<a href="../src/prophesee/README.md">Prophesee notes</a>).</small></p>
 
 <p><small id="4-scidvs-size"><strong>4. SciDVS size.</strong> FPGA DVS geometry is 126×112 (<code>matchesSciDVSFpgaGeometry</code>: <code>dvsSizeX == 126</code> and <code>dvsSizeY == 112</code>). The class description says the same. <code>WIDTH_PIXELS</code> / <code>HEIGHT_PIXELS</code> are still 112 and 126, so the AEChip canvas is the other way around from the FPGA registers.</small></p>
 

@@ -19,7 +19,7 @@ jAER driver for [Prophesee](https://www.prophesee.ai/) EVK4 HD (Sony IMX636, 128
 
 There is no separate AEChip. **Sensor** shows **Prophesee/SilkyCam:EVK4 HD**, and that one class (`PropheseeIMX636HD`) covers Prophesee EVK4 HD, SilkyEvCam HD, and SilkyEvCam HD Lite.
 
-SilkyEvCam HD (`31f7:0003`) and SilkyEvCam HD Lite (`31f7:0004`) carry the same IMX636 sensor, Treuzell/ISSD board protocol and EVT3 stream as EVK4; only the USB IDs and string descriptors differ. `PropheseeHardwareInterface.SUPPORTED_USB_IDS` lists all three IDs, the factory registers each, and `PropheseeIMX636HD` declares them in `@UsbDevices`, so the chip is offered automatically. [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers) opens the same three IDs with its `prophesee_evk4` driver.
+SilkyEvCam HD (`31f7:0003`) is a Sony IMX636, the same sensor as EVK4 HD. SilkyEvCam HD Lite (`31f7:0004`) is a Sony IMX646. Both share the HD resolution (1280×720), the register map, the core specs, the Treuzell/ISSD board protocol, and the EVT3 stream. They differ in device latency and in the allowable bias ranges. A bias value outside the IMX646 range does not cause a problem; it has little or no effect, so jAER reuses the IMX636 bias settings for HD Lite. `PropheseeHardwareInterface.SUPPORTED_USB_IDS` lists all three IDs, the factory registers each, and `PropheseeIMX636HD` declares them in `@UsbDevices`, so the chip is offered automatically. [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers) opens the same three IDs with its `prophesee_evk4` driver.
 
 - Linux: the udev rule written by the `LIBUSB_ERROR_ACCESS` dialog covers all three IDs.
 - Windows: bind WinUSB to `31F7:0003` / `31F7:0004` with Zadig, as for EVK4.
