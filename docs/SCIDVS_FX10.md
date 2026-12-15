@@ -8,6 +8,11 @@ firmware enumerate as PID `0x841E` without serial number; jAER accepts both.
 `0x841E` is the DVS132S in libcaer, so it goes when every camera carries the
 new firmware.
 
+Events stream on a direct SuperSpeed (5 Gbit/s) port. USB 2.0 is not working
+yet. This firmware enumerates as USB 2.10 (`bcdUSB=0x0210`) on a High Speed
+hub. Mode 3 is sent on that link as well. If the statistics stay out of mode
+3, bulk reads are not queued and the run request is not sent.
+
 ## Classes
 
 | Class | Role |
@@ -101,9 +106,11 @@ word 5 = mode | FPGA present bit 31 | link up bit 30).
 
 ## Relation to jAER main
 
-This branch contains jAER main (3.8.2) plus the FX10 classes above, the
-`@UsbDevices` entry on `SciDVSFX10`, the factory lines for PID 0x8415 and 0x841E and the
-`dataEndpointAddress()` hook of `CypressFX3.AEReader` (endpoint 0x81). The
-reader uses the transfer session handling of main's `CypressFX3.AEReader`. To
-move the board to main, copy those; the decoder can be replaced by main's
+These classes are on `master`: the `@UsbDevices` entry on `SciDVSFX10`, the
+factory lines for PID 0x8415 and 0x841E, and the `dataEndpointAddress()` hook
+of `CypressFX3.AEReader` (endpoint 0x81). The reader uses the transfer session
+handling of `CypressFX3.AEReader`. The FX10 decoder can be replaced by
 `SciDVSGaerDecoder` fed with the converter output.
+
+Bias XML under `biasgenSettings/SciDVS` is a local working set and is not in
+git. A few working sets will live in `deviceSettings/SciDVS`.

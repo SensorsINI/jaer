@@ -295,7 +295,10 @@ public class Chip extends Observable {
      */
     public boolean maybeLoadDefaultPreferences() {
         String path = resolveDefaultPreferencesFile();
-        if (path == null || isDefaultPreferencesLoadedOnce()) {
+        // A marker with every pot still zero means the file was recorded against
+        // another chip node (SciDVS xml into SciDVSFX10). Import again.
+        if (path == null || (isDefaultPreferencesLoadedOnce()
+                && (biasgen == null || biasgen.isInitialized()))) {
             return false;
         }
         File file = new File(path);
@@ -329,7 +332,7 @@ public class Chip extends Observable {
      * @return true if a default preferences file was imported
      */
     public boolean loadMissingDefaultBiases() {
-        if (biasgen == null || biasgen.isInitialized() || isDefaultPreferencesLoadedOnce()) {
+        if (biasgen == null || biasgen.isInitialized()) {
             return false;
         }
         if (resolveDefaultPreferencesFile() == null) {

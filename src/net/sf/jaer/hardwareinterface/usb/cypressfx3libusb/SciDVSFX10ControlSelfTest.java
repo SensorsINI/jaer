@@ -56,6 +56,8 @@ public final class SciDVSFX10ControlSelfTest {
 		final List<String> log = new ArrayList<>();
 		int mode = 3;
 		boolean fpgaPresent = true;
+		/** When false, request 0xC1 is recorded and the reported mode stays unchanged. */
+		boolean acceptMode = true;
 		int hold = 0;
 		int failFrom = Integer.MAX_VALUE;
 		int requests = 0;
@@ -83,7 +85,9 @@ public final class SciDVSFX10ControlSelfTest {
 			}
 			else if (r == 0xC1) {
 				count("link mode " + value + " divider " + index);
-				mode = value;
+				if (acceptMode) {
+					mode = value;
+				}
 			}
 			else {
 				count(String.format("out %02X %d/%d", r, value, index));
@@ -141,6 +145,14 @@ public final class SciDVSFX10ControlSelfTest {
 			thrown = true;
 		}
 		check(thrown && !f.log.contains("READS QUEUED") && !f.log.contains("run"), "no FPGA logic: no reads, no run request");
+
+		final FakeDevice stayed = new FakeDevice();
+		stayed.mode = 0;
+		stayed.acceptMode = false;
+		check(!SciDVSFX10StreamControl.start(stayed, QUIET, 0, () -> stayed.log.add("READS QUEUED")),
+			"mode stays 0: start returns false");
+		check(!stayed.log.contains("READS QUEUED") && !stayed.log.contains("run"),
+			"mode stays 0: no reads, no run request");
 
 		final FakeDevice g = new FakeDevice();
 		thrown = false;

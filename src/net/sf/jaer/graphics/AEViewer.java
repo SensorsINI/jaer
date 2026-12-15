@@ -6395,9 +6395,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                         // switch while already LIVE used to mark Davis346blue handled, then a later
                         // WAITING transition dropped the pending import and left biases at zero.
                         final String defaultPath = (chip != null) ? chip.resolveDefaultPreferencesFile() : null;
-                        final boolean defaultsNeverLoaded = chip != null && defaultPath != null
-                                && !chip.isDefaultPreferencesLoadedOnce();
                         final boolean biasesMissing = bg != null && !bg.isInitialized();
+                        final boolean defaultsNeverLoaded = chip != null && defaultPath != null
+                                && (!chip.isDefaultPreferencesLoadedOnce() || biasesMissing);
                         final boolean firstUse = bg != null && chip != null && !chip.isFirstHardwareUseHandled();
                         if (bg != null && (firstUse || (defaultsNeverLoaded && biasesMissing))) {
                             final boolean wantDefaults = defaultsNeverLoaded && (firstUse || biasesMissing);

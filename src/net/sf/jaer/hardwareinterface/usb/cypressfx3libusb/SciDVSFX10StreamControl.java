@@ -104,9 +104,13 @@ public final class SciDVSFX10StreamControl {
 	 * before any configuration or run request. Sends request 0xC1 (mode 3,
 	 * divider 5) only when the statistics do not report mode 3.
 	 *
-	 * @throws HardwareInterfaceException when the firmware reports no FPGA logic.
+	 * @return true when the firmware reports mode 3 afterwards. False when the
+	 *         command was sent and the mode stayed something else: the caller
+	 *         must not queue bulk reads or send the run request.
+	 * @throws HardwareInterfaceException when the firmware reports no FPGA logic,
+	 *             or a control request fails.
 	 */
-	public static void ensureWideLink(final Port port, final Logger log, final long settleMs) throws HardwareInterfaceException {
+	public static boolean ensureWideLink(final Port port, final Logger log, final long settleMs) throws HardwareInterfaceException {
 		int[] st = SciDVSFX10StreamControl.statistics(port);
 		final int mode = st[5] & 0xFF;
 		if (mode != SciDVSFX10StreamControl.MODE_WIDE_LINK) {
@@ -132,6 +136,13 @@ public final class SciDVSFX10StreamControl {
 			throw new HardwareInterfaceException(
 				"SciDVSFX10: the firmware reports no FPGA logic (statistics word 5 bit 31 = 0); load the SciDVS FPGA image");
 		}
+		if ((st[5] & 0xFF) != SciDVSFX10StreamControl.MODE_WIDE_LINK) {
+			log.warning(String.format(
+				"SciDVSFX10: wide link stayed down after mode 3 (mode %d, link up %b). Not queueing the reader or sending run.",
+				st[5] & 0xFF, linkUp));
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -161,13 +172,17 @@ public final class SciDVSFX10StreamControl {
 	 * Start of a stream: link, hold release, reads, run request, in this order.
 	 *
 	 * @param queueReads queues the bulk reads on endpoint 0x81 and returns when they are in flight.
+	 * @return false when the firmware did not enter mode 3. No reads are queued and no run request is sent.
 	 */
-	public static void start(final Port port, final Logger log, final long linkSettleMs, final ReadQueuer queueReads)
+	public static boolean start(final Port port, final Logger log, final long linkSettleMs, final ReadQueuer queueReads)
 		throws HardwareInterfaceException {
-		SciDVSFX10StreamControl.ensureWideLink(port, log, linkSettleMs);
+		if (!SciDVSFX10StreamControl.ensureWideLink(port, log, linkSettleMs)) {
+			return false;
+		}
 		SciDVSFX10StreamControl.releaseHold(port, log);
 		queueReads.queue();
 		SciDVSFX10StreamControl.run(port);
+		return true;
 	}
 
 	/** Queues the bulk reads of a stream. */

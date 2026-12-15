@@ -191,7 +191,8 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 	/**
 	 * Makes sure the FX10 runs the wide link, so that the FPGA has its clock
 	 * before any configuration or run request, and releases a chip hold left by
-	 * a previous close or by another host.
+	 * a previous close or by another host. This board's firmware enumerates as
+	 * USB 2.10; mode 3 is sent at High Speed as well as at SuperSpeed.
 	 */
 	private void ensureWideLinkAndChipReleased() throws HardwareInterfaceException {
 		SciDVSFX10StreamControl.ensureWideLink(controlPort(), CypressFX3.log, SciDVSFX10HardwareInterface.LINK_SETTLE_MS);
@@ -459,14 +460,16 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 		}
 		final Fx10AEReader[] started = new Fx10AEReader[1];
 		try {
-			SciDVSFX10StreamControl.start(controlPort(), CypressFX3.log, SciDVSFX10HardwareInterface.LINK_SETTLE_MS, () -> {
+			if (!SciDVSFX10StreamControl.start(controlPort(), CypressFX3.log, SciDVSFX10HardwareInterface.LINK_SETTLE_MS, () -> {
 				// The FPGA is clocked here: the reader reads its geometry from it.
 				final Fx10AEReader reader = new Fx10AEReader(SciDVSFX10HardwareInterface.this);
 				setAeReader(reader);
 				started[0] = reader;
 				allocateAEBuffers();
 				reader.startThread(); // returns with the reads in flight
-			});
+			})) {
+				return;
+			}
 			streamStopped = false;
 		}
 		catch (final HardwareInterfaceException e) {
