@@ -13,11 +13,12 @@ package net.sf.jaer.util;
 public interface RemoteControlled {
     
     /** Called when remote control recieved for this RemoteControlled.
-     * 
+     *
      * @param command the received command that was parsed as being the type sent.
      * @param input the input line which starts with the command token.
-     * @return an optional response to the command which can be null.
+     * @return a {@link String} (legacy text, null if there is nothing to say)
+     * or a {@link RemoteResult}. Existing handlers may keep returning {@code String}.
      */
-    public String processRemoteControlCommand(RemoteControlCommand command, String input);
+    public Object processRemoteControlCommand(RemoteControlCommand command, String input);
 
 }

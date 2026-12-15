@@ -73,7 +73,9 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -258,6 +260,8 @@ import net.sf.jaer.util.HostSleepTimeout;
 import net.sf.jaer.util.RecordingDiskSpace;
 import net.sf.jaer.util.StartupProfiler;
 import net.sf.jaer.util.RemoteControl;
+import net.sf.jaer.util.RemoteControlDiscovery;
+import net.sf.jaer.util.RemoteResult;
 import net.sf.jaer.util.RemoteControlCommand;
 import net.sf.jaer.util.RemoteControlled;
 import net.sf.jaer.util.ShowFolderSaveConfirmation;
@@ -430,6 +434,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     public final String REMOTE_LOAD_NRV_SETTINGS = "loadnrvsettings";
     /** Write one NRV I2C register. Does not reload a settings file or pulse other registers. */
     public final String REMOTE_SET_NRV_REG = "setnrvreg";
+    /** Quit jAER. No arguments. */
+    public final String REMOTE_QUIT = "quit";
+    /** Enable or disable {@link net.sf.jaer.util.avioutput.DNNOutputViaSharedMemory}. */
+    public final String REMOTE_SHARED_MEMORY = "sharedmemory";
 
     /**
      * Modes of viewing: WAITING means waiting for device or for playback or
@@ -1632,6 +1640,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     remoteControl.addCommandListener(this, REMOTE_SET_MARK_OUT + " <timestamp_us>", "set mark OUT timestamp");
                     remoteControl.addCommandListener(this, REMOTE_LOAD_NRV_SETTINGS + " <filename>", "load an NRV settings .txt and write it to the camera");
                     remoteControl.addCommandListener(this, REMOTE_SET_NRV_REG + " <addr> <value>", "write one NRV I2C register (hex or decimal); does not pulse other registers");
+                    remoteControl.addCommandListener(this, REMOTE_QUIT, "quit jAER");
+                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " <on|off> <EventWindows|EventCountFrames>",
+                            "enable or disable DNN shared memory output; path and TCP port stay the filter preferences");
+                    RemoteControlDiscovery.register(remoteControl, "viewer", "");
                     log.info("created " + remoteControl + " for remote control of some AEViewer functions");
                 }
             } catch (Exception ex) {
@@ -14515,101 +14527,188 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      * @return confirmation of command.
      */
     @Override
-    public String processRemoteControlCommand(RemoteControlCommand command, String line) {
+    public Object processRemoteControlCommand(RemoteControlCommand command, String line) {
         String[] tokens = line.split("\\s");
         log.finer("got command " + command + " with line=\"" + line + "\"");
         try {
             if (command.getCmdName().equals(REMOTE_START_RECORDING)
                     || command.getCmdName().equals(REMOTE_START_LOGGING)) {
                 if (tokens.length < 2) {
-                    return "not enough arguments\n";
+                    return RemoteResult.fail("not enough arguments");
                 }
                 String filename = line.substring(command.getCmdName().length() + 1);
-                // TODO: ask user to choose the data format they want to use.
                 File f = startRecording(filename, getRecordingDataFileVersion());
                 if (f == null) {
-                    return "Couldn't start recording to filename=" + filename + ", startrecording returned " + f + "\n";
-                } else {
-                    return "starting recording to " + f.getAbsoluteFile() + "\n";
+                    return RemoteResult.fail("Couldn't start recording to filename=" + filename);
                 }
+                return RemoteResult.ok("starting recording to " + f.getAbsoluteFile());
             } else if (command.getCmdName().equals(REMOTE_STOP_RECORDING)
                     || command.getCmdName().equals(REMOTE_STOP_LOGGING)) {
                 File f = stopRecording(false); // don't confirm filename
-                return "stopped recording to file " + f.getAbsolutePath() + "\n";
+                if (f == null) {
+                    return RemoteResult.fail("stopped recording but no file was open");
+                }
+                return RemoteResult.ok("stopped recording to file " + f.getAbsolutePath());
             } else if (command.getCmdName().equals(REMOTE_TOGGLE_SYNCHRONIZED_RECORDING)
                     || command.getCmdName().equals(REMOTE_TOGGLE_SYNCHRONIZED_LOGGING)) {
                 if ((jaerViewer != null) && jaerViewer.isSyncEnabled() && (jaerViewer.getViewers().size() > 1)) {
                     jaerViewer.toggleSynchronizedRecording();
-                    return "toggled synchronized recording\n";
-                } else {
-                    return "couldn't toggle synchronized recording because there is only 1 viewer or sync is disbled";
+                    return RemoteResult.ok("toggled synchronized recording");
                 }
+                return RemoteResult.fail("couldn't toggle synchronized recording because there is only 1 viewer or sync is disbled");
             } else if (command.getCmdName().equals(REMOTE_ZERO_TIMESTAMPS)) {
                 jaerViewer.zeroTimestamps();
+                return RemoteResult.ok("timestamps zeroed");
             } else if (command.getCmdName().equals(REMOTE_OPEN_FILE)) {
                 if (tokens.length < 2) {
-                    return "not enough arguments, need file to open\n";
+                    return RemoteResult.fail("not enough arguments, need file to open");
                 }
                 String filename = line.substring(REMOTE_OPEN_FILE.length() + 1);
                 try {
                     openAedatInputFile(new File(filename));
-                    return String.format("Opened file %s\n", filename);
+                    return RemoteResult.ok(String.format("Opened file %s", filename));
                 } catch (Exception e) {
-                    return String.format("Could not open file %s, caught exception %s\n", filename, e.toString());
+                    return RemoteResult.fail(String.format("Could not open file %s, caught exception %s", filename, e.toString()));
                 }
             } else if (command.getCmdName().equals(REMOTE_PAUSE)) {
                 setPaused(true);
-                return String.format("Paused viewer\n");
+                return RemoteResult.ok("Paused viewer");
             } else if (command.getCmdName().equals(REMOTE_PLAY)) {
                 setPaused(false);
-                return String.format("Started viewer\n");
+                return RemoteResult.ok("Started viewer");
             } else if (command.getCmdName().equals(REMOTE_REWIND)) {
                 if (getAePlayer() != null) {
                     getAePlayer().rewind();
-                    return String.format("Rewound playback\n");
-                } else {
-                    return String.format("No file is playing, cannot rewind\n");
+                    return RemoteResult.ok("Rewound playback");
                 }
-            } else if (command.getCmdName().equals(REMOTE_SET_MARK_IN)) {
-                if (getAePlayer() != null) {
-                    return String.format("Setting mark is not yet supported\n");
-                } else {
-                    return String.format("No file is playing, cannot set mark\n");
+                return RemoteResult.fail("No file is playing, cannot rewind");
+            } else if (command.getCmdName().equals(REMOTE_SET_MARK_IN)
+                    || command.getCmdName().equals(REMOTE_SET_MARK_OUT)) {
+                if (getAePlayer() == null) {
+                    return RemoteResult.fail("No file is playing, cannot set mark");
                 }
-            } else if (command.getCmdName().equals(REMOTE_SET_MARK_OUT)) {
-                if (getAePlayer() != null) {
-                    return String.format("Setting mark is not yet supported\n");
-                } else {
-                    return String.format("No file is playing, cannot set mark\n");
-                }
+                return RemoteResult.fail("Setting mark is not yet supported");
             } else if (command.getCmdName().equals(REMOTE_LOAD_NRV_SETTINGS)) {
                 return loadNrvSettingsFromRemote(command, line);
             } else if (command.getCmdName().equals(REMOTE_SET_NRV_REG)) {
                 return setNrvRegFromRemote(command, line);
+            } else if (command.getCmdName().equals(REMOTE_QUIT)) {
+                quitFromRemote();
+                return RemoteResult.ok("quitting");
+            } else if (command.getCmdName().equals(REMOTE_SHARED_MEMORY)) {
+                return sharedMemoryFromRemote(line);
             }
         } catch (Exception e) {
-            return e.toString() + "\n";
+            return RemoteResult.fail(e.toString());
         }
-        return null;
+        return RemoteResult.ok(null);
+    }
+
+    /** Reply first, then the normal File → Exit path. The datagram is not a shell command. */
+    private void quitFromRemote() {
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            SwingUtilities.invokeLater(this::doExitAllViewers);
+        }, "AEViewer-RemoteQuit");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * {@code sharedmemory on EventWindows} or {@code sharedmemory off}.
+     * Does not take a filesystem path.
+     */
+    private RemoteResult sharedMemoryFromRemote(String line) {
+        String rest = line.length() > REMOTE_SHARED_MEMORY.length()
+                ? line.substring(REMOTE_SHARED_MEMORY.length()).trim()
+                : "";
+        String[] tok = rest.isEmpty() ? new String[0] : rest.split("\\s+");
+        if (tok.length < 1) {
+            return RemoteResult.fail("usage: sharedmemory <on|off> [EventWindows|EventCountFrames]");
+        }
+        final boolean on;
+        if (tok[0].equalsIgnoreCase("on")) {
+            on = true;
+        } else if (tok[0].equalsIgnoreCase("off")) {
+            on = false;
+        } else {
+            return RemoteResult.fail("usage: sharedmemory <on|off> [EventWindows|EventCountFrames]");
+        }
+        final DNNOutputViaSharedMemory.OutputMode mode;
+        if (on) {
+            if (tok.length < 2) {
+                return RemoteResult.fail("usage: sharedmemory on <EventWindows|EventCountFrames>");
+            }
+            try {
+                mode = DNNOutputViaSharedMemory.OutputMode.valueOf(tok[1]);
+            } catch (IllegalArgumentException e) {
+                return RemoteResult.fail("mode must be EventWindows or EventCountFrames");
+            }
+        } else {
+            mode = null;
+        }
+        final RemoteResult[] box = new RemoteResult[1];
+        Runnable job = () -> box[0] = applySharedMemory(on, mode);
+        try {
+            if (SwingUtilities.isEventDispatchThread()) {
+                job.run();
+            } else {
+                SwingUtilities.invokeAndWait(job);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return RemoteResult.fail("interrupted");
+        } catch (Exception e) {
+            String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+            return RemoteResult.fail(msg);
+        }
+        return box[0] == null ? RemoteResult.fail("shared memory command failed") : box[0];
+    }
+
+    private RemoteResult applySharedMemory(boolean on, DNNOutputViaSharedMemory.OutputMode mode) {
+        if (!(chip instanceof net.sf.jaer.chip.AEChip aeChip)) {
+            return RemoteResult.fail("no chip");
+        }
+        DNNOutputViaSharedMemory.ensurePresent(aeChip);
+        DNNOutputViaSharedMemory dnn = DNNOutputViaSharedMemory.find(aeChip);
+        if (dnn == null) {
+            return RemoteResult.fail("DNN shared memory filter is not available");
+        }
+        if (on) {
+            dnn.setOutputMode(mode);
+            dnn.setFilterEnabled(true);
+        } else {
+            dnn.setFilterEnabled(false);
+        }
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("enabled", Boolean.valueOf(dnn.isFilterEnabled()));
+        value.put("mode", dnn.getOutputMode().name());
+        value.put("mmap", dnn.getMmapPath() == null ? "" : dnn.getMmapPath());
+        value.put("tcp", Integer.valueOf(dnn.getControlPort()));
+        return RemoteResult.ok(value);
     }
 
     /**
      * UDP {@code loadnrvsettings &lt;filename&gt;}. Parses the script and writes it through
      * {@link NRVConfig#loadSettingsFile}. The running jAER must have remote control enabled.
      */
-    private String loadNrvSettingsFromRemote(RemoteControlCommand command, String line) {
+    private RemoteResult loadNrvSettingsFromRemote(RemoteControlCommand command, String line) {
         if (line.length() <= command.getCmdName().length() + 1) {
-            return "not enough arguments, need a settings file\n";
+            return RemoteResult.fail("not enough arguments, need a settings file");
         }
         final String filename = line.substring(command.getCmdName().length() + 1).trim();
         if (!(chip != null && chip.getBiasgen() instanceof NRVConfig config)) {
-            return "current chip has no NRV settings\n";
+            return RemoteResult.fail("current chip has no NRV settings");
         }
         try {
             config.loadSettingsFile(new File(filename));
-            return "loaded " + filename + "\n";
+            return RemoteResult.ok("loaded " + filename);
         } catch (Exception e) {
-            return "load failed: " + (e.getMessage() == null ? e.toString() : e.getMessage()) + "\n";
+            return RemoteResult.fail("load failed: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
         }
     }
 
@@ -14617,11 +14716,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      * UDP {@code setnrvreg <addr> <value>}. One I2C write. A {@code MODE_SELECT} write does not
      * drain URBs and does not pulse the register back.
      */
-    private String setNrvRegFromRemote(RemoteControlCommand command, String line) {
+    private RemoteResult setNrvRegFromRemote(RemoteControlCommand command, String line) {
         final String rest = line.substring(command.getCmdName().length()).trim();
         final String[] tok = rest.split("\\s+");
         if (tok.length < 2) {
-            return "usage: setnrvreg <addr> <value>\n";
+            return RemoteResult.fail("usage: setnrvreg <addr> <value>");
         }
         final int addr;
         final int value;
@@ -14629,18 +14728,18 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             addr = parseRemoteInt(tok[0]);
             value = parseRemoteInt(tok[1]);
         } catch (NumberFormatException e) {
-            return "addr and value must be hex (0x0100) or decimal\n";
+            return RemoteResult.fail("addr and value must be hex (0x0100) or decimal");
         }
         if (addr < 0 || addr > 0xffff || value < 0 || value > 0xff) {
-            return "addr must fit in 16 bits and value in 8 bits\n";
+            return RemoteResult.fail("addr must fit in 16 bits and value in 8 bits");
         }
         if (!(aemon instanceof NRVHardwareInterface hw) || !hw.isOpen()) {
-            return "no NRV camera is open\n";
+            return RemoteResult.fail("no NRV camera is open");
         }
         try {
             hw.writeI2cRegister(addr, value);
         } catch (Exception e) {
-            return "write failed: " + (e.getMessage() == null ? e.toString() : e.getMessage()) + "\n";
+            return RemoteResult.fail("write failed: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
         }
         if (chip != null && chip.getBiasgen() instanceof NRVConfig config) {
             final NRVRegisterSetting setting = config.findRegisterSetting(addr);
@@ -14652,7 +14751,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 hw.notifyTimingRegisterChanged(addr, "setnrvreg");
             }
         }
-        return String.format("wrote 20:%04X=%02X\n", addr, value);
+        return RemoteResult.ok(String.format("wrote 20:%04X=%02X", addr, value));
     }
 
     /** Hex with a {@code 0x} prefix, otherwise decimal. {@code 0100} is 100, not {@code 0x0100}. */

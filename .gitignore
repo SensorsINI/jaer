@@ -10,6 +10,11 @@
 !/jars/okFrontPanel.dll
 !/jars/okjFrontPanel.dll
 /dist/
+# local pyjaer virtualenv (pyjaer/README.md); do not commit or Dropbox-sync
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
 hs_err*.log
 replay_pid*.log
 # Dropbox desktop client writes this into the repo root; it is a cloud placeholder, not a jAER log

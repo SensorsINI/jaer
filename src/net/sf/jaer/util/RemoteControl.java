@@ -10,7 +10,11 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.TreeMap;
@@ -93,8 +97,14 @@ public class RemoteControl /* implements RemoteControlled */{
         return JaerConstants.PREFS_ROOT.node("AEViewer");
     }
 
-    /** Default false: UDP sockets and listener threads are not created unless enabled. */
+    /**
+     * True when this process was started with {@code -Djaer.remoteControl=true}
+     * or the stored preference is on. The system property does not change the preference.
+     */
     public static boolean isEnabledPref() {
+        if (Boolean.parseBoolean(System.getProperty("jaer.remoteControl", "false"))) {
+            return true;
+        }
         return prefsNode().getBoolean(PREF_ENABLED, false);
     }
 
@@ -166,6 +176,7 @@ public class RemoteControl /* implements RemoteControlled */{
     }
 
     public void close (){
+        RemoteControlDiscovery.unregister(this);
         datagramSocket.close();
         try{
             T.join(1000);
@@ -207,6 +218,33 @@ public class RemoteControl /* implements RemoteControlled */{
             s.append(String.format("%s - %s\n",c.getCmd(),c.getDescription()));
         }
         return s.toString();
+    }
+
+    /**
+     * {@code json help} body: {@code {"ok":true,"value":[{"name","usage","description"}, ...]}}.
+     * Drops commands from the end if the datagram would exceed {@link RemoteResult#MAX_JSON_BYTES}.
+     */
+    public String jsonHelp() {
+        List<Map<String, String>> all = new ArrayList<>();
+        Map<String, RemoteControlCommand> sorted = new TreeMap<>(cmdMap);
+        for (RemoteControlCommand c : sorted.values()) {
+            Map<String, String> item = new LinkedHashMap<>();
+            item.put("name", c.getCmdName());
+            item.put("usage", c.getCmd() == null ? c.getCmdName() : c.getCmd());
+            String desc = descriptionMap.get(c.getCmdName());
+            item.put("description", desc == null ? "" : desc);
+            all.add(item);
+        }
+        List<Map<String, String>> view = all;
+        String json = RemoteResult.ok(view).toJson();
+        while (json.getBytes(StandardCharsets.UTF_8).length > RemoteResult.MAX_JSON_BYTES && !view.isEmpty()) {
+            if (view == all) {
+                view = new ArrayList<>(all);
+            }
+            view.remove(view.size() - 1);
+            json = RemoteResult.ok(view).withTruncated(true).toJson();
+        }
+        return json;
     }
 
     /**
@@ -261,7 +299,7 @@ public class RemoteControl /* implements RemoteControlled */{
 //                    System.out.println(deb1.toString());
 //                    System.out.println(deb2.toString());
 //                    String line=new String(bos.toByteArray());
-                    String line=new String(b);  // decode using default encoding
+                    String line = new String(b, StandardCharsets.UTF_8);
                     if(line.endsWith("\n")){
                         line=line.substring(0,line.length()-1);
                     }
@@ -296,35 +334,73 @@ public class RemoteControl /* implements RemoteControlled */{
                 echo(PROMPT);
                 return;
             }
-            if ( line.startsWith(HELP) ){
+            boolean jsonMode = false;
+            String dispatch = line;
+            if (dispatch.equals("json") || dispatch.startsWith("json ") || dispatch.startsWith("json\t")) {
+                jsonMode = true;
+                dispatch = dispatch.substring(4).trim();
+                if (dispatch.isEmpty()) {
+                    echo(RemoteResult.fail("not enough arguments").toJson());
+                    return;
+                }
+            }
+            if ( dispatch.startsWith(HELP) ){
                 String help = getHelp();
-                echo("See jaer console output for available commands\n"+PROMPT);
                 log.info(help);
-            } else{
-                String[] tokens = line.split("\\s");
-                String cmdTok = tokens[0];
-                if ( (cmdTok == null) || (cmdTok.length() == 0) ){
-                    return;
+                if (jsonMode) {
+                    echo(jsonHelp());
+                } else {
+                    String payload = help;
+                    if (help.getBytes(StandardCharsets.UTF_8).length > RemoteResult.MAX_JSON_BYTES) {
+                        payload = RemoteResult.truncateUtf8(help, RemoteResult.MAX_JSON_BYTES - 20) + "\nhelp truncated\n";
+                    }
+                    echo(payload + PROMPT);
                 }
-                if ( !cmdMap.containsKey(cmdTok) ){
-                    String s=String.format("%s is unknown command - send %s for help.\n"
-                            + "This RemoteControl is on port %d. You may be using the wrong UDP port. Check the console output for other ports.\n" +
-                            "%s\n",line,HELP,port,PROMPT);
+                return;
+            }
+            String[] tokens = dispatch.split("\\s");
+            String cmdTok = tokens[0];
+            if ( (cmdTok == null) || (cmdTok.length() == 0) ){
+                if (jsonMode) {
+                    echo(RemoteResult.fail("not enough arguments").toJson());
+                }
+                return;
+            }
+            if ( !cmdMap.containsKey(cmdTok) ){
+                String s=String.format("%s is unknown command - send %s for help.\n"
+                        + "This RemoteControl is on port %d. You may be using the wrong UDP port. Check the console output for other ports.\n" +
+                        "%s\n",dispatch,HELP,port,PROMPT);
+                log.warning(s);
+                if (jsonMode) {
+                    echo(RemoteResult.fail(cmdTok + " is unknown command").toJson());
+                } else {
                     echo(s);
-                    log.warning(s);
-                    return;
                 }
-                RemoteControlled controlled = controlledMap.get(cmdTok);
-                String response = controlled.processRemoteControlCommand(cmdMap.get(cmdTok),line);
-                if ( response != null ){
-                    if ( !( response.endsWith("\n") ) ){
-                        response = response + "\n";
-                    }
-                    echo(response + PROMPT);
-                } else{
-                    if ( promptEnabled ){
-                        echo(PROMPT);
-                    }
+                return;
+            }
+            RemoteControlled controlled = controlledMap.get(cmdTok);
+            Object raw = controlled.processRemoteControlCommand(cmdMap.get(cmdTok), dispatch);
+            if (jsonMode) {
+                RemoteResult result = raw instanceof RemoteResult rr
+                        ? rr
+                        : RemoteResult.fromLegacy(raw == null ? null : raw.toString());
+                echo(result.toJson());
+                return;
+            }
+            String response;
+            if (raw instanceof RemoteResult rr) {
+                response = rr.legacyText();
+            } else {
+                response = raw == null ? null : raw.toString();
+            }
+            if ( response != null ){
+                if ( !( response.endsWith("\n") ) ){
+                    response = response + "\n";
+                }
+                echo(response + PROMPT);
+            } else{
+                if ( promptEnabled ){
+                    echo(PROMPT);
                 }
             }
         }
@@ -333,7 +409,7 @@ public class RemoteControl /* implements RemoteControlled */{
             if ( (s == null) || (s.length() == 0) ){
                 return;
             }
-            byte[] b = s.getBytes();
+            byte[] b = s.getBytes(StandardCharsets.UTF_8);
             DatagramPacket echogram = new DatagramPacket(b,b.length);
             echogram.setSocketAddress(new InetSocketAddress(packet.getAddress(),packet.getPort()));
             datagramSocket.send(echogram);

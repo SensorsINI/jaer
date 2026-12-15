@@ -1,0 +1,205 @@
+"""pyjaer against a fake UDP peer and a fake mmap file. Does not start jAER."""
+
+from __future__ import annotations
+
+import json
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+import zipfile
+from pathlib import Path
+
+import numpy as np
+
+from pyjaer.remote import (
+    CommandError,
+    JaerRemote,
+    JaerTimeout,
+    _require_jaer_build,
+    parse_discovery,
+    resolve_launcher,
+)
+from pyjaer.shared_memory import decode_slot, read_mmap
+
+
+def _serve(sock: socket.socket, replies: dict[str, bytes], stop: threading.Event) -> None:
+    sock.settimeout(0.2)
+    while not stop.is_set():
+        try:
+            packet, addr = sock.recvfrom(8196)
+        except TimeoutError:
+            continue
+        except OSError:
+            break
+        text = packet.decode("utf-8")
+        reply = replies.get(text)
+        if reply is None:
+            reply = json.dumps({"ok": False, "error": "unknown"}).encode("utf-8")
+        if reply == b"":
+            continue
+        sock.sendto(reply, addr)
+
+
+class RemoteTests(unittest.TestCase):
+    def test_parse_discovery(self) -> None:
+        text = "jaer 1 abc\nviewer 8997\nviewer 8998\nchip 8995 Davis346B\n"
+        parsed = parse_discovery(text)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["id"], "abc")
+        self.assertEqual(parsed["viewers"], [8997, 8998])
+        self.assertEqual(parsed["chip"], (8995, "Davis346B"))
+        self.assertIsNone(parse_discovery("hello"))
+
+    def test_discover_and_commands(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        help_body = {
+            "ok": True,
+            "value": [
+                {
+                    "name": "startrecording",
+                    "usage": "startrecording <filename>",
+                    "description": "starts recording ae data to a file",
+                }
+            ],
+        }
+        replies = {
+            "jaer-discover": b"jaer 1 pid1\nviewer %d\nchip 8995 Davis346B\n" % port,
+            "json help": json.dumps(help_body).encode("utf-8"),
+            "json startrecording clip.aedat4": json.dumps(
+                {"ok": True, "value": "starting recording to clip.aedat4"}
+            ).encode("utf-8"),
+            "json startrecording": json.dumps({"ok": False, "error": "not enough arguments"}).encode("utf-8"),
+        }
+        stop = threading.Event()
+        thread = threading.Thread(target=_serve, args=(sock, replies, stop), daemon=True)
+        thread.start()
+        try:
+            from pyjaer.remote import discover
+
+            found = discover(timeout=0.8, port=port)
+            self.assertTrue(any(item.process_id == "pid1" for item in found))
+            remote = JaerRemote(host="127.0.0.1", viewer_port=port, chip_port=None, timeout=1.0)
+            specs = remote.viewer.commands()
+            self.assertEqual(specs[0].name, "startrecording")
+            self.assertIn("clip.aedat4", remote.viewer.start_recording("clip.aedat4"))
+            with self.assertRaises(CommandError):
+                remote.viewer.command("startrecording")
+            remote.viewer.close()
+            replies["json quit"] = json.dumps({"ok": True, "value": "exiting"}).encode("utf-8")
+            remote = JaerRemote(host="127.0.0.1", viewer_port=port, chip_port=None, timeout=1.0)
+            self.assertEqual(remote.viewer.quit(), "exiting")
+            remote.viewer.close()
+        finally:
+            stop.set()
+            sock.close()
+
+    def test_timeout(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        stop = threading.Event()
+        thread = threading.Thread(target=_serve, args=(sock, {"json pause": b""}, stop), daemon=True)
+        thread.start()
+        try:
+            remote = JaerRemote(host="127.0.0.1", viewer_port=port, chip_port=None, timeout=0.2)
+            with self.assertRaises(JaerTimeout):
+                remote.viewer.pause()
+            remote.viewer.close()
+        finally:
+            stop.set()
+            sock.close()
+
+
+def _event_file(directory: Path) -> Path:
+    header = bytearray(64)
+    header[0:4] = b"JAER"
+    struct.pack_into("<I", header, 12, 346)
+    struct.pack_into("<I", header, 16, 260)
+    struct.pack_into("<I", header, 20, 1)
+    struct.pack_into("<H", header, 24, 16)
+    struct.pack_into("<H", header, 26, 2)
+    struct.pack_into("<I", header, 36, 1)
+    struct.pack_into("<I", header, 8, 4)
+    event = struct.pack("<qHHB3x", 10, 3, 5, 1)
+    slot = bytes(header) + event
+    path = directory / "events.mmap"
+    path.write_bytes(slot + slot)
+    return path
+
+
+def _frame_file(directory: Path) -> Path:
+    header = bytearray(64)
+    header[0:4] = b"JAER"
+    struct.pack_into("<I", header, 12, 2)
+    struct.pack_into("<I", header, 16, 2)
+    struct.pack_into("<I", header, 20, 2)
+    struct.pack_into("<H", header, 24, 1)
+    struct.pack_into("<H", header, 26, 1)
+    struct.pack_into("<I", header, 8, 9)
+    slot = bytes(header) + bytes([9, 8, 7, 6])
+    path = directory / "frames.mmap"
+    path.write_bytes(slot + slot)
+    return path
+
+
+def _write_jar(path: Path, version: str, discovery: bool) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("BUILDVERSION.txt", version + "\n")
+        if discovery:
+            archive.writestr("net/sf/jaer/util/RemoteControlDiscovery.class", b"x")
+
+
+class LauncherTests(unittest.TestCase):
+    def test_missing_folder_and_installer_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                resolve_launcher(str(root / "jaer.exe"))
+            installer = root / "jAER_windows-x64_3_8_4.exe"
+            installer.write_bytes(b"")
+            with self.assertRaises(CommandError):
+                resolve_launcher(str(installer))
+
+    def test_version_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher = root / "jaer.exe"
+            launcher.write_bytes(b"")
+            jar = root / "dist" / "jAER.jar"
+            _write_jar(jar, "3.8.2", discovery=True)
+            with self.assertRaises(CommandError):
+                _require_jaer_build(launcher)
+            _write_jar(jar, "3.8.3", discovery=False)
+            with self.assertRaises(CommandError):
+                _require_jaer_build(launcher)
+            _write_jar(jar, "3.8.3", discovery=True)
+            _require_jaer_build(launcher)
+            self.assertEqual(resolve_launcher(str(root)), launcher)
+
+
+class MmapTests(unittest.TestCase):
+    def test_event_window_and_frame(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            events = read_mmap(_event_file(folder), buffer_index=0)
+            self.assertEqual(events.dtype.names, ("t", "x", "y", "p"))
+            self.assertEqual(int(events["t"][0]), 10)
+            self.assertEqual(int(events["x"][0]), 3)
+            self.assertEqual(int(events["y"][0]), 5)
+            self.assertEqual(int(events["p"][0]), 1)
+            frame = read_mmap(_frame_file(folder), buffer_index=0)
+            self.assertEqual(frame.shape, (2, 2))
+            self.assertEqual(frame.dtype, np.uint8)
+            self.assertEqual(int(frame[0, 0]), 9)
+            one = decode_slot(Path(_event_file(folder)).read_bytes()[: 64 + 16])
+            self.assertEqual(int(one["t"][0]), 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

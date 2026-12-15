@@ -1,0 +1,20 @@
+[project]
+name = "pyjaer"
+version = "0.1.0"
+description = "Launch jAER, send RemoteControl commands, and read shared-memory events"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "LGPL-2.1-only"
+authors = [{ name = "SensorsINI" }]
+dependencies = ["numpy"]
+
+[project.urls]
+Homepage = "https://github.com/SensorsINI/jaer"
+Documentation = "https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

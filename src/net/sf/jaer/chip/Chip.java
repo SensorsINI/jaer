@@ -35,6 +35,7 @@ import net.sf.jaer.biasgen.BiasgenHardwareInterface;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
 import net.sf.jaer.eventprocessing.filter.PreferencesMover;
 import net.sf.jaer.util.RemoteControl;
+import net.sf.jaer.util.RemoteControlDiscovery;
 
 /**
  * A chip, having possibly a hardware interface and a bias generator. This class
@@ -206,6 +207,7 @@ public class Chip extends Observable {
         if (RemoteControl.isEnabledPref()) {
             try {
                 remoteControl = new RemoteControl(RemoteControl.getChipPortPref());
+                RemoteControlDiscovery.register(remoteControl, "chip", getClass().getSimpleName());
                 log.info("Created " + remoteControl + " for control of " + this);
             } catch (IOException e) {
                 log.warning("couldn't make remote control for " + this + " : " + e);
