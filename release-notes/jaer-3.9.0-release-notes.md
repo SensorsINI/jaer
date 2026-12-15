@@ -33,7 +33,7 @@
   Leave one or the other. Both on the same image inserts a second copy.
 -->
 
-**jAER 3.9.0** follows **[3.8.3](https://github.com/SensorsINI/jaer/releases/tag/3.8.3)**. There is no public 3.8.4. **[pyjaer](https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md)** launches jAER from Python, sends its remote-control commands, and reads the events jAER publishes as NumPy arrays or constant-time or activity-driven frames. **File → Measure clock drift…** can measure and correct device clock drift to allow long term synchronized recordings. The **Sensor** menu shows manufacturer and model rather than cryptic internal class. Century Arks SilkyEvCam HD and HD Lite open as **Prophesee/SilkyCam:EVK4 HD**. **NAS128Stereo** captures a stereo cochlea from an OKAERTool. The experimental **SciDVSFX10** camera is supported in master. **Right-click the playback histogram** to choose the raw rate or the high-pass rise. The README now has comparison tables for the **[cameras](https://github.com/SensorsINI/jaer/blob/master/docs/event-camera-comparison-table.md)** and for **[event-camera software](https://github.com/SensorsINI/jaer/blob/master/docs/event-sensor-software-comparison-table.md)**. On Linux the recording overlay is readable, and stopping a recording leaves the other live cameras running. Tobi's experimental **PersistentView** keeps walking and then stopped fruit fly on screen.
+**jAER 3.9.0** follows **[3.8.3](https://github.com/SensorsINI/jaer/releases/tag/3.8.3)**. There is no public 3.8.4. **[pyjaer](https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md)** ([PyPI](https://pypi.org/project/pyjaer/)) launches jAER from Python, sends its remote-control commands, and reads the events jAER publishes as NumPy arrays or constant-time or activity-driven frames. **File → Measure clock drift…** can measure and correct device clock drift to allow long term synchronized recordings. The **Sensor** menu shows manufacturer and model rather than cryptic internal class. Century Arks SilkyEvCam HD and HD Lite open as **Prophesee/SilkyCam:EVK4 HD**. **NAS128Stereo** captures a stereo cochlea from an OKAERTool. The experimental **SciDVSFX10** camera is supported in master. **Right-click the playback histogram** to choose the raw rate or the high-pass rise. The README now has comparison tables for the **[cameras](https://github.com/SensorsINI/jaer/blob/master/docs/event-camera-comparison-table.md)** and for **[event-camera software](https://github.com/SensorsINI/jaer/blob/master/docs/event-sensor-software-comparison-table.md)**. On Linux the recording overlay is readable, and stopping a recording leaves the other live cameras running. Tobi's experimental **PersistentView** keeps walking and then stopped fruit fly on screen.
 
 ## Download
 
@@ -64,11 +64,13 @@ On Windows, `winget install SensorsINI.jAER` installs jAER from the Microsoft ca
 
 <h3 id="pyjaer">pyjaer</h3>
 
-**[pyjaer](https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md)** 0.1.0 launches jAER, sends its UDP remote-control commands, and reads the events jAER publishes through **File → Remote → DNN shared memory**. jAER stays the desktop app. The package does not import PyTorch. The only dependency is NumPy. Python 3.11 or newer. Install from a checkout of this repository (a PyPI upload comes later):
+**[pyjaer](https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md)** 0.1.0 launches jAER, sends its UDP remote-control commands, and reads the events jAER publishes through **File → Remote → DNN shared memory**. jAER stays the desktop app. The package does not import PyTorch. The only dependency is NumPy. Python 3.11 or newer. Install from **[PyPI](https://pypi.org/project/pyjaer/)**:
 
 ```shell
-uv pip install -e pyjaer
+uv pip install pyjaer
 ```
+
+A checkout of this repository can use `uv pip install -e pyjaer` instead.
 
 ```python
 import pyjaer

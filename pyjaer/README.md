@@ -4,17 +4,17 @@
 
 jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, and offline AEDAT / HDF5 / CSV readers stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
 
-Install from a checkout of this repository, or with `uv pip install pyjaer` after that version is on PyPI. Python 3.11 or newer. The only dependency is NumPy. From the jAER repository root, with your own virtual environment already active:
-
-**If you are not installing into an existing virtual environment of your own, follow [Virtual environment with uv](#virtual-environment-with-uv) at the end of this page first.**
+Install from **[PyPI](https://pypi.org/project/pyjaer/)**. Python 3.11 or newer. The only dependency is NumPy.
 
 ```shell
-uv pip install -e pyjaer
+uv pip install pyjaer
 ```
 
-[`uv`](https://docs.astral.sh/uv/) is the most modern, super fast way (in 2026) to manage python environments. It writes into the active environment, including a Conda environment. When none is active it uses `.venv` in this folder. When `uv` is not installed, use `python -m pip install -e pyjaer`.
+[`uv`](https://docs.astral.sh/uv/) is the most modern, super fast way (in 2026) to manage python environments. It writes into the active environment, including a Conda environment. When `uv` is not installed, use `python -m pip install pyjaer`.
 
-`Failed to hardlink files; falling back to full copy` means the install still finished. uv's package cache and the environment are on different drives (the cache on `C:`, this Dropbox checkout on `F:`). A hard link cannot cross drives, so uv copies the files. Pass `--link-mode=copy` to skip the warning.
+From a checkout of this repository, with your own virtual environment already active, an editable install is `uv pip install -e pyjaer`. **If you are not installing into an existing virtual environment of your own, follow [Virtual environment with uv](#virtual-environment-with-uv) at the end of this page first.**
+
+`Failed to hardlink files; falling back to full copy` means that editable install still finished. uv's package cache and the environment are on different drives (the cache on `C:`, this Dropbox checkout on `F:`). A hard link cannot cross drives, so uv copies the files. Pass `--link-mode=copy` to skip the warning.
 
 ## Start and stop jAER
 
@@ -212,7 +212,7 @@ It does not upload itself to PyPI, speak mDNS, or open the older UDP event-strea
 
 ## Virtual environment with uv
 
-[`uv`](https://docs.astral.sh/uv/) installs into a virtual environment. Use this section when you are not installing into an environment you already have. pyjaer needs Python 3.11 or newer. Create the environment once per checkout, from the jAER repository root. A later terminal only needs the activate line.
+[`uv`](https://docs.astral.sh/uv/) installs into a virtual environment. Use this section when you are not installing into an environment you already have. pyjaer needs Python 3.11 or newer. The blocks below are an editable install from a checkout of this repository. For the published package, use `uv pip install pyjaer` in place of `uv pip install -e pyjaer`. Create the environment once per checkout, from the jAER repository root. A later terminal only needs the activate line.
 
 Pass the version on `uv venv`. Two shortcuts reuse an old interpreter:
 
