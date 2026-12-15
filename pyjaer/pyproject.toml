@@ -2,10 +2,18 @@
 name = "pyjaer"
 version = "0.1.0"
 description = "Launch jAER, send RemoteControl commands, and read shared-memory events"
-readme = "README.md"
+readme = "packaging/README.md"
 requires-python = ">=3.11"
 license = "LGPL-2.1-only"
 authors = [{ name = "SensorsINI" }]
+keywords = ["jaer", "event-camera", "dvs", "neuromorphic"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+]
 dependencies = ["numpy"]
 
 [project.urls]

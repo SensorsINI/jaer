@@ -12,6 +12,7 @@
 /dist/
 # local pyjaer virtualenv (pyjaer/README.md); do not commit or Dropbox-sync
 .venv/
+pyjaer/dist/
 __pycache__/
 *.py[cod]
 *.egg-info/

@@ -109,6 +109,12 @@ Releases
                           More rows: -Djaer.asset.downloads.limit=20
                           All files: -Djaer.asset.downloads.all=true
 
+pyjaer (PyPI)
+  pyjaer-build            uv build in pyjaer/ (sdist + wheel in pyjaer/dist). No upload.
+  pyjaer-publish          pyjaer-build, then uv publish to PyPI.
+                          Login once: uv auth login pypi. Or set UV_PUBLISH_TOKEN in the shell.
+                          Does not follow VERSION.txt. See pyjaer/README-pyjaer-pypi.md
+
 Scripts (not Ant)
   scripts/run-jaer-fast.bat|.sh    launch from build/classes without ant
 ]]></echo>
@@ -1702,6 +1708,21 @@ See docs/README-releasing-tagging.md
             <arg file="${basedir}/scripts/replace-installed-jaer-jar.sh"/>
             <arg file="${dist.jar}"/>
             <arg file="${jaer.install4j.project}"/>
+        </exec>
+    </target>
+
+    <target name="pyjaer-build" description="Build the pyjaer sdist and wheel with uv into pyjaer/dist. Does not upload.">
+        <delete dir="${basedir}/pyjaer/dist" quiet="true"/>
+        <exec executable="uv" dir="${basedir}/pyjaer" failonerror="true" searchpath="true">
+            <arg value="build"/>
+        </exec>
+    </target>
+
+    <target name="pyjaer-publish" depends="pyjaer-build"
+            description="Upload pyjaer/dist to PyPI (uv publish). Needs uv auth login pypi or UV_PUBLISH_TOKEN. A version cannot be uploaded twice.">
+        <echo message="Uploading pyjaer to PyPI. The version in pyjaer/pyproject.toml cannot be replaced after this succeeds."/>
+        <exec executable="uv" dir="${basedir}/pyjaer" failonerror="true" searchpath="true">
+            <arg value="publish"/>
         </exec>
     </target>
 </project>

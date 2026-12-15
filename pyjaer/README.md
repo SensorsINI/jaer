@@ -4,7 +4,7 @@
 
 jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, and offline AEDAT / HDF5 / CSV readers stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
 
-Install from a checkout of this repository (PyPI upload comes later, after this tree has been used locally). Python 3.11 or newer. The only dependency is NumPy. From the jAER repository root, with your own virtual environment already active:
+Install from a checkout of this repository, or with `uv pip install pyjaer` after that version is on PyPI. Python 3.11 or newer. The only dependency is NumPy. From the jAER repository root, with your own virtual environment already active:
 
 **If you are not installing into an existing virtual environment of your own, follow [Virtual environment with uv](#virtual-environment-with-uv) at the end of this page first.**
 
@@ -208,7 +208,7 @@ The shared-memory TCP server stays on `127.0.0.1`.
 
 ## What this package does not do
 
-It does not upload itself to PyPI, speak mDNS, or open the older UDP event-stream transport. Live events here are EventWindows from shared memory.
+It does not upload itself to PyPI, speak mDNS, or open the older UDP event-stream transport. Maintainers upload a release with `ant pyjaer-publish` ([README-pyjaer-pypi.md](README-pyjaer-pypi.md)). Live events here are EventWindows from shared memory.
 
 ## Virtual environment with uv
 
