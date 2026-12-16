@@ -84,6 +84,8 @@ public class JaerConstants {
     public static final String HELP_URL_USER_GUIDE = "https://docs.google.com/document/d/1fb7VA8tdoxuYqZfrPfT46_wiT1isQZwTHgX8O22dJ0Q/edit?usp=sharing";
     public static final String HELP_URL_INIVATION_CAMERAS = "https://docs.inivation.com/hardware/current-products/index.html";
     public static final String HELP_URL_PROPHESEE_CAMERAS = "https://docs.prophesee.ai/stable/hw/sensors/index.html";
+    /** Century Arks SilkyEvCam HD product page (IMX636). */
+    public static final String HELP_URL_CENTURYARKS_CAMERAS = "https://centuryarks.com/en/silkyevcam-hd/";
     public static final String HELP_URL_NRV_CAMERAS = "https://nrvcorp.github.io/docs/";
     /** @deprecated use {@link #HELP_URL_INIVATION_CAMERAS} */
     @Deprecated

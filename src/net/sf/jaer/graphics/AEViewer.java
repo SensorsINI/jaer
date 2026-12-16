@@ -1372,6 +1372,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     "iniVation hardware product guides (DVXplorer, DAVIS, sync, connectors)"));
             manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_URL_PROPHESEE_CAMERAS, "Prophesee / SilkyCam cameras",
                     "One Sensor chip (Prophesee/SilkyCam:EVK4 HD) covers EVK4 HD and SilkyEvCam HD (IMX636) and SilkyEvCam HD Lite (IMX646, same settings). Opens Prophesee sensor docs."));
+            manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_URL_CENTURYARKS_CAMERAS, "CenturyArks/SilkyCam",
+                    "Century Arks SilkyEvCam HD product page (IMX636)"));
             manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_URL_NRV_CAMERAS, "NRV cameras",
                     "NRV DELTA / RC1S technical documentation (SDK, event format, products)"));
             manufacturersMenu.add(makeHelpURLMenuItem(JaerConstants.HELP_USER_GUIDE_URL_FLASHY, "Inivation Flashy reflashing guide",
