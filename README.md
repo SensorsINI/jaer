@@ -85,7 +85,7 @@ You can also
 | winget | `SensorsINI.jAER` | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Homebrew | `jaer` | ❌ | `dv-runtime` | ❌ | ❌ | ❌ |
 | apt/deb | `.deb` | 🟡 `metavision-openeb` | 🟡 `dv-gui` | 🟡 `metavision-sdk` | 🟡 `delta-sdk` | ❌ |
-| pip/uv | ❌ | ❌ | `dv-processing` | ❌ | ❌ | `neuromorphic-drivers` |
+| PyPI | [`pyjaer`](https://pypi.org/project/pyjaer/) | ❌ | [`dv-processing`](https://pypi.org/project/dv-processing/) | ❌ | ❌ | [`neuromorphic-drivers`](https://pypi.org/project/neuromorphic-drivers/) |
 | Embedded ARM | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) |
 | Self-update | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
@@ -100,7 +100,7 @@ You can also
 | Export types | AEDAT-4, AEDZ, CSV, DSEC HDF5, MP4 | HDF5, DAT, CSV | AEDAT-4, CSV | HDF5, AVI, DAT, CSV | HDF5, BMP, AVI | None |
 | Playback formats | AEDAT-4/3/2/1, AEDZ, RAW EVT3, DAT, DSEC HDF5, ROS1 bag, CSV | RAW, DAT, HDF5 | AEDAT-4 | RAW, HDF5, DAT | .dvs, .cisraw | None |
 | Serving modes | Shared memory, HTTP MJPEG, v4l2, ROS2 | ❌ | TCP and local-socket AEDAT-4 | ❌ | ROS1 (Ubuntu 20.04) | ❌ |
-| Python (DNN / SNN) | RemoteControl UDP; shared memory to an external process; AEDAT-4, HDF5, CSV offline | Python bindings; Core ML preprocess, no training loops | `dv-processing` bindings; no trainer | PyTorch training (detection, flow, classification) | No Python API; CSV, HDF5 export | In-process NumPy; no trainer (tonic is separate) |
+| Python (DNN / SNN) | [`pyjaer`](pyjaer/README.md); shared memory to an external process; AEDAT-4, HDF5, CSV offline | Python bindings; Core ML preprocess, no training loops | `dv-processing` bindings; no trainer | PyTorch training (detection, flow, classification) | No Python API; CSV, HDF5 export | In-process NumPy; no trainer (tonic is separate) |
 
 ### Capabilities
 
