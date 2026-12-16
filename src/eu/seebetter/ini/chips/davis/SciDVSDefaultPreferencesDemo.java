@@ -10,7 +10,7 @@
  * Biasgen.importPreferences (batch-edit, pot load) rather than the raw
  * Preferences.importPreferences fallback.
  *
- * The canonical asset is biasgenSettings/SciDVS/SciDVS.xml
+ * The canonical asset is deviceSettings/SciDVS/SciDVS.xml
  * (SciDVS_mirrAmp_very_sensitive2 from origin/scidvs), remounted under jaer/chips/SciDVS.
  *
  * Usage: SciDVSDefaultPreferencesDemo <scenario> [<scenario> ...]
@@ -41,7 +41,7 @@ import org.objenesis.ObjenesisStd;
 public class SciDVSDefaultPreferencesDemo {
 
     private static final String PREFS_PATH = "jaer/chips/SciDVS";
-    private static final String DESIRED_PATH = "biasgenSettings/SciDVS/SciDVS.xml";
+    private static final String DESIRED_PATH = "deviceSettings/SciDVS/SciDVS.xml";
     private static final String EXPOSURE_KEY = "APS.Exposure";
     private static final String DVS_RUN_KEY = "DVS.Run";
     private static final String EXPECTED_EXPOSURE = "5000";
@@ -280,7 +280,7 @@ public class SciDVSDefaultPreferencesDemo {
     /** A missing explicit file: returns false, no marker, no escaped exception. */
     private static int scenarioMissingFile(final Preferences node) {
         final SciDVS chip = freshChip(node);
-        chip.setDefaultPreferencesFile("biasgenSettings/SciDVS/does-not-exist-canary.xml");
+        chip.setDefaultPreferencesFile("deviceSettings/SciDVS/does-not-exist-canary.xml");
         int failures = 0;
 
         final boolean loaded = chip.maybeLoadDefaultPreferences();

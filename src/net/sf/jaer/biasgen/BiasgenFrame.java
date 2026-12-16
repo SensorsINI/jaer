@@ -119,16 +119,12 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
                 f = new File(f, "NRV");
             }
             defaultFolder = f.getPath();
+            defaultFolder = shippedSettingsFolder(defaultFolder);
             log.info("default hardware configuration file path is " + defaultFolder);
         } catch (Exception e) {
         }
 
-        String lastFilePath = prefs.get("BiasgenFrame.lastFile", defaultFolder);
-        lastFile = new File(lastFilePath);
-        if (!lastFile.exists()) {
-            log.info("lastFile " + lastFile + " does not exist, setting it to " + defaultFolder);
-            lastFile = new File(defaultFolder);
-        }
+        lastFile = rememberedSettingsFile();
         if (biasgen instanceof NRVConfig) {
             final NRVConfig nrvConfig = (NRVConfig) biasgen;
             if (nrvConfig.loadLastSettingsFromPreferences(lastFile)) {
@@ -493,6 +489,44 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
     }
 
     /**
+     * Folder for the file dialog: the parent of this chip's shipped
+     * {@code deviceSettings} XML when that directory exists.
+     */
+    private String shippedSettingsFolder(String fallback) {
+        if (chip == null) {
+            return fallback;
+        }
+        String shipped = chip.resolveDefaultPreferencesFile();
+        if (shipped == null || shipped.isEmpty() || shipped.contains("biasgenSettings")) {
+            return fallback;
+        }
+        File shippedFile = new File(shipped);
+        if (!shippedFile.isAbsolute()) {
+            shippedFile = new File(System.getProperty("user.dir"), shipped);
+        }
+        File shippedDir = shippedFile.getParentFile();
+        if (shippedDir != null && shippedDir.isDirectory()) {
+            return shippedDir.getPath();
+        }
+        return fallback;
+    }
+
+    /** Remembered settings file, or the chip folder. A biasgenSettings path is not used. */
+    private File rememberedSettingsFile() {
+        String lastFilePath = prefs.get("BiasgenFrame.lastFile", defaultFolder);
+        if (lastFilePath != null && lastFilePath.contains("biasgenSettings")) {
+            log.info("ignoring deprecated biasgenSettings path " + lastFilePath + "; using " + defaultFolder);
+            return new File(defaultFolder);
+        }
+        File remembered = new File(lastFilePath == null ? defaultFolder : lastFilePath);
+        if (!remembered.exists()) {
+            log.info("lastFile " + remembered + " does not exist, setting it to " + defaultFolder);
+            return new File(defaultFolder);
+        }
+        return remembered;
+    }
+
+    /**
      * Shows a dialog to choose a file to store preferences to. If the users
      * successfully writes the file, then the preferences are also stored in the
      * preferences tree as default values.
@@ -698,12 +732,7 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
         XMLFileFilter xmlOrAedatFilter = new XmlAedatFileFilter();
         XMLFileFilter xmlFilter = new XMLFileFilter();
 
-        String lastFilePath = prefs.get("BiasgenFrame.lastFile", defaultFolder);
-        lastFile = new File(lastFilePath);
-        if (!lastFile.exists()) {
-            log.warning("last file for hardware configuration " + lastFile + " does not exist, using " + defaultFolder);
-            lastFile = new File(defaultFolder);
-        }
+        lastFile = rememberedSettingsFile();
         chooser.addChoosableFileFilter(xmlFilter);
         chooser.addChoosableFileFilter(xmlOrAedatFilter);
         if (biasgen instanceof NRVConfig) {

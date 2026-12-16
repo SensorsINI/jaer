@@ -112,5 +112,5 @@ of `CypressFX3.AEReader` (endpoint 0x81). The reader uses the transfer session
 handling of `CypressFX3.AEReader`. The FX10 decoder can be replaced by
 `SciDVSGaerDecoder` fed with the converter output.
 
-Bias XML under `biasgenSettings/SciDVS` is a local working set and is not in
-git. A few working sets will live in `deviceSettings/SciDVS`.
+The default bias file is `deviceSettings/SciDVS/SciDVS.xml`, shared by
+`SciDVS` and `SciDVSFX10`. `biasgenSettings/` is not read.

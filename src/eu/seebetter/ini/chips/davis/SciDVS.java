@@ -36,7 +36,8 @@ public class SciDVS extends DavisBaseCamera {
 
 	public SciDVS() {
 		setName("SciDVS");
-		setDefaultPreferencesFile("biasgenSettings/SciDVS/SciDVS.xml");
+		setDefaultPreferencesFile("deviceSettings/SciDVS/SciDVS.xml");
+		log.info(getClass().getSimpleName() + " default bias file is " + getDefaultPreferencesFile());
 
 		setSizeX(SciDVS.WIDTH_PIXELS);
 		setSizeY(SciDVS.HEIGHT_PIXELS);
