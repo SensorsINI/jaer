@@ -1,6 +1,6 @@
 # pyjaer
 
-`pyjaer` launches jAER, sends its UDP remote-control commands, and reads the events jAER publishes through **File → Remote → DNN shared memory**.
+`pyjaer` launches jAER, sends its UDP remote-control commands, and reads the events jAER publishes through **File → Remote → DNN shared memory**. Date can be delivered either as raw (t,x,y,p) NumPy arrays or as frames with a variety of frame exposure modes.
 
 jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, and offline AEDAT / HDF5 / CSV readers stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
 
@@ -116,7 +116,7 @@ This example shows how to get constant-count frames from jaer into python.
 
 `frames()` is a uint8 event-count image, shape `(height, width)`. Matplotlib is not part of pyjaer (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.  Or, if a camera is plugged in, jaer should find it and start it after it launches.
 
-
+The frame exposure mode is selected via the GUI: either `Constant-Duration` (conventional computer vision Nyquist sampling), or via more interesting, activity-driven, constant-information methods (`Cosntant-Count` and `Area-Event-Count`). 
 
 ```python
 import matplotlib.pyplot as plt
