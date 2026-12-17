@@ -111,8 +111,17 @@ Local unsigned smoke (existing `dist/jAER.jar`): `ant install4j-win` / `install4
 |------|------|
 | Change recordings after a release | [`README-sample-data.md`](README-sample-data.md) — `ant upload-sample-data-current`, then a new `-rc` so assemble copies the new zip |
 | Drop old GitHub assets | [`scripts/prune-old-release-assets.ps1`](../scripts/prune-old-release-assets.ps1) |
-| Homebrew cask | [`packaging/homebrew/README.md`](../packaging/homebrew/README.md) |
-| winget | [`packaging/winget/README.md`](../packaging/winget/README.md) |
 | Mini notarization fallback | [`packaging/macos-notarization.md`](../packaging/macos-notarization.md) |
 
 Do **not** `ant upload-installers` over a Release that `release.yml` already filled. Do **not** `ant upload-installers-clobber-windows` after Azure has signed.
+
+## Package managers
+
+Approving **publish-release** publishes GitHub Latest and `updates.xml`. Update winget and Homebrew from that same public tag. Skip `-rc` tags; hash the exe and DMGs on the public release, because the public tag rebuilds the installers.
+
+| Catalog | Release steps |
+|---------|----------------|
+| winget (`SensorsINI.jAER`) | [`packaging/winget/README.md`](../packaging/winget/README.md) — SHA256 of the Azure-signed exe, `ManifestVersion: 1.28.0`, then the `microsoft/winget-pkgs` PR (`wingetcreate update` on later versions) |
+| Homebrew cask (`sensorsini/jaer`) | [`packaging/homebrew/README.md`](../packaging/homebrew/README.md) — SHA256 of both notarized DMGs in [`Casks/jaer.rb`](../packaging/homebrew/Casks/jaer.rb), then push the tap [`SensorsINI/homebrew-jaer`](https://github.com/SensorsINI/homebrew-jaer) |
+
+The Linux `.deb` is already a Release asset from assemble. Install notes: [`packaging/deb/README.md`](../packaging/deb/README.md). Overview of all channels: [`packaging/README.md`](../packaging/README.md).
