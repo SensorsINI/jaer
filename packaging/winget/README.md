@@ -1,57 +1,136 @@
 # winget (Windows)
 
-[winget](https://learn.microsoft.com/en-us/windows/package-manager/winget/) is Microsoft’s Windows package manager. The public catalog is [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs). You do not upload the ~200 MB exe there. You open a PR with three small YAML files in this folder. Microsoft’s bots download the `InstallerUrl` and check SHA256; reviewers merge. Only then can anyone run:
+[winget](https://learn.microsoft.com/en-us/windows/package-manager/winget/) installs jAER from the public catalog [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs). The catalog stores three small YAML files. Microsoft’s bots download the exe from `InstallerUrl` and check `InstallerSha256`. After the PR merges:
 
 ```text
 winget install SensorsINI.jAER
 winget upgrade SensorsINI.jAER
 ```
 
-Package identifier: `SensorsINI.jAER` (x64 only, install4j media id 26). Folder in winget-pkgs: `manifests/s/SensorsINI/jAER/<version>/`.
+Package identifier: `SensorsINI.jAER` (x64 only, install4j media id 26). Catalog folder: `manifests/s/SensorsINI/jAER/<version>/`. The same three files are kept in this repo under `packaging/winget/<version>/`.
 
-## Schema 1.28.0, first catalog version is Latest
+GitHub Latest and `updates.xml` are a separate step. Run the list below only after that public tag is [Latest](https://github.com/SensorsINI/jaer/releases/latest). Tag pipeline: [`docs/README-releasing-tagging.md`](../../docs/README-releasing-tagging.md).
 
-`winget validate` on the Windows client still accepts manifest schema **1.6.0**. The winget-pkgs repository does not. Review of [PR 442111](https://github.com/microsoft/winget-pkgs/pull/442111) requires `ManifestVersion: 1.28.0`. WingetCreate 1.12.13 still writes 1.6.0, so set 1.28.0 by hand and run `winget validate --manifest` before updating the PR.
+## After each public release
 
-The open PR started at **3.5.3**. GitHub Latest is now a later public tag. Point the PR at that Latest exe (not an rc, and not `VERSION.txt` if it is ahead of Latest). `InstallerSha256` in `3.5.2/` stays 64 zeros.
+Run this in **Windows PowerShell 5.1** (`powershell.exe`), the default host on Windows 11. Paste into that window, not Git Bash and not `pwsh` unless you mean to. One session, starting in the jAER repo root. There is no helper script for this update (`scripts/` has no winget target).
 
-The public tag **rebuilds** the exe ([`docs/README-releasing-tagging.md`](../../docs/README-releasing-tagging.md)). A PR that hashes an rc will fail the day Latest is published.
+Set `$ver` to the public tag (`3.9.0`). Set `$prev` to the newest `packaging\winget` folder that already has a real `InstallerSha256` (today `3.8.0`). Leave `packaging\winget\3.5.2` alone; its hash is still 64 zeros.
 
-Gate: [GitHub Latest](https://github.com/SensorsINI/jaer/releases/latest) is the public **3.5.3** tag, and the exe Properties → Digital Signatures → **Tobias Delbruck** ([Azure Artifact Signing](../azure-artifact-signing.md)).
+The exe name uses underscores: tag `3.9.0` is `jAER_windows-x64_3_9_0.exe`. Hash that public-tag file. The public tag rebuilds the installer, so a hash from an `-rc` asset will not match Latest. Stop if a `git` or `gh` line returns a non-zero `$LASTEXITCODE`.
 
-## Publisher
+1. **Confirm the release.** The tag is public (the Actions publish-release job has been approved). The exe is signed by **Tobias Delbruck** ([Azure Artifact Signing](../azure-artifact-signing.md)). `$releaseDate` is the `ReleaseDate` value (`YYYY-MM-DD`).
 
-YAML `Publisher` is **Tobias Delbruck**, matching Azure Public Trust on the signed exe.
+   Quote the `--json` field list. A bare comma is PowerShell’s array operator, so `gh` would see separate arguments and reject them.
 
-That string may differ from install4j’s company field (`Sensors Group - Inst. of Neuroinformatics…` in `install4j/jaer.install4j`), which is what Apps & Features often shows. After one real install of the Latest exe, if ARP Publisher or DisplayName disagree with the YAML, add `AppsAndFeaturesEntries` so `winget upgrade` still matches. Do not invent a publisher that disagrees with the signed exe.
+   ```powershell
+   $repo = (Get-Location).Path
+   $ver = "3.9.0"
+   $prev = "3.8.0"
+   $prevDir = Join-Path $repo "packaging\winget\$prev"
+   if (-not (Test-Path -LiteralPath $prevDir)) {
+       throw "Current directory is not the jAER repo root (missing packaging\winget\$prev)"
+   }
+   $rel = gh release view $ver -R SensorsINI/jaer --json "tagName,isDraft,isPrerelease,publishedAt" | ConvertFrom-Json
+   $releaseDate = ([string]$rel.publishedAt).Substring(0, 10)
+   "draft={0} prerelease={1} date={2}" -f $rel.isDraft, $rel.isPrerelease, $releaseDate
+   ```
 
-## Fill SHA256 (after the public Latest tag)
+   `draft` and `prerelease` are both `False`.
 
-```text
-gh release download <tag> -p "jAER_windows-x64_<underscores>.exe"
-Get-FileHash -Algorithm SHA256 .\jAER_windows-x64_<underscores>.exe
-```
+2. **Download the exe and hash it.** `Get-FileHash` returns uppercase. The manifest pattern is lowercase hex, so `.ToLower()` is the value you paste. The `-f` form keeps `.exe` literal; `"...$us.exe"` would read `$us.exe` as a property.
 
-Copy `3.5.2/` to a `<version>/` folder, set `ManifestVersion: 1.28.0` in all three YAML files, and paste the hash into `SensorsINI.jAER.installer.yaml`. Commit in this repo first. Pin the URL at `/releases/download/<tag>/…`, not `/releases/latest/download/` and not Dropbox.
+   ```powershell
+   $us = $ver -replace '\.', '_'
+   $file = "jAER_windows-x64_{0}.exe" -f $us
+   $url = "https://github.com/SensorsINI/jaer/releases/download/{0}/{1}" -f $ver, $file
+   $dir = Join-Path $env:TEMP "jaer-$ver"
+   New-Item -ItemType Directory -Path $dir -Force | Out-Null
+   gh release download $ver -R SensorsINI/jaer -D "$dir" --clobber -p $file
+   if ($LASTEXITCODE -ne 0) { throw "gh release download failed" }
+   $hash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $dir $file)).Hash.ToLower()
+   $url
+   $hash
+   ```
 
-## Validate on this machine (no GitHub PR)
+3. **Copy the previous manifests.** Create the destination first. `Copy-Item -Recurse` onto a folder that does not exist yet is unreliable in Windows PowerShell 5.1.
 
-```text
-winget validate --manifest packaging\winget\3.6.2
-```
+   ```powershell
+   $dst = Join-Path $repo "packaging\winget\$ver"
+   New-Item -ItemType Directory -Path $dst -Force | Out-Null
+   Copy-Item -Path (Join-Path $prevDir "*") -Destination $dst
+   ```
 
-That checks YAML against the client schema. It does **not** download the exe, and it still accepts deprecated `1.6.0`. The winget-pkgs policy check is stricter: `ManifestVersion` must be `1.28.0`. Placeholder SHA256 is schema-valid; do not submit until the hash is from the public Latest tag.
+4. **Edit the three YAML files** in `packaging\winget\$ver`.
 
-`winget install --manifest packaging\winget\3.5.2` fails while SHA256 is zeros.
+   | File | Set |
+   |------|-----|
+   | `SensorsINI.jAER.yaml` | `PackageVersion` to `$ver` |
+   | `SensorsINI.jAER.installer.yaml` | `PackageVersion`, `ReleaseDate` (`$releaseDate`), `InstallerUrl` (`$url`), `InstallerSha256` (`$hash`), and the SHA256 comment |
+   | `SensorsINI.jAER.locale.en-US.yaml` | `PackageVersion`, and `ReleaseNotesUrl` to `https://github.com/SensorsINI/jaer/releases/tag/$ver` |
 
-## Update the open pull request
+   Pin `/releases/download/<tag>/`. `/releases/latest/download/` moves out from under the hash.
 
-[PR 442111](https://github.com/microsoft/winget-pkgs/pull/442111) is the first package. Push schema and version fixes to that branch. Do not open a second new-package PR. `wingetcreate submit` writes `ManifestVersion: 1.6.0` (WingetCreate 1.12.13); do not let it replace a 1.28.0 manifest.
+   Leave these as copied: `ManifestVersion: 1.28.0`, the `schema.json` comment on that same version, `Publisher: Tobias Delbruck`, `Architecture: x64`, and `InstallerSwitches` (`-q`, and `-q -splash "Installing jAER"`). winget-pkgs rejects schema 1.6.0. `winget validate` on the client still accepts 1.6.0, so the file contents are the check that matters.
 
-Do not replace the GitHub release assets named in the PR after the bots have hashed them, without a new SHA256 and a new commit.
+5. **Validate.**
 
-## Later public versions
+   ```powershell
+   winget validate --manifest (Join-Path $repo "packaging\winget\$ver")
+   if ($LASTEXITCODE -ne 0) { throw "winget validate failed" }
+   ```
 
-`wingetcreate update` still emits schema 1.6.0. After it writes the files, set `ManifestVersion: 1.28.0` in each YAML file and `winget validate --manifest` before pushing.
+   Optional local install, before the PR: `winget install --manifest (Join-Path $repo "packaging\winget\$ver")`.
 
-Silent and silent-with-progress both pass install4j `-q`. `-splash` is only valid together with `-q`; a splash title alone leaves the GUI waiting, which fails the winget unattended check. An unattended install (`context.isUnattended()`, including winget `--silent`) writes `.jaer-packaged-install` in the install directory. Homebrew `postflight` writes the same marker. Path heuristics will not match `C:\Program Files\jAER`.
+6. **Commit the new folder** in the jAER repo.
+
+   ```powershell
+   Set-Location $repo
+   git add -- "packaging/winget/$ver"
+   git commit -m "Add winget manifests for jAER $ver."
+   ```
+
+7. **Open the catalog PR** from your fork of [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs). One open PR for this package. Title: `Update: SensorsINI.jAER to 3.9.0`. Last update: [PR 492030](https://github.com/microsoft/winget-pkgs/pull/492030) (3.8.0). First package: [PR 442111](https://github.com/microsoft/winget-pkgs/pull/442111) (3.7.0).
+
+   The fork clone on this Windows machine is `C:\Users\tobid\winget-pkgs`. Once, in that clone: `git remote add upstream https://github.com/microsoft/winget-pkgs.git` (`origin` stays your fork). `gh pr create` has to run inside that clone so the head branch is the fork, not jAER. `Pop-Location` returns you to the jAER repo.
+
+   ```powershell
+   $pkgs = "C:\Users\tobid\winget-pkgs"
+   Push-Location $pkgs
+   git fetch upstream
+   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "git fetch upstream failed" }
+   git switch master
+   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "git switch master failed" }
+   git pull upstream master
+   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "git pull upstream master failed" }
+   git switch -c "SensorsINI.jAER-$ver"
+   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "git switch -c failed" }
+   $dest = Join-Path $pkgs "manifests\s\SensorsINI\jAER\$ver"
+   New-Item -ItemType Directory -Path $dest -Force | Out-Null
+   Copy-Item -Path (Join-Path $repo "packaging\winget\$ver\*") -Destination $dest
+   git add -- "manifests/s/SensorsINI/jAER/$ver"
+   git commit -m "Update SensorsINI.jAER to $ver."
+   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "git commit failed" }
+   git push -u origin HEAD
+   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "git push failed" }
+   gh pr create --repo microsoft/winget-pkgs --title "Update: SensorsINI.jAER to $ver" --body "Update SensorsINI.jAER to $ver from the public GitHub release exe. ManifestVersion 1.28.0. Validated with winget validate --manifest."
+   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "gh pr create failed" }
+   Pop-Location
+   ```
+
+   `wingetcreate update SensorsINI.jAER -v $ver -u $url` can draft this folder. WingetCreate 1.12.13 writes `ManifestVersion: 1.6.0`. Set `1.28.0` in each YAML and in the schema comment, then `winget validate --manifest`, before pushing. A later `wingetcreate submit` will overwrite that 1.28.0 manifest with 1.6.0 if you let it regenerate the files.
+
+8. **After the bots pass and the PR merges**, on a machine that already has an older jAER from winget:
+
+   ```powershell
+   winget source update
+   winget upgrade SensorsINI.jAER
+   ```
+
+   While the PR is open, leave that GitHub release exe in place. Replacing the file changes the hash the bots already checked; ship a new commit with the new SHA256 instead.
+
+## Values that stay
+
+`Publisher` is **Tobias Delbruck**, the Azure Public Trust name on the signed exe. install4j’s company field (`Sensors Group - Inst. of Neuroinformatics…`) is what Apps & Features often shows. If `winget upgrade` stops matching after a real install, add `AppsAndFeaturesEntries` for that ARP Publisher and DisplayName. Keep the YAML publisher equal to the signature.
+
+Silent and silent-with-progress both pass install4j `-q`. `-splash` is valid together with `-q`. A splash title alone leaves the GUI waiting, and the unattended winget check fails. An unattended install writes `.jaer-packaged-install` in the install directory, which hides in-app **Download and install**. Those installs move forward with `winget upgrade SensorsINI.jAER`.

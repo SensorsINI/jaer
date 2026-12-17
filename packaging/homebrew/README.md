@@ -1,88 +1,107 @@
 # Homebrew cask (macOS)
 
-[Homebrew](https://brew.sh/) named itself after home brewing. The commands still use that vocabulary.
+The cask is [`Casks/jaer.rb`](Casks/jaer.rb). The tap users install from is [SensorsINI/homebrew-jaer](https://github.com/SensorsINI/homebrew-jaer) (`brew tap sensorsini/jaer`). This folder is the copy in the jAER repo. Brew reads the tap, so each release updates both files.
 
-- A **formula** is a *recipe*: Homebrew compiles a CLI tool or library from source (or pours a pre-built **bottle**). jAER is not a formula. We already ship a DMG; we are not asking Homebrew to `ant compile`.
-- A **keg** is *one barrel of a specific brew sitting in storage*: one installed version of a formula, e.g. `/opt/homebrew/Cellar/wget/1.21.4`. Upgrade = new keg; uninstall = drop that keg. `brew list` is the inventory of kegs. jAER does **not** become a keg, because it is not a formula.
-- The **cellar** is the room where those kegs live (`/opt/homebrew/Cellar`). For GUI casks Homebrew uses a parallel room called **Caskroom** (`/opt/homebrew/Caskroom/jaer/3.5.2`): that is the staged DMG / installer for that version, not the app users launch. Our cask then runs install4j into `#{appdir}/jAER` (usually `/Applications/jAER`) and adds a `jAER.app` symlink. Formula → keg in the Cellar; cask → version folder in Caskroom, then files in Applications.
-- A **cask** is a *barrel of finished drink*: you do not brew it, you tap it and pour. In Homebrew that means a short Ruby file that downloads a vendor’s `.dmg` / `.pkg` / `.app` and installs a GUI program. jAER’s file is [`Casks/jaer.rb`](Casks/jaer.rb). Always use `--cask` (`brew install --cask jaer`). Without `--cask`, brew looks for a formula named `jaer` (a keg in the Cellar) and will not find us.
-- A **tap** is an *extra spigot* you connect so brew can pour from another barrel. Out of the box, Homebrew only drinks from two barrels: `homebrew/core` (formulae → kegs) and `homebrew/cask` (official GUI apps, e.g. `brew install --cask firefox`). Anyone can publish another barrel on GitHub. `brew tap user/repo` tells brew to also search that barrel.
-
-This folder is the content of that third-party tap. GitHub naming: the repo **must** be `homebrew-<name>`. Org `SensorsINI` + repo `homebrew-jaer` becomes tap `sensorsini/jaer` (org lowercased, `homebrew-` prefix stripped). Users never type `homebrew-jaer` in brew commands.
-
-## Do not create the public tap until Latest 3.5.3
-
-`jaer.rb` is a **template**. First public `SensorsINI/homebrew-jaer` is **3.5.3**. 3.5.2 stays GitHub Releases + jaerproject.org + the `.dmg`. SHA256 values are 64 zeros until Latest 3.5.3. URLs use `#{version}` → that public tag, not an rc.
-
-The public tag **rebuilds** the DMGs ([`docs/README-releasing-tagging.md`](../../docs/README-releasing-tagging.md)). A public tap that hashes an rc will break the day Latest is published.
-
-Gate: [GitHub Latest](https://github.com/SensorsINI/jaer/releases/latest) is the public **3.5.3** tag, and both DMGs are notarized (`spctl` / stapler; [macos-notarization.md](../macos-notarization.md)).
-
-## Fill SHA256 (after Latest 3.5.3)
+A **cask** installs a finished GUI app from a DMG. jAER is a cask, so every command uses `--cask`. A **tap** is the GitHub repo Homebrew searches besides the official catalogs. Org `SensorsINI` and repo `homebrew-jaer` are the tap `sensorsini/jaer`.
 
 ```bash
-gh release download <3.5.3-tag> -p "jAER_macos_*_<underscores>.dmg" -p "jAER_macos_aarch64_*_<underscores>.dmg"
-shasum -a 256 jAER_macos_*_<underscores>.dmg jAER_macos_aarch64_*_<underscores>.dmg
+brew tap sensorsini/jaer
+brew trust --cask sensorsini/jaer/jaer   # once per machine, Homebrew 6+
+brew install --cask jaer
+brew upgrade --cask jaer
 ```
 
-Paste into `Casks/jaer.rb` (`on_intel` and `on_arm`). Commit in this repo first. Pin URLs at the version tag, not `/releases/latest/download/` and not Dropbox. Example filenames: `jAER_macos_3_5_3.dmg` / `jAER_macos_aarch64_3_5_3.dmg`.
+Homebrew 6 and later refuse the short name until that cask is trusted. The notarized DMG does not satisfy the check. `brew install --cask sensorsini/jaer/jaer` trusts only this cask.
 
-## Confirm the installer `.app` name (Mac)
+GitHub Latest and `updates.xml` are a separate step. Run the list below only after that public tag is [Latest](https://github.com/SensorsINI/jaer/releases/latest). Tag pipeline: [`docs/README-releasing-tagging.md`](../../docs/README-releasing-tagging.md). There is no helper script for this update (`scripts/` has no Homebrew target). The ant `homebrew` targets in `build.xml` only locate `libusb` on Apple Silicon.
 
-install4j media 38/39 use `installerName="jAER ${compiler:sys.version} Installer"`. Expect:
+## After each public release
 
-`jAER 3.5.3 Installer.app/Contents/MacOS/JavaApplicationStub`
+On a Mac, from the jAER repo, in one shell (the `ver` variable is reused below). Set `ver` to the public tag (`3.9.0`). The cask builds the DMG names from that string: `3.9.0` fetches `jAER_macos_aarch64_3_9_0.dmg` and `jAER_macos_3_9_0.dmg`. Hash those public-tag files. The public tag rebuilds the DMGs, so a hash from an `-rc` asset will not match Latest.
 
-(not `jAER.app`, and not the old long 3.2.0 name). Confirm on a 3.5.3-rc or public DMG:
+1. **Confirm the release** is public and both DMGs are notarized (`spctl` / stapler; [macos-notarization.md](../macos-notarization.md)).
 
-```bash
-hdiutil attach ~/Downloads/jAER_macos_aarch64_<underscores>.dmg
-ls /Volumes/jAER*
-```
+   ```bash
+   ver=3.9.0
+   gh release view "$ver" -R SensorsINI/jaer --json tagName,isDraft,isPrerelease
+   ```
 
-An **rc** DMG is OK for the **name** (`VERSION.txt` already matches the public number). It is not OK for SHA256.
+   `isDraft` and `isPrerelease` are both false.
 
-`preflight` still runs `xattr -cr` so Gatekeeper quarantine does not SIGKILL the install4j stub before `-q`. Silent install: `-q -dir #{appdir}/jAER`. `postflight` writes `.jaer-packaged-install` (hides in-app **Download and install**) and a `jAER.app` symlink. `depends_on formula: "libusb"` is for live USB on Apple Silicon.
+2. **Download both DMGs and hash them.** `on_arm` is the `aarch64` file. `on_intel` is `jAER_macos_<underscores>.dmg`.
 
-## Personal tap (optional rc or local test)
+   ```bash
+   us=${ver//./_}
+   dir="${TMPDIR:-/tmp}/jaer-$ver"
+   mkdir -p "$dir"
+   gh release download "$ver" -R SensorsINI/jaer -D "$dir" --clobber \
+     -p "jAER_macos_aarch64_${us}.dmg" \
+     -p "jAER_macos_${us}.dmg"
+   shasum -a 256 \
+     "$dir/jAER_macos_aarch64_${us}.dmg" \
+     "$dir/jAER_macos_${us}.dmg"
+   ```
 
-Homebrew 6+ will not install a cask from a raw file; it needs a tap. A personal tap is a kegerator in your garage: only your Mac sees it. Do **not** `gh repo create SensorsINI/homebrew-jaer` until Latest **3.5.3** hashes are in `jaer.rb`.
+3. **Confirm the installer app name** when install4j’s `installerName` may have changed. Expect `jAER 3.9.0 Installer.app` (media 38/39: `jAER ${compiler:sys.version} Installer`).
+
+   ```bash
+   hdiutil attach "$dir/jAER_macos_aarch64_${us}.dmg"
+   ls /Volumes/jAER*
+   hdiutil detach "/Volumes/<name from ls>"
+   ```
+
+   An `-rc` DMG is enough for this name check. It is the wrong file for the SHA256 in step 2.
+
+4. **Edit** [`Casks/jaer.rb`](Casks/jaer.rb):
+
+   - `version "3.9.0"`
+   - `sha256` inside `on_arm` (aarch64 DMG)
+   - `sha256` inside `on_intel` (Intel DMG)
+   - the comment that names the version and the installer `.app`
+
+   The `url` lines already use `#{version}` and `version.tr(".", "_")`. Leave them. If step 3 showed a different `.app` name, change `installer_app` and the `xattr` path in `preflight_steps` to that name.
+
+5. **Commit** `packaging/homebrew/Casks/jaer.rb` in the jAER repo.
+
+6. **Push the same file to the tap.**
+
+   ```bash
+   tap="${TMPDIR:-/tmp}/homebrew-jaer"
+   rm -rf "$tap"
+   git clone https://github.com/SensorsINI/homebrew-jaer.git "$tap"
+   cp packaging/homebrew/Casks/jaer.rb "$tap/Casks/jaer.rb"
+   git -C "$tap" add Casks/jaer.rb
+   git -C "$tap" commit -m "Update jAER cask to $ver"
+   git -C "$tap" push
+   ```
+
+7. **Check the tap.** `brew audit --cask --online` downloads both DMGs again and checks the SHA256 values.
+
+   ```bash
+   brew update
+   brew audit --cask --online sensorsini/jaer/jaer
+   brew livecheck --cask sensorsini/jaer/jaer
+   HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade --cask --yes sensorsini/jaer/jaer
+   ```
+
+   `livecheck` follows GitHub Latest (`:github_latest` in the cask). It reports the cask current when `version` matches that tag.
+
+## What the cask runs
+
+install4j is started with `-q -dir #{appdir}/jAER` (usually `/Applications/jAER`). `preflight` runs `xattr -cr` on the installer app so Gatekeeper quarantine does not kill the stub before `-q`. `postflight` writes `.jaer-packaged-install` (hides in-app **Download and install**) and a `jAER.app` symlink next to that folder. `depends_on formula: "libusb"` is for live USB on Apple Silicon. Upgrade with `brew upgrade --cask jaer`.
+
+## Test a cask before the tap moves
+
+Install a cask from a tap. A personal tap stays off the public repo:
 
 ```bash
 brew tap-new tobidelbruck/jaer
 cp packaging/homebrew/Casks/jaer.rb "$(brew --repo tobidelbruck/jaer)/Casks/"
-# For an rc test only: edit that copy's url to .../download/<3.5.3-rc>/... and sha256 of that DMG.
 HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask --yes tobidelbruck/jaer/jaer
 ```
 
-## Public tap (after Latest 3.5.3 hashes)
-
-On a Mac with `gh` logged into SensorsINI:
-
-```bash
-gh repo create SensorsINI/homebrew-jaer --public --description "Homebrew cask tap for jAER"
-git clone https://github.com/SensorsINI/homebrew-jaer.git
-mkdir -p homebrew-jaer/Casks
-cp packaging/homebrew/Casks/jaer.rb homebrew-jaer/Casks/
-cd homebrew-jaer
-git add Casks/jaer.rb
-git commit -m "Add jAER 3.5.3 cask (Intel + Apple Silicon)"
-git push -u origin HEAD
-```
-
-Users:
-
-Homebrew 6 and later refuse the short name until the cask is trusted. The notarized DMG does not satisfy that check.
-
-```bash
-brew tap sensorsini/jaer
-brew trust --cask sensorsini/jaer/jaer
-brew install --cask --yes jaer
-brew upgrade --cask jaer
-```
-
-Fully qualified install trusts only this cask: `brew install --cask --yes sensorsini/jaer/jaer`.
+To try an `-rc` DMG, change `url` and `sha256` only in that personal copy.
 
 ## Graduate to homebrew/cask
 
-After URLs and checksums are stable for a couple of releases, open a PR to [Homebrew/homebrew-cask](https://github.com/Homebrew/homebrew-cask). That is like putting the same barrel on the main bar so nobody needs `brew tap` first. Official casks reject `:no_check` SHA256.
+After URLs and checksums have stayed stable for a couple of releases, open a PR to [Homebrew/homebrew-cask](https://github.com/Homebrew/homebrew-cask). Official casks reject `:no_check` SHA256. Until that PR merges, users tap `sensorsini/jaer`.

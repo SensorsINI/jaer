@@ -5,11 +5,11 @@ Installers are **GitHub Release assets** (`jAER_windows-x64_*.exe`, Intel `jAER_
 | Channel | Status | Details |
 |---------|--------|---------|
 | GitHub Releases + in-app updater | Primary | install4j standalone update downloader (`updater`) |
-| [winget](winget/) | Templates only (3.5.2 YAML, SHA256 TBD) | First `microsoft/winget-pkgs` PR after GitHub **Latest 3.5.3** (Azure-signed exe). Not for 3.5.2. Publisher **Tobias Delbruck**. Identifier `SensorsINI.jAER`. |
-| [Homebrew cask](homebrew/) | Cask template only | First public tap `SensorsINI/homebrew-jaer` after Latest **3.5.3** (notarized DMGs). Not for 3.5.2. Confirm `.app` path on a Mac. Later: `homebrew/cask`. |
+| [winget](winget/) | Catalog `SensorsINI.jAER` (manifests through 3.8.0) | After each public Latest tag: [winget/README.md](winget/README.md). Publisher **Tobias Delbruck**. |
+| [Homebrew cask](homebrew/) | Tap [`SensorsINI/homebrew-jaer`](https://github.com/SensorsINI/homebrew-jaer) | After each public Latest tag: [homebrew/README.md](homebrew/README.md). Later: `homebrew/cask`. |
 | Linux `.deb` | CI media; first release asset **3.5.3** | [deb/](deb/) — `wget` + `sudo apt install ./file.deb`. Keep the Unix `.sh`. No apt repo. |
 | macOS notarization | GitHub Actions (`macos-latest`) | [macos-notarization.md](macos-notarization.md) — Environment `macos-notarize`; Mini is fallback |
 
-Do **not** submit winget YAML or create `SensorsINI/homebrew-jaer` for 3.5.2 or against any `-rc` tag. First catalog submit is public **3.5.3**. The public tag rebuilds media, so SHA256 from an rc would break the day Latest is published.
+Update winget and the Homebrew tap from the public tag that is GitHub Latest. The public tag rebuilds the installers, so hash that tag’s exe and DMGs. Numbered steps: [winget/README.md](winget/README.md), [homebrew/README.md](homebrew/README.md).
 
 Package-manager installs drop a marker file named `.jaer-packaged-install` in the jAER installation directory so the in-app **Download and install** button is hidden. Homebrew `postflight` writes it. An unattended install4j run (winget `--silent`) writes it too. The `.deb` postinst writes it under `/opt/jAER`. Those users run `winget upgrade SensorsINI.jAER`, `brew upgrade --cask jaer`, or install a newer `.deb`.
