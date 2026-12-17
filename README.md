@@ -60,59 +60,20 @@ You can also
 
 ## Event camera software comparison
 
-**See  [full comparison](docs/event-sensor-software-comparison-table.md) for sources, definitions, and projects left off these tables.**
+**See [full comparison](docs/event-sensor-software-comparison-table.md) for much more detailed comparsion left off this summary.**
 
-### Software
+| Package | [jAER](https://jaerproject.org) | [OpenEB](https://github.com/prophesee-ai/openeb) | [DV](https://docs.inivation.com/software/dv/) | [Metavision SDK](https://docs.prophesee.ai/stable/) | [NRV](https://nrv.kr/) | [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers) | [faery](https://github.com/aestream/faery) | [eventcv](https://github.com/EventLAB-Team/eventcv) | [pyaer](https://github.com/duguyue100/pyaer) | [EvHandy](https://github.com/HYLZ-2019/EvHandy) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| From | [Sensors Group, UZH-ETH](https://sensors.ini.ch) | [Prophesee](https://www.prophesee.ai/) | [iniVation](https://inivation.com/) | [Prophesee](https://www.prophesee.ai/) | [Neuro Reality Vision](https://nrv.kr/) | [International Centre for Neuromorphic Systems](https://github.com/neuromorphicsystems) | [aestream](https://github.com/aestream) | [EventLAB](https://eventcv.net) | [Yuhuang Hu](https://github.com/duguyue100) | [CILab, PKU](https://camera.pku.edu.cn/) |
+| Year started | 2007 | 2021 | 2019 | by 2020 | 2026 | 2023 | 2024 | 2026 | 2017 | 2026 |
+| Last release | Dec 2026 (3.9.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Nov 2026 (1.5.1) | Nov 2026 (0.19.0) | Sep 2026 (0.7.1) | Dec 2026 (1.0.15) | Dec 2023 (0.2.7a0) | Aug 2026 (4.0.0) |
+| Target users | 🖥️ | 📚 | 🖥️ 🤖 | 🖥️ 📚 | 🖥️ 📚 🤖 | 📚 🤖 | 📚 🤖 | 📚 🤖 | 📚 | 📱 |
+| Language | Java | C++ | Java GUI, C++ runtime | C++, Python | C++ | Python, Rust | Python | Python, Rust | Python | Kotlin |
+| FOSS | ✅ | ✅ | Partial | ❌ | — | ✅ | ✅ | ✅ | ✅ | — |
+| License | [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) runtime; GUI redistributable | Proprietary | — | [MIT](https://opensource.org/license/mit) | [LGPL-3.0](https://www.gnu.org/licenses/lgpl-3.0.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [MIT](https://opensource.org/license/mit) | — |
+| Vendor unlocked | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ |
 
-| Package | [jAER](https://jaerproject.org) | [OpenEB](https://github.com/prophesee-ai/openeb) | [DV](https://docs.inivation.com/software/dv/) | [Metavision SDK](https://docs.prophesee.ai/stable/) | [NRV](https://nrv.kr/) | [neuromorphic-drivers](https://github.com/neuromorphicsystems/neuromorphic-drivers) | [EvHandy](https://github.com/HYLZ-2019/EvHandy) |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| From | [Sensors Group, UZH-ETH](https://sensors.ini.ch) | [Prophesee](https://www.prophesee.ai/) | [iniVation](https://inivation.com/) | [Prophesee](https://www.prophesee.ai/) | [Neuro Reality Vision](https://nrv.kr/) | [International Centre for Neuromorphic Systems](https://github.com/neuromorphicsystems) | [CILab, PKU](https://camera.pku.edu.cn/) |
-| Year started | 2007 | 2021 | 2019 | by 2020 | 2026 | 2023 | 2026 |
-| Last release | Nov 2026 (3.8.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Nov 2026 (1.5.1) | Nov 2026 (0.19.0) | Aug 2026 (4.0.0) |
-| Language | Java | C++ | Java GUI, C++ runtime | C++, Python | C++ | Python, Rust | Kotlin |
-| FOSS | ✅ | ✅ | Partial | ❌ | — | ✅ | Partial |
-| License | [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) runtime; GUI redistributable | Proprietary | — | [MIT](https://opensource.org/license/mit) | — |
-| Vendor unlocked | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ |
-
-### Platforms
-
-| Feature | jAER | OpenEB | DV | Metavision | NRV | neuromorphic-drivers | EvHandy |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | ✅ | Compile (Windows 11) | ✅ | ✅ (Windows 11) | ✅ | ✅ | ❌ |
-| Linux | ✅ | Compile | ✅ | ✅ (Ubuntu 22.04 / 24.04) | ✅ (Ubuntu) | ✅ | ❌ |
-| macOS | ✅ (Intel and Apple Silicon) | ❌ | ✅ (Apple Silicon GUI) | ❌ | ❌ | ✅ | ❌ |
-| Android | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| Signed installers | Windows, macOS | ❌ | — | apt GPG; Windows — | — | ❌ | ❌ |
-| winget | `SensorsINI.jAER` | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Homebrew | `jaer` | ❌ | `dv-runtime` | ❌ | ❌ | ❌ | ❌ |
-| apt/deb | `.deb` | 🟡 `metavision-openeb` | 🟡 `dv-gui` | 🟡 `metavision-sdk` | 🟡 `delta-sdk` | ❌ | ❌ |
-| PyPI | [`pyjaer`](https://pypi.org/project/pyjaer/) | ❌ | [`dv-processing`](https://pypi.org/project/dv-processing/) | ❌ | ❌ | [`neuromorphic-drivers`](https://pypi.org/project/neuromorphic-drivers/) | ❌ |
-| Embedded ARM | ❌ | Compile | ✅ (headless) | Compile | ✅ (arm64, with viewer) | ✅ (ARM64) | ❌ |
-| Self-update | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-
-### I/O
-
-| Feature | jAER | OpenEB | DV | Metavision | NRV | neuromorphic-drivers | EvHandy |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Capture | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (library) | ✅ |
-| Multi-device | ✅ | ✅ (samples) | ✅ | ✅ (sample, not Studio) | ✅ (up to 2) | ❌ | ❌ |
-| OpenCV live-cams | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Recording formats | AEDAT-4, AEDAT-2, AEDZ | RAW | AEDAT-4 | RAW | .dvs, BMP, AVI | None | RAW |
-| Export types | AEDAT-4, AEDZ, CSV, DSEC HDF5, MP4 | HDF5, DAT, CSV | AEDAT-4, CSV | HDF5, AVI, DAT, CSV | HDF5, BMP, AVI | None | RAW |
-| Playback formats | AEDAT-4/3/2/1, AEDZ, RAW EVT3, DAT, DSEC HDF5, ROS1 bag, CSV | RAW, DAT, HDF5 | AEDAT-4 | RAW, HDF5, DAT | .dvs, .cisraw | None | RAW |
-| Serving modes | Shared memory, HTTP MJPEG, v4l2, ROS2 | ❌ | TCP and local-socket AEDAT-4 | ❌ | ROS1 (Ubuntu 20.04) | ❌ | ❌ |
-| Python (DNN / SNN) | [`pyjaer`](pyjaer/README.md); shared memory to an external process; AEDAT-4, HDF5, CSV offline | Python bindings; Core ML preprocess, no training loops | `dv-processing` bindings; no trainer | PyTorch training (detection, flow, classification) | No Python API; CSV, HDF5 export | In-process NumPy; no trainer (tonic is separate) | None |
-
-### Capabilities
-
-| Feature | jAER | OpenEB | DV | Metavision | NRV | neuromorphic-drivers | EvHandy |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| User-friendly bias control | ✅ | JSON file | 🟡 | 🟡 | 🟡 | Code | ✅ |
-| Denoising | ✅ | In-sensor settings only | ✅ | ✅ | — | ❌ | In-sensor settings only |
-| 2D color modes | ✅ | Basic viewer | ✅ | ✅ (Studio themes) | ✅ | ❌ | Basic viewer |
-| 3D display | ✅ | ❌ | ❌ | ✅ (XYT sample) | — | ❌ | ❌ |
-| Plugin support for processing | ✅ (EventFilter panels) | HAL plugins; you compile the pipeline | ✅ (DV modules) | HAL plugins; processing is SDK code | ❌ (SDK examples) | ❌ | ❌ |
-| App demos | ✅(robot/app EventFilters) | ❌ | ✅ (separate repos) | ✅ (SDK samples) | ❌ | ❌ | ❌ |
+🖥️ computer with a screen. 📚 library. 📱 smartphone. 🤖 a headless build on ARM Linux, or an ARM library that can run inside a headless robot app on ARM Linux. A cell lists every mark that applies.
 
 ## Device hardware support
 
