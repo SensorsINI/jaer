@@ -1253,7 +1253,7 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
                 write.invoke(getFilter(), o); // might call property change listeners
                 Object ro = read.invoke(getFilter()); // constrain by writer
                 setCurrentState(ro);
-                setGuiState(o);
+                setGuiState(ro);
                 touched = true;
                 return ro;
             } catch (IllegalAccessException | InvocationTargetException ex) {

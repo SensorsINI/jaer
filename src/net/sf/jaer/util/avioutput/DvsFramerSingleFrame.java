@@ -103,13 +103,13 @@ public class DvsFramerSingleFrame extends DvsFramer {
 
     synchronized public void setOutputImageWidth(int width) {
         super.setOutputImageWidth(width);
-        dvsFrame.setWidth(width);
+        dvsFrame.setWidth(getOutputImageWidth());
         allocateMemory();
     }
 
     synchronized public void setOutputImageHeight(int height) {
         super.setOutputImageHeight(height);
-        dvsFrame.setHeight(height);
+        dvsFrame.setHeight(getOutputImageHeight());
         allocateMemory();
     }
 

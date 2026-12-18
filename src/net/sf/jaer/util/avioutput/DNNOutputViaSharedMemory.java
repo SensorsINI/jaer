@@ -291,8 +291,10 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         setPropertyTooltip(GROUP_OUTPUT, "flipY",
                 "EventCountFrames: write row 0 as sensor y=height-1 (OpenCV). EventWindows: export y with 0 at the top (default on)");
         setPropertyTooltip(GROUP_OUTPUT, "deleteMmapOnCleanup", "delete the mmap file when the filter is disabled or jAER exits");
-        setPropertyTooltip(GROUP_FRAMES, "outputImageWidth", "histogram width (Roshambo default 64)");
-        setPropertyTooltip(GROUP_FRAMES, "outputImageHeight", "histogram height (Roshambo default 64)");
+        setPropertyTooltip(GROUP_FRAMES, "outputImageWidth",
+                "histogram width, at most the sensor width (Roshambo default 64)");
+        setPropertyTooltip(GROUP_FRAMES, "outputImageHeight",
+                "histogram height, at most the sensor height (Roshambo default 64)");
         setPropertyTooltip(GROUP_FRAMES, "dvsGrayScale", "full-scale event count; pixels scaled to 0-255");
         setPropertyTooltip(GROUP_FRAMES, "dvsEventsPerFrame", "events accumulated per histogram frame");
         setPropertyTooltip(GROUP_FRAMES, "timeSliceMethod", "close a histogram after N events or after timeDurationUsPerFrame");
@@ -315,6 +317,12 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         setPropertyTooltip(GROUP_APS, "apsControlPort", "localhost TCP port for APS HELLO / FRAME_READY (127.0.0.1)");
         setPropertyTooltip(GROUP_APS, "apsFlipY",
                 "Write APS row 0 as sensor y=height-1. Default off: pixels as captured");
+        if (chip != null && chip.getSizeX() > 0) {
+            setOutputImageWidth(getOutputImageWidth());
+        }
+        if (chip != null && chip.getSizeY() > 0) {
+            setOutputImageHeight(getOutputImageHeight());
+        }
         ensureWindowCapacity(maxEvents);
     }
 
@@ -447,6 +455,17 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         return chip != null ? Math.max(1, chip.getSizeY()) : 1;
     }
 
+    /** Width/height for the event-count frame. At least 1, and at most the sensor size when that size is known. */
+    private int clipOutputDim(int value, int sensorSize) {
+        if (value < 1) {
+            value = 1;
+        }
+        if (sensorSize > 0 && value > sensorSize) {
+            return sensorSize;
+        }
+        return value;
+    }
+
     int targetEventsPerWindow() {
         if (eventsPerWindow > 0) {
             return eventsPerWindow;
@@ -539,18 +558,38 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     @Override
     synchronized public void setOutputImageWidth(int width) {
-        super.setOutputImageWidth(width);
+        int sensor = chip != null ? chip.getSizeX() : 0;
+        super.setOutputImageWidth(clipOutputDim(width, sensor));
         if (outputMode == OutputMode.EventCountFrames && publisherRunning.get()) {
-            remapU8(width, getOutputImageHeight());
+            remapU8(getOutputImageWidth(), getOutputImageHeight());
         }
     }
 
     @Override
     synchronized public void setOutputImageHeight(int height) {
-        super.setOutputImageHeight(height);
+        int sensor = chip != null ? chip.getSizeY() : 0;
+        super.setOutputImageHeight(clipOutputDim(height, sensor));
         if (outputMode == OutputMode.EventCountFrames && publisherRunning.get()) {
-            remapU8(getOutputImageWidth(), height);
+            remapU8(getOutputImageWidth(), getOutputImageHeight());
         }
+    }
+
+    public int getMinOutputImageWidth() {
+        return 1;
+    }
+
+    public int getMaxOutputImageWidth() {
+        int sx = chip != null ? chip.getSizeX() : 0;
+        return sx > 0 ? sx : Math.max(1, getOutputImageWidth());
+    }
+
+    public int getMinOutputImageHeight() {
+        return 1;
+    }
+
+    public int getMaxOutputImageHeight() {
+        int sy = chip != null ? chip.getSizeY() : 0;
+        return sy > 0 ? sy : Math.max(1, getOutputImageHeight());
     }
 
     @Override
