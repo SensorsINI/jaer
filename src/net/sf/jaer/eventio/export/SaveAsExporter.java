@@ -38,6 +38,7 @@ import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.event.TypedDataPacket;
 import net.sf.jaer.eventio.AEFileInputStream;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
+import net.sf.jaer.eventio.ros.RosbagFileInputStream;
 import net.sf.jaer.eventio.AEDZOutputStream;
 import net.sf.jaer.eventio.aedat4.Aedat4CameraTrack;
 import net.sf.jaer.eventio.aedat4.Aedat4FileInputStream;
@@ -168,7 +169,15 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
             stream = chip.openDetachedFileInputStream(options.sourceFile, options.aedat4EventStreamId,
                     new OpenProgress());
             stream.setRepeat(false);
-            stream.setNonMonotonicTimeExceptionsChecked(false);
+            // Rosbag DVS timestamps are monotonic, but frame and IMU messages are
+            // not in that order. Playback keeps the ordering FIFO on and looks
+            // continuous. Turning it off concatenates messages as stored;
+            // readPacketByNumber then used to delete any slice whose last
+            // timestamp was earlier than its first, which removed the busy
+            // stretches (the exported file jumped and looked non-monotonic).
+            if (!(stream instanceof RosbagFileInputStream)) {
+                stream.setNonMonotonicTimeExceptionsChecked(false);
+            }
             long start = Math.max(0L, options.rangeStart);
             long end = options.rangeEnd;
             if (end <= start) {
@@ -314,14 +323,22 @@ public final class SaveAsExporter extends SwingWorker<SaveAsExporter.Result, Str
                     }
                     continue;
                 }
-                if (raw == null || raw.getNumEvents() == 0) {
+                PacketBundle rosbagBundle = stream instanceof RosbagFileInputStream
+                        ? ((RosbagFileInputStream) stream).takePendingBundle() : null;
+                if ((raw == null || raw.getNumEvents() == 0)
+                        && (rosbagBundle == null || rosbagBundle.isEmpty())) {
                     if (stream.position() <= pos) {
                         break;
                     }
                     continue;
                 }
                 try {
-                    PacketBundle bundle = chip.getEventExtractor().extractBundle(raw);
+                    PacketBundle bundle;
+                    if (rosbagBundle != null) {
+                        bundle = rosbagBundle;
+                    } else {
+                        bundle = chip.getEventExtractor().extractBundle(raw);
+                    }
                     if (stream instanceof Aedat4FileInputStream) {
                         if (bundle == null) {
                             bundle = new PacketBundle();

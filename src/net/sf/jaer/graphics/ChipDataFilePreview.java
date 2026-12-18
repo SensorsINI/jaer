@@ -596,12 +596,17 @@ public class ChipDataFilePreview extends JPanel implements PropertyChangeListene
                 }
                 AEPacketRaw aeRaw = ais.readPacketByNumber(EVENTS_PER_BUNDLE);
                 extractor = chip != null ? chip.getEventExtractor() : null;
-                PacketBundle bundle = extractor != null ? extractor.extractBundle(aeRaw) : null;
-                if (ais instanceof Aedat4FileInputStream a4) {
-                    if (bundle == null) {
-                        bundle = new PacketBundle();
+                PacketBundle bundle;
+                if (ais instanceof RosbagFileInputStream bag) {
+                    bundle = bag.takePendingBundle();
+                } else {
+                    bundle = extractor != null ? extractor.extractBundle(aeRaw) : null;
+                    if (ais instanceof Aedat4FileInputStream a4) {
+                        if (bundle == null) {
+                            bundle = new PacketBundle();
+                        }
+                        a4.appendTypedPackets(bundle);
                     }
-                    a4.appendTypedPackets(bundle);
                 }
                 if (renderer != null) {
                     synchronized (renderer) {

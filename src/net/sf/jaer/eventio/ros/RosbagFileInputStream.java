@@ -36,7 +36,6 @@ import com.google.common.collect.HashMultimap;
 import eu.seebetter.ini.chips.davis.DavisBaseCamera;
 import eu.seebetter.ini.chips.davis.imu.IMUSample;
 import eu.seebetter.ini.chips.davis.imu.IMUSampleType;
-import java.awt.Point;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeSupport;
@@ -52,6 +51,7 @@ import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.sql.Timestamp;
 import java.time.ZoneId;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -65,7 +65,11 @@ import net.sf.jaer.aemonitor.AEPacketRaw;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.ApsDvsEventPacket;
+import net.sf.jaer.event.EventPacket;
+import net.sf.jaer.event.FramePacket;
+import net.sf.jaer.event.ImuPacket;
 import net.sf.jaer.event.OutputEventIterator;
+import net.sf.jaer.event.PacketBundle;
 import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEInputStream;
@@ -76,6 +80,10 @@ import org.apache.commons.lang3.mutable.MutableBoolean;
 /**
  * Reads ROS bag files holding data from https://github.com/uzh-rpg/rpg_dvs_ros
  * recordings, in format http://wiki.ros.org/Bags .
+ * <p>
+ * A playback slice is a jAER 3 {@link PacketBundle}: polarity events, one
+ * {@link FramePacket} per image, and {@link ImuPacket} samples. Images are not
+ * expanded into DAVIS readout address-events.
  *
  * @author Tobi
  */
@@ -146,6 +154,16 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
     private AEFifo dvsFifo = new AEFifo("DVS"), apsFifo = new AEFifo("APS"), imuFifo = new AEFifo("IMU");
     private MutableBoolean[] hasDvsApsImu = {hasDvs, hasAps, hasImu};
     private AEFifo[] aeFifos = {dvsFifo, apsFifo, imuFifo};
+    /** Images waiting to be released in timestamp order. One frame, not pixel events. */
+    private final ArrayDeque<FramePacket> frameQueue = new ArrayDeque<>();
+    /** Slice built by the last {@code readPacketBy*} / {@code readBundleBy*}. */
+    private PacketBundle pendingBundle;
+    private boolean collectHitEof;
+    /** Ordering time of the last item emitted into the current slice. Frame end/exposure is not used. */
+    private int sliceEndTimestamp = Integer.MIN_VALUE;
+    private boolean loggedFrameQueueCap;
+    /** Past this many held frames, release the oldest so a timestamp skew cannot grow without bound. */
+    private static final int FRAME_QUEUE_SOFT_LIMIT = 32;
     private int numStreamsWithData = 0; // how many types does this file actually have?
     private int MAX_RAW_EVENTS_BUFFER_SIZE = 1000000;
 
@@ -157,17 +175,22 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
 
     @Override
     public boolean toggleMarker() {
-        throw new UnsupportedOperationException("Not supported yet."); // Generated from nbfs://nbhost/SystemFileSystem/Templates/Classes/Code/GeneratedMethodBody
+        return unsupported("marking a point");
     }
 
     @Override
     public boolean jumpToNextMarker() {
-        throw new UnsupportedOperationException("Not supported yet."); // Generated from nbfs://nbhost/SystemFileSystem/Templates/Classes/Code/GeneratedMethodBody
+        return unsupported("jumping to the next marker");
     }
 
     @Override
     public boolean jumpToPrevMarker() {
-        throw new UnsupportedOperationException("Not supported yet."); // Generated from nbfs://nbhost/SystemFileSystem/Templates/Classes/Code/GeneratedMethodBody
+        return unsupported("jumping to the previous marker");
+    }
+
+    private boolean unsupported(String what) {
+        log.warning("Rosbag playback does not support " + what);
+        return false;
     }
 
     private enum RosbagFileType {
@@ -604,10 +627,6 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
      * @return the packet
      */
     synchronized private AEPacketRaw getNextRawPacket(boolean forwards) throws EOFException, BagReaderException {
-        DavisBaseCamera davisCamera = null;
-        if (chip instanceof DavisBaseCamera) {
-            davisCamera = (DavisBaseCamera) chip;
-        }
         OutputEventIterator<ApsDvsEvent> outItr = eventPacket.outputIterator(); // to hold output events
         ApsDvsEvent e = new ApsDvsEvent();
         MessageWithIndex message = null;
@@ -657,132 +676,18 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
                                     log.info(String.format("Topic %s in package %s is of type 'Image' but cannot be processed here", topic, pkg));
                                     continue;
                                 }
-                                // since frame comes during DVS events, we do the following
-                                // we have the entire frame here already as intensity samples, so here we emit the entire frame as the original
-                                // reset read and then sample read samples as events.
-                                // This very awkward proceedure is to attempt to mimic the original format from camera of raw events, which is what the reader must produce
-                                // as its (very inefficient) output.
-                                // Since DVS events are also arriving (presumably) we only emit the frame APS events once we have the whole frame, which is here.
-                                // (We already lost the original order of data from the camera in the ROS frame event format.)
-                                // To keep monotonic time, we give all pixels of the frame the same timestamp as the most recent DVS event.
-                                // the exposure events (SOE, EOE) are important to recover the correct frame exposure time. The frame readout start and end (SOF, EOF) are less important and are set to the EOE)
-                                // We emit on SOE at the frame time, and one EOE at frame time plus the exposure time (which we got from std_msgs message, probably after we got the frame).
-
+                                // The bag already has the finished image. Queue one FramePacket.
+                                // RPG stores y = 0 at the top; jAER frame y = 0 is the bottom row.
                                 hasAps.setTrue();
                                 MessageType messageType = message.messageType;
-//                                List<String> fieldNames = messageType.getFieldNames();
-                                MessageType header = messageType.getField("header"); // http://docs.ros.org/api/std_msgs/html/msg/Header.html
                                 ArrayType data = messageType.<ArrayType>getField("data");
-//                                int width = (int) (messageType.<UInt32Type>getField("width").getValue()).intValue();
-//                                int height = (int) (messageType.<UInt32Type>getField("height").getValue()).intValue();
-//                                Timestamp timestamp = header.<TimeType>getField("stamp").getValue(); // this is the actual timestamp in wall clock time of this ROS message, but it is not really useful.
-                                Timestamp timestamp = message.messageIndex.timestamp; // this is the actual timestamp in wall clock time of this ROS message, but it is not really useful.
-
-                                int ts = getTimestampUsRelative(timestamp, true, forwards); // don't check nonmonotonic for reverse mode
-//                                if (lastEndOfExposureTimestamp != null) {
-//                                    ts = getTimestampUsRelative(lastEndOfExposureTimestamp, false, false);
-//                                }
-//                                int ts = lastDvsTimestamp; // give the whole frame the last DVS timestamp, that way the output stream will be monotonic
+                                // header.stamp is sensor time, the same clock as DVS event.ts.
+                                // The bag receive time is ~250 ms later in this recording, which
+                                // placed the frame after the stroke the events had already shown.
+                                Timestamp timestamp = stampFromHeaderOrBag(messageType, message.messageIndex.timestamp);
+                                int ts = getTimestampUsRelative(timestamp, true, forwards);
                                 gotEventsOrFrame = true;
-                                byte[] bytes = data.getAsBytes();
-                                final int sizey1 = chip.getSizeY() - 1, sizex = chip.getSizeX();
-                                // construct frames as events, so that reconstuction as raw packet results in frame again. 
-                                // what a hack...
-                                // There is no real point to writing out thes special flag events since they are discarded when the packet is reconstructed as raw packet,
-                                // but we leave them here for historical reasons.
-                                // start of frame
-                                e.setReadoutType(ApsDvsEvent.ReadoutType.SOF);
-                                e.x = (short) 0;
-                                e.y = (short) 0;
-                                e.setTimestamp(ts);
-                                maybePushEvent(e, apsFifo, outItr, forwards);
-                                // start of exposure
-                                e.setReadoutType(ApsDvsEvent.ReadoutType.SOE);
-                                e.x = (short) 0;
-                                e.y = (short) 0;
-                                e.setTimestamp(ts);
-                                maybePushEvent(e, apsFifo, outItr, forwards);
-                                Point firstPixel = new Point(0, 0), lastPixel = new Point(chip.getSizeX() - 1, chip.getSizeY() - 1);
-                                if (davisCamera != null) {
-                                    firstPixel.setLocation(davisCamera.getApsFirstPixelReadOut());
-                                    lastPixel.setLocation(davisCamera.getApsLastPixelReadOut());
-                                }
-                                int xinc = firstPixel.x < lastPixel.x ? 1 : -1;
-                                int yinc = firstPixel.y < lastPixel.y ? 1 : -1;
-                                // see AEFrameChipRenderer for putting event streams into textures to be drawn,
-                                //    in particular AEFrameChipRenderer.renderApsDvsEvents 
-                                //    and AEFrameChipRenderer.updateFrameBuffer for how cooked event stream is interpreted
-                                // see ChipRendererDisplayMethodRGBA for OpenGL drawing of textures of frames
-                                // see DavisBaseCamera.DavisEventExtractor for extraction of event stream
-                                // See specific chip classes, e.g. Davis346mini for setup of first and last pixel adddresses for readout order of APS images
-                                // The order is important because in AEFrameChipRenderer the frame buffer is cleared at the first
-                                // pixel and copied to output after the last pixel, so the pixels must be written in correct order
-                                // to the packet...
-                                // Also, y is flipped for the rpg-dvs driver which is based on libcaer where the frame starts at
-                                // upper left corner as in most computer vision, 
-                                // unlike jaer that starts like in cartesian coordinates at lower left.
-
-                                /* From inivation docs  https://docs.inivation.com/software/software-advanced-usage/file-formats/aedat-2.0.html
-                                Frames, in this format, are laid out as a sequence of events, one for each pixel. 
-                                The timestamp for each pixel is also stored and corresponds to the start of the readout of the column where the pixel resides. 
-                                To get start and end of frame and exposure timestamps, 
-                                one has to look at the timestamp of the pixel readouts closest to those moments:
-                                    Start of Frame: first reset read pixel.
-                                    Start of Exposure: last reset read pixel for GlobalShutter mode, first reset read pixel for RollingShutter mode.
-                                    End of Exposure: first signal read pixel.
-                                    End of Frame: last signal read pixel.
-                                 */
-                                for (int f = 0; f < 2; f++) { // First reset reads, then signal reads
-                                    int tsFrame = ts;
-                                    if (f == 1) {
-                                        ts += lastExposureUs; // on first signal read, increment timestamp by measured exposure, not quite correct, should be ts up to last reset read pixel
-                                    }
-                                    e.setTimestamp(ts);
-                                    // now we start at 
-                                    for (int y = firstPixel.y; (yinc > 0 ? y <= lastPixel.y : y >= lastPixel.y); y += yinc) {
-                                        for (int x = firstPixel.x; (xinc > 0 ? x <= lastPixel.x : x >= lastPixel.x); x += xinc) {
-                                            // above x and y are in jAER image space
-                                            final int yrpg = sizey1 - y; // flips y to get to rpg from jaer coordinates (jaer uses 0,0 as lower left, rpg-dvs uses 0,0 as upper left)
-                                            final int idx = yrpg * sizex + x;
-                                            e.setReadoutType(f == 0 ? ApsDvsEvent.ReadoutType.ResetRead : ApsDvsEvent.ReadoutType.SignalRead);
-                                            e.x = (short) x;
-                                            e.y = (short) y;
-                                            e.setAdcSample(f == 0 ? 255 : (255 - (0xff & bytes[idx])));
-//                                            if (davisCamera == null) {
-//                                                e.setTimestamp(ts);
-//                                            } else {
-//                                                if (davisCamera.lastFrameAddress((short) x, (short) y)) {
-//                                                    e.setTimestamp(ts + lastExposureUs); // set timestamp of last event written out to the frame end timestamp, TODO complete hack to have 1 pixel with larger timestamp
-//                                                } else {
-//                                                    e.setTimestamp(ts);
-//                                                }
-//                                            }
-                                            maybePushEvent(e, apsFifo, outItr, forwards);
-                                            // debug
-//                                            if(x==firstPixel.x && y==firstPixel.y){
-//                                                log.info("pushed first frame pixel event "+e);
-//                                            }else if(x==lastPixel.x && y==lastPixel.y){
-//                                                log.info("pushed last frame pixel event "+e);
-//                                            }
-                                        }
-                                    }
-                                }
-
-                                // end of frame event
-//                                e = outItr.nextOutput();
-                                e.setReadoutType(ApsDvsEvent.ReadoutType.EOF);
-                                e.x = (short) 0;
-                                e.y = (short) 0;
-                                e.setTimestamp(ts + lastExposureUs);
-                                maybePushEvent(e, apsFifo, outItr, forwards);
-
-                                // end of exposure event
-//                                e = outItr.nextOutput();
-                                e.setReadoutType(ApsDvsEvent.ReadoutType.EOE); // TODO now the exposure time of all frames will be 0 since we don't have the SOE event in the DVS stream 
-                                e.x = (short) 0;
-                                e.y = (short) 0;
-                                e.setTimestamp(ts + lastExposureUs); // NOTE this EOE event is this many us after, this will cause the frame to be buffered in AEFifo
-                                maybePushEvent(e, apsFifo, outItr, forwards);
+                                enqueueFrame(data.getAsBytes(), ts);
 
                             }
                             break;
@@ -893,27 +798,16 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
                 }
 
             }
+        } catch (EOFException eof) {
+            throw eof;
         } catch (UninitializedFieldException ex) {
             Logger.getLogger(ExampleRosBagReader.class.getName()).log(Level.SEVERE, null, ex);
             throw new BagReaderException(ex);
         }
-        // if we were not checking time order, then events were directly copied to output packet oe already
-        // also, don't bother with FIFO if playing backwards
-        if (nonMonotonicTimestampExceptionsChecked && forwards) {
-            // now pop events in time order from the FIFOs to the output packet and then reconstruct the raw packet
-            ApsDvsEvent ev;
-            try {
-                while ((ev = popOldestEvent()) != null) {
-                    ApsDvsEvent oe = outItr.nextOutput();
-                    oe.copyFrom(ev);
-                }
-            } catch (NonMonotonicTimeException ex) {
-                Logger.getLogger(RosbagFileInputStream.class.getName()).log(Level.WARNING, null, ex);
-            }
-        }
-        AEPacketRaw aePacketRawCollecting = chip.getEventExtractor().reconstructRawPacket(eventPacket);
+        // Messages are queued. readBundleByTime / readBundleByNumber emit the
+        // typed slice. Nothing is reconstructed as DAVIS raw addresses.
         fireInitPropertyChange();
-        return aePacketRawCollecting;
+        return emptyPacket;
     }
 
     private final static short encodeImuGyro(float rotationDegPerSec) {
@@ -945,12 +839,7 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
      * for reverse to output
      */
     private void maybePushEvent(ApsDvsEvent ev, AEFifo fifo, OutputEventIterator<ApsDvsEvent> outItr, boolean forwards) {
-        if (nonMonotonicTimestampExceptionsChecked && forwards) {
-            fifo.pushEvent(ev);
-        } else {
-            ApsDvsEvent oe = outItr.nextOutput();
-            oe.copyFrom(ev);
-        }
+        fifo.pushEvent(ev);
     }
 
     /**
@@ -1011,6 +900,47 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
         return ev;
     }
 
+    /** Oldest event still in any FIFO, including when another stream is empty. */
+    private ApsDvsEvent popOldestAvailable() throws NonMonotonicTimeException {
+        int fifoIdx = -1;
+        int earliestTs = Integer.MAX_VALUE;
+        for (int i = 0; i < aeFifos.length; i++) {
+            if (!aeFifos[i].isEmpty() && aeFifos[i].peekNextTimestamp() <= earliestTs) {
+                fifoIdx = i;
+                earliestTs = aeFifos[i].peekNextTimestamp();
+            }
+        }
+        if (fifoIdx < 0) {
+            return null;
+        }
+        return aeFifos[fifoIdx].popEvent();
+    }
+
+    /**
+     * Move held FIFO events into {@code outItr}. Capped so one EOF packet does
+     * not materialize the whole APS backlog (the FIFO cap is 4M samples).
+     *
+     * @return true if at least one event was moved
+     */
+    private boolean drainRemainingFifos(OutputEventIterator<ApsDvsEvent> outItr) {
+        final int cap = 100_000;
+        int n = 0;
+        try {
+            ApsDvsEvent ev;
+            while (n < cap && (ev = popOldestAvailable()) != null) {
+                ApsDvsEvent oe = outItr.nextOutput();
+                oe.copyFrom(ev);
+                n++;
+            }
+        } catch (NonMonotonicTimeException ex) {
+            log.warning(ex.toString());
+        }
+        if (n > 0) {
+            log.info(String.format("Rosbag EOF: flushed %,d events still held for time ordering", n));
+        }
+        return n > 0;
+    }
+
     /**
      * Called to signal first read from file. Fires PropertyChange
      * AEInputStream.EVENT_INIT, with new value this.
@@ -1023,56 +953,82 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
         firstReadCompleted = true;
     }
 
+    /**
+     * Polarity events, frames, and IMU samples for the next {@code n} polarity events.
+     * The same bundle is stored for {@link #takePendingBundle()}.
+     */
+    public synchronized PacketBundle readBundleByNumber(int numEventsToRead) throws IOException {
+        if (numEventsToRead < 0) {
+            pendingBundle = new PacketBundle();
+            return pendingBundle;
+        }
+        return finishRead(collectForward(Integer.MAX_VALUE, numEventsToRead), Integer.MAX_VALUE, false);
+    }
+
+    /**
+     * Polarity events, frames, and IMU samples in the next {@code dt} microseconds.
+     * The same bundle is stored for {@link #takePendingBundle()}.
+     */
+    public synchronized PacketBundle readBundleByTime(int dt) throws IOException {
+        boolean forwards = dt > 0;
+        if (forwards ^ lastDirectionForwards) {
+            clearAccumulatedEvents();
+        }
+        lastDirectionForwards = forwards;
+        int end = currentStartTimestamp + dt;
+        if (end < 0) {
+            end = 0;
+        }
+        PacketBundle bundle = forwards ? collectForward(end, 1_000_000) : collectBackward();
+        return finishRead(bundle, end, forwards);
+    }
+
+    /** Bundle produced by the last read, then cleared. */
+    public synchronized PacketBundle takePendingBundle() {
+        PacketBundle bundle = pendingBundle;
+        pendingBundle = null;
+        return bundle;
+    }
+
+    /** Puts a merged slice back for the viewer to take. Used when constant-count extends a rosbag slice. */
+    public synchronized void offerPendingBundle(PacketBundle bundle) {
+        pendingBundle = bundle;
+    }
+
+    public synchronized boolean hasPendingTypedPackets() {
+        return pendingBundle != null && !pendingBundle.isEmpty();
+    }
+
+    private PacketBundle finishRead(PacketBundle bundle, int endTime, boolean advanceClockOnEmpty) throws IOException {
+        if (bundle == null) {
+            bundle = new PacketBundle();
+        }
+        pendingBundle = bundle;
+        if (sliceEndTimestamp != Integer.MIN_VALUE) {
+            currentStartTimestamp = sliceEndTimestamp;
+        } else if (advanceClockOnEmpty && !collectHitEof) {
+            currentStartTimestamp = endTime;
+        }
+        if (bundle.isEmpty() && collectHitEof) {
+            throw new EOFException("end of rosbag");
+        }
+        return bundle;
+    }
+
     @Override
     synchronized public AEPacketRaw readPacketByNumber(int numEventsToRead) throws IOException {
         int oldPosition = nextMessageNumber;
-        if (numEventsToRead < 0) {
-            return emptyPacket;
-        }
-        aePacketRawOutput.setNumEvents(0);
-        while (aePacketRawBuffered.isEmpty() || aePacketRawBuffered.getNumEvents() < numEventsToRead && aePacketRawBuffered.getNumEvents() < AEPacketRaw.MAX_PACKET_SIZE_EVENTS) {
-            try {
-                AEPacketRaw p = getNextRawPacket(numEventsToRead >= 0);
-                if (p.isEmpty()) {
-                    continue;
-                }
-                try {
-                    aePacketRawBuffered.append(p); // reaching EOF here will throw EOFException
-                } catch (NonMonotonicTimeException e) {
-                    if (isNonMonotonicTimeExceptionsChecked()) {
-                        log.warning(e.toString());
-                    }
-                }
-            } catch (BagReaderException ex) {
-                throw new IOException(ex);
-            }
-        }
-        aePacketRawOutput.clear();
         try {
-            AEPacketRaw.copy(aePacketRawBuffered, 0, aePacketRawOutput, 0, numEventsToRead); // copy over collected events
-        } catch (NonMonotonicTimeException e) {
-            if (isNonMonotonicTimeExceptionsChecked()) {
-                log.warning(e.toString());
+            readBundleByNumber(numEventsToRead);
+        } catch (IOException ex) {
+            if (isClosedByInterrupt(ex)) {
+                return emptyPacket;
             }
+            throw ex;
         }
-        // now use tmp packet to copy rest of buffered to
-        aePacketRawTmp.setNumEvents(0);
-        try {
-            AEPacketRaw.copy(aePacketRawBuffered, numEventsToRead, aePacketRawTmp, 0, aePacketRawBuffered.getNumEvents() - numEventsToRead);
-        } catch (NonMonotonicTimeException e) {
-            if (isNonMonotonicTimeExceptionsChecked()) {
-                log.warning(e.toString());
-            }
-        }
-        AEPacketRaw tmp = aePacketRawBuffered;
-        aePacketRawBuffered = aePacketRawTmp;
-        aePacketRawTmp = tmp;
         getSupport().firePropertyChange(AEInputStream.EVENT_POSITION, oldPosition, position());
-        if (aePacketRawOutput.getNumEvents() > 0) {
-            currentStartTimestamp = aePacketRawOutput.getLastTimestamp();
-        }
         maybeSendRewoundEvent(oldPosition);
-        return aePacketRawOutput;
+        return emptyPacket;
     }
 
     private boolean lastDirectionForwards = true;
@@ -1080,108 +1036,236 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
     @Override
     synchronized public AEPacketRaw readPacketByTime(int dt) throws IOException {
         int oldPosition = nextMessageNumber;
-        int newEndTime = currentStartTimestamp + dt;
-        boolean directionForwards = dt > 0;
-        boolean changedDirection = directionForwards ^ lastDirectionForwards;
-
-        if (changedDirection) { // xor them, if different then clear events so far
-            clearAccumulatedEvents();
-        }
-        if (newEndTime < 0) {
-            newEndTime = 0; // so we don't trh to read before 0
-        }
-        // keep getting ros messages until we get a timestamp later (or earlier for negative dt) the desired new end time
-        if (directionForwards) {
-            while (aePacketRawBuffered.isEmpty() || aePacketRawBuffered.getLastTimestamp() < newEndTime
-                    && aePacketRawBuffered.getNumEvents() < MAX_RAW_EVENTS_BUFFER_SIZE) {
-                if (rewindFlag) {
-                    break;
-                }
-                try {
-                    AEPacketRaw p = getNextRawPacket(directionForwards);
-                    if (p.isEmpty()) {
-                        continue;
-                    }
-                    try {
-                        aePacketRawBuffered.append(p); // reaching EOF here will throw EOFException
-                    } catch (NonMonotonicTimeException ex) {
-                        if (nonMonotonicTimestampExceptionsChecked) {
-                            Logger.getLogger(RosbagFileInputStream.class.getName()).log(Level.WARNING, null, ex);
-                        }
-                    }
-                } catch (EOFException e) {
-                    log.info(e.toString());
-                    rewind();
-                } catch (BagReaderException ex) {
-                    if (ex.getCause() instanceof ClosedByInterruptException) { // ignore, caussed by interrupting ViewLoop to change rendering mode 
-                        return emptyPacket;
-                    }
-                    throw new IOException(ex);
-                }
+        try {
+            readBundleByTime(dt);
+        } catch (IOException ex) {
+            if (isClosedByInterrupt(ex)) {
+                return emptyPacket;
             }
-
-            if (!changedDirection) {
-                // copy off events that are too late
-                int[] ts = aePacketRawBuffered.getTimestamps();
-                int idx = aePacketRawBuffered.getNumEvents() - 1;
-                while (idx > 0 && ts[idx] > newEndTime) {
-                    idx--;
-                }
-                aePacketRawOutput.clear(); // just in case 0 copied to packet
-                //public static void copy(AEPacketRaw src, int srcPos, AEPacketRaw dest, int destPos, int length) {
-                try {
-                    AEPacketRaw.copy(aePacketRawBuffered, 0, aePacketRawOutput, 0, idx); // copy over collected events
-                } catch (NonMonotonicTimeException e) {
-                    if (isNonMonotonicTimeExceptionsChecked()) {
-                        log.warning(e.toString());
-                    }
-                }
-                // now use tmp packet to copy rest of buffered to, and then make that the new buffered
-                aePacketRawTmp.setNumEvents(0); // in case we copy 0 events over
-                try {
-                    AEPacketRaw.copy(aePacketRawBuffered, idx, aePacketRawTmp, 0, aePacketRawBuffered.getNumEvents() - idx);
-                } catch (NonMonotonicTimeException e) {
-                    if (isNonMonotonicTimeExceptionsChecked()) {
-                        log.warning(e.toString());
-                    }
-                }
-                AEPacketRaw tmp = aePacketRawBuffered;
-                aePacketRawBuffered = aePacketRawTmp;
-                aePacketRawTmp = tmp;
-            } else {
-                aePacketRawOutput.clear(); // just in case 0 copied to packet
-                //public static void copy(AEPacketRaw src, int srcPos, AEPacketRaw dest, int destPos, int length) {
-                try {
-                    AEPacketRaw.copy(aePacketRawBuffered, 0, aePacketRawOutput, 0, aePacketRawBuffered.getNumEvents()); // copy over collected events
-                } catch (NonMonotonicTimeException e) {
-                    if (isNonMonotonicTimeExceptionsChecked()) {
-                        log.warning(e.toString());
-                    }
-                }
-                clearAccumulatedEvents();
-            }
-            if (aePacketRawOutput.isEmpty()) {
-                currentStartTimestamp = newEndTime;
-            } else {
-                currentStartTimestamp = aePacketRawOutput.getLastTimestamp();
-            }
-        } else { // backwards, only read one packet
-            try {
-                aePacketRawOutput = getNextRawPacket(false);// read one packet backwards. leaving nextMessageNumber at this same messsage. Reaching EOF here will throw EOFException that AEPlayer will handle
-                if (aePacketRawOutput != null && !aePacketRawOutput.isEmpty()) {
-                    currentStartTimestamp = aePacketRawOutput.getLastTimestamp(); // update according to what we actually got
-                }
-            } catch (BagReaderException ex) {
-                if (ex.getCause() instanceof ClosedByInterruptException) { // ignore, caussed by interrupting ViewLoop to change rendering mode 
-                    return emptyPacket;
-                }
-                throw new IOException(ex);
-            }
+            throw ex;
         }
         getSupport().firePropertyChange(AEInputStream.EVENT_POSITION, oldPosition, nextMessageNumber);
         maybeSendRewoundEvent(oldPosition);
-        lastDirectionForwards = directionForwards;
-        return aePacketRawOutput;
+        return emptyPacket;
+    }
+
+    private static boolean isClosedByInterrupt(IOException ex) {
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t instanceof ClosedByInterruptException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private PacketBundle collectForward(int endTime, int maxPolarity) throws IOException {
+        collectHitEof = false;
+        sliceEndTimestamp = Integer.MIN_VALUE;
+        EventPacket<PolarityEvent> polarity = new EventPacket<>(PolarityEvent.class);
+        ImuPacket imu = new ImuPacket();
+        ArrayList<FramePacket> frames = new ArrayList<>();
+        OutputEventIterator<PolarityEvent> polItr = polarity.outputIterator();
+        int polarityCount = 0;
+        int guard = 0;
+        while (guard++ < 2_000_000 && !rewindFlag) {
+            int kind = nextReadyKind(nonMonotonicTimestampExceptionsChecked);
+            if (kind < 0) {
+                try {
+                    getNextRawPacket(true);
+                } catch (EOFException eof) {
+                    collectHitEof = true;
+                    forceEmit(polItr, imu, frames);
+                    break;
+                } catch (BagReaderException ex) {
+                    throw new IOException(ex);
+                }
+                continue;
+            }
+            int ts = peekKindTs(kind);
+            if (ts > endTime) {
+                break;
+            }
+            if (kind == 0 && polarityCount >= maxPolarity) {
+                break;
+            }
+            noteSliceEnd(ts);
+            emit(kind, polItr, imu, frames);
+            if (kind == 0) {
+                polarityCount++;
+            }
+        }
+        return finishBundle(polarity, imu, frames);
+    }
+
+    private PacketBundle collectBackward() throws IOException {
+        collectHitEof = false;
+        sliceEndTimestamp = Integer.MIN_VALUE;
+        try {
+            getNextRawPacket(false);
+        } catch (EOFException eof) {
+            collectHitEof = true;
+        } catch (BagReaderException ex) {
+            throw new IOException(ex);
+        }
+        EventPacket<PolarityEvent> polarity = new EventPacket<>(PolarityEvent.class);
+        ImuPacket imu = new ImuPacket();
+        ArrayList<FramePacket> frames = new ArrayList<>();
+        forceEmit(polarity.outputIterator(), imu, frames);
+        return finishBundle(polarity, imu, frames);
+    }
+
+    private PacketBundle finishBundle(EventPacket<PolarityEvent> polarity, ImuPacket imu, List<FramePacket> frames) {
+        PacketBundle bundle = new PacketBundle();
+        for (FramePacket frame : frames) {
+            bundle.add(frame);
+        }
+        if (imu.getSize() > 0) {
+            bundle.add(imu);
+            if (chip instanceof DavisBaseCamera && imu.getSize() > 0) {
+                ((DavisBaseCamera) chip).setImuSample(imu.get(imu.getSize() - 1));
+            }
+        }
+        if (polarity.getSize() > 0) {
+            bundle.add(polarity);
+        }
+        return bundle;
+    }
+
+    /** RPG image y = 0 is the top row. jAER frame y = 0 is the bottom row. */
+    private void enqueueFrame(byte[] bytes, int timestampUs) {
+        int w = chip.getSizeX();
+        int h = chip.getSizeY();
+        if (w <= 0 || h <= 0 || bytes == null) {
+            return;
+        }
+        int n = w * h;
+        if (bytes.length < n) {
+            log.warning(String.format("Rosbag image has %d bytes, expected %d for %dx%d; skipping frame", bytes.length, n, w, h));
+            return;
+        }
+        FramePacket frame = new FramePacket(w, h, FramePacket.ColorMode.GRAYSCALE);
+        short[] pix = frame.getPixels();
+        for (int y = 0; y < h; y++) {
+            int src = (h - 1 - y) * w;
+            int dst = y * w;
+            for (int x = 0; x < w; x++) {
+                pix[dst + x] = (short) (bytes[src + x] & 0xff);
+            }
+        }
+        int exposure = lastExposureUs;
+        if (exposure < 0 || exposure > 500_000) {
+            exposure = 0;
+        }
+        frame.setTimestampStartUs(timestampUs);
+        frame.setTimestampEndUs((long) timestampUs + exposure);
+        frame.setExposureUs(exposure);
+        frameQueue.addLast(frame);
+    }
+
+    /** 0 = DVS, 1 = frame, 2 = IMU, -1 = need another message or nothing queued. */
+    private int nextReadyKind(boolean hold) {
+        if (frameQueue.size() >= FRAME_QUEUE_SOFT_LIMIT) {
+            if (!loggedFrameQueueCap) {
+                loggedFrameQueueCap = true;
+                log.warning(String.format("Rosbag frame queue reached %d frames; releasing the oldest", frameQueue.size()));
+            }
+            return 1;
+        }
+        boolean dvsHas = !dvsFifo.isEmpty();
+        boolean frameHas = !frameQueue.isEmpty();
+        boolean imuHas = !imuFifo.isEmpty();
+        int kind = -1;
+        int best = Integer.MAX_VALUE;
+        if (dvsHas) {
+            int t = dvsFifo.peekNextTimestamp();
+            if (t <= best) {
+                best = t;
+                kind = 0;
+            }
+        }
+        if (frameHas) {
+            int t = (int) frameQueue.peekFirst().getTimestampStartUs();
+            if (t <= best) {
+                best = t;
+                kind = 1;
+            }
+        }
+        if (imuHas) {
+            int t = imuFifo.peekNextTimestamp();
+            if (t <= best) {
+                best = t;
+                kind = 2;
+            }
+        }
+        if (kind < 0) {
+            return -1;
+        }
+        if (hold) {
+            if (hasDvs.isTrue() && !dvsHas) {
+                return -1;
+            }
+            if (hasAps.isTrue() && !frameHas) {
+                return -1;
+            }
+            if (hasImu.isTrue() && !imuHas) {
+                return -1;
+            }
+        }
+        return kind;
+    }
+
+    private int peekKindTs(int kind) {
+        if (kind == 0) {
+            return dvsFifo.peekNextTimestamp();
+        }
+        if (kind == 1) {
+            return (int) frameQueue.peekFirst().getTimestampStartUs();
+        }
+        return imuFifo.peekNextTimestamp();
+    }
+
+    private void noteSliceEnd(int timestampUs) {
+        if (timestampUs > sliceEndTimestamp) {
+            sliceEndTimestamp = timestampUs;
+        }
+    }
+
+    private void emit(int kind, OutputEventIterator<PolarityEvent> polItr, ImuPacket imu, List<FramePacket> frames) {
+        try {
+            if (kind == 0) {
+                ApsDvsEvent ev = dvsFifo.popEvent();
+                if (ev == null) {
+                    return;
+                }
+                polItr.nextOutput().copyFrom(ev);
+            } else if (kind == 1) {
+                FramePacket frame = frameQueue.pollFirst();
+                if (frame != null) {
+                    frames.add(frame);
+                }
+            } else if (kind == 2) {
+                ApsDvsEvent ev = imuFifo.popEvent();
+                if (ev != null && ev.getImuSample() != null) {
+                    imu.appendCopy(ev.getImuSample());
+                }
+            }
+        } catch (NonMonotonicTimeException ex) {
+            if (nonMonotonicTimestampExceptionsChecked) {
+                log.warning(ex.toString());
+            }
+        }
+    }
+
+    private void forceEmit(OutputEventIterator<PolarityEvent> polItr, ImuPacket imu, List<FramePacket> frames) {
+        int guard = 0;
+        while (guard++ < 5_000_000) {
+            int kind = nextReadyKind(false);
+            if (kind < 0) {
+                return;
+            }
+            noteSliceEnd(peekKindTs(kind));
+            emit(kind, polItr, imu, frames);
+        }
     }
 
     @Override
@@ -1283,6 +1367,8 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
         for (AEFifo f : aeFifos) {
             f.clear();
         }
+        frameQueue.clear();
+        pendingBundle = null;
     }
 
     @Override
@@ -1312,6 +1398,10 @@ public class RosbagFileInputStream implements AEFileInputStreamInterface, Rosbag
             }
         } catch (BagReaderException ex) {
             Logger.getLogger(RosbagFileInputStream.class.getName()).log(Level.SEVERE, null, ex);
+        }
+        int kind = nextReadyKind(false);
+        if (kind >= 0) {
+            currentStartTimestamp = peekKindTs(kind);
         }
     }
 

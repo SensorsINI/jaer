@@ -38,7 +38,10 @@ import net.sf.jaer.eventio.AEFileInputStreamInterface;
 import net.sf.jaer.eventio.AEInputStream;
 import net.sf.jaer.eventio.PlaybackSeekAbandoned;
 import net.sf.jaer.eventio.RecordingChipDetector;
+import net.sf.jaer.event.PacketBundle;
+import net.sf.jaer.event.TypedDataPacket;
 import net.sf.jaer.eventio.aedat4.Aedat4FileInputStream;
+import net.sf.jaer.eventio.ros.RosbagFileInputStream;
 import net.sf.jaer.eventio.aedat4.Aedat4Lz4Rerecorder;
 import net.sf.jaer.eventio.ddd.DddHdf5;
 import net.sf.jaer.eventio.ddd.DddHdf5ToAedat4;
@@ -1248,7 +1251,11 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
     }
 
     private void recordForwardViewSlice(AEPacketRaw aeRaw) {
-        if (aeRaw == null || aeRaw.getNumEvents() <= 0 || aeInputStream == null) {
+        if (aeInputStream == null) {
+            return;
+        }
+        boolean typed = aeInputStream instanceof RosbagFileInputStream bag && bag.hasPendingTypedPackets();
+        if (!typed && (aeRaw == null || aeRaw.getNumEvents() <= 0)) {
             return;
         }
         viewHistory.push(areaEventLeftover, aeInputStream.position(),
@@ -1378,10 +1385,57 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
     }
 
     /**
+     * Constant-count playback reads one rosbag bundle, then may read another
+     * time slice. Merge them so the second read does not discard the first.
+     */
+    private void extendRosbagBundle(RosbagFileInputStream bag) throws IOException {
+        PacketBundle base = bag.takePendingBundle();
+        if (base == null || base.isEmpty()) {
+            bag.offerPendingBundle(base);
+            return;
+        }
+        int minUs = getMinimumExposureTimeUs();
+        int maxUs = getMaximumExposureTimeUs();
+        long dt = base.getLastTimestampUs() - base.getFirstTimestampUs();
+        if (dt < 0 || minUs <= 0 || dt >= minUs || (maxUs > 0 && dt >= maxUs)) {
+            bag.offerPendingBundle(base);
+            return;
+        }
+        int remaining = minUs - (int) dt;
+        if (maxUs > 0 && remaining > maxUs - (int) dt) {
+            remaining = maxUs - (int) dt;
+        }
+        if (remaining <= 0) {
+            bag.offerPendingBundle(base);
+            return;
+        }
+        PacketBundle more = null;
+        try {
+            more = bag.readBundleByTime(isPlayingForwards() ? remaining : -remaining);
+        } catch (EOFException eof) {
+            more = bag.takePendingBundle();
+        }
+        PacketBundle merged = new PacketBundle();
+        for (TypedDataPacket packet : base) {
+            merged.add(packet);
+        }
+        if (more != null) {
+            for (TypedDataPacket packet : more) {
+                merged.add(packet);
+            }
+        }
+        bag.offerPendingBundle(merged);
+    }
+
+    /**
      * After a ConstantCount read, keep reading until event time spans at least
      * the min exposure, but not past the max (0 disables that bound).
      */
     private AEPacketRaw extendToMinimumExposure(AEPacketRaw packet) throws IOException {
+        if (aeInputStream instanceof RosbagFileInputStream bag) {
+            extendRosbagBundle(bag);
+            return packet;
+        }
         int minUs = getMinimumExposureTimeUs();
         int maxUs = getMaximumExposureTimeUs();
         if (packet == null || packet.getNumEvents() == 0) {

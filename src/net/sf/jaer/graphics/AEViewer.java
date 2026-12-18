@@ -7151,6 +7151,35 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         }
     }
 
+    private static boolean fileHasPendingTyped(net.sf.jaer.eventio.AEFileInputStreamInterface stream) {
+        if (stream instanceof net.sf.jaer.eventio.aedat4.Aedat4FileInputStream a4) {
+            return a4.hasPendingTypedPackets();
+        }
+        if (stream instanceof RosbagFileInputStream bag) {
+            return bag.hasPendingTypedPackets();
+        }
+        return false;
+    }
+
+    /** AEDAT-4 appends FRME/IMUS. Rosbag appends the whole cooked slice (events, frames, IMU). */
+    private void takeFileTypedPackets(PacketBundle bundle) {
+        if (bundle == null) {
+            return;
+        }
+        net.sf.jaer.eventio.AEFileInputStreamInterface stream = getAeFileInputStream();
+        if (stream instanceof net.sf.jaer.eventio.aedat4.Aedat4FileInputStream a4) {
+            a4.appendTypedPackets(bundle);
+        } else if (stream instanceof RosbagFileInputStream bag) {
+            PacketBundle pending = bag.takePendingBundle();
+            if (pending == null) {
+                return;
+            }
+            for (TypedDataPacket packet : pending) {
+                bundle.add(packet);
+            }
+        }
+    }
+
     private static void dropLeftoverPlaybackPackets(PacketBundle cookedBundle) {
         if (cookedBundle != null) {
             cookedBundle.clear();
@@ -7857,8 +7886,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                         clearDroppedDataHud();
                         rawPacket = getAePlayer().getNextPacket(getAePlayer());
                         AEFileInputStreamInterface playbackStream = getAeFileInputStream();
-                        boolean pendingTyped = playbackStream instanceof Aedat4FileInputStream a4
-                                && a4.hasPendingTypedPackets();
+                        boolean pendingTyped = fileHasPendingTyped(playbackStream);
                         if ((rawPacket == null || rawPacket.getNumEvents() == 0) && !pendingTyped) {
                             getFrameRater().takeAfter();
                             paceViewLoopFrame();
@@ -7868,12 +7896,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                             rawPacket = emptyRawPacket;
                         }
                         cookedBundle = extractBundle(rawPacket);
-                        if (playbackStream instanceof Aedat4FileInputStream a4) {
-                            if (cookedBundle == null) {
-                                cookedBundle = new PacketBundle();
-                            }
-                            a4.appendTypedPackets(cookedBundle);
+                        if (cookedBundle == null) {
+                            cookedBundle = new PacketBundle();
                         }
+                        takeFileTypedPackets(cookedBundle);
                         if (cookedBundle == null || cookedBundle.isEmpty()) {
                             paceViewLoopFrame();
                             continue;
@@ -7997,8 +8023,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                             }
                             if (rawPacket == null || rawPacket.getNumEvents() == 0) {
                                 AEFileInputStreamInterface playbackStream = getAeFileInputStream();
-                                boolean pendingTyped = playbackStream instanceof Aedat4FileInputStream a4
-                                        && a4.hasPendingTypedPackets();
+                                boolean pendingTyped = fileHasPendingTyped(playbackStream);
                                 if (!pendingTyped) {
                                     log.fine("null or empty rawPacket, probably at OUT marker or end of file");
                                     paceViewLoopFrame();
@@ -8020,7 +8045,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                         // Live only: skip pixmap packets. Playback thins events in extractPolarity.
                         final boolean aedat4HasFrames = getAeFileInputStream() instanceof Aedat4FileInputStream a4
                                 && a4.hasFramePackets();
-                        if (!aedat4HasFrames && !isPaused() && !isJaerAviRecordingActive()
+                        if (!aedat4HasFrames && !fileHasPendingTyped(getAeFileInputStream()) && !isPaused()
+                                && !isJaerAviRecordingActive()
                                 && getRenderer().isPacketLevelRenderSkipping()) {
                             skipRendering = getRenderer().advanceSkipRenderSlot();
                         }
@@ -8063,12 +8089,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                             cookedBundle = extractBundle(rawPacket);
                         }
                         // AEDAT-4: inject FRME/IMUS decoded for this time slice
-                        if (getAeFileInputStream() instanceof Aedat4FileInputStream a4) {
-                            if (cookedBundle == null) {
-                                cookedBundle = new PacketBundle();
-                            }
-                            a4.appendTypedPackets(cookedBundle);
+                        if (cookedBundle == null) {
+                            cookedBundle = new PacketBundle();
                         }
+                        takeFileTypedPackets(cookedBundle);
                         if (cookedBundle == null || cookedBundle.isEmpty()) {
                             // Mid-USB APS-only slices can yield empty typed bundles; do not spam SEVERE.
                             log.fine("packet bundle empty after extract (raw may be mid-frame APS only)");
