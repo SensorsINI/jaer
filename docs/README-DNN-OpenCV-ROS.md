@@ -119,6 +119,8 @@ Not an `outputMode`. **publishAps** writes each grayscale `FramePacket` while Ev
 
 `event_frame()` is the event-count histogram. `image` is uint8, shape `(height, width)`. `timestamp_start_us` and `timestamp_end_us` are the first and last event times in that window, in microseconds. The mmap stores those as uint64 at header offsets 36 and 28. Both are the 32-bit jAER timestamp, zero-extended.
 
+`event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` wait for a slot whose `seq` this process has not already returned. The same slot is not returned again. The call raises `TimeoutError` when no newer slot appears within `timeout` seconds.
+
 Slot layout matches the other modes: two slots, 64-byte little-endian header, magic `JAER`, `seq` written last. `dtype` is `U16` (3). The sample at `(x, y)` is a uint16 at `offset = 64 + (y * width + x) * 2`. **apsFlipY** defaults off. Full header fields: in-app **Show Help** on this filter.
 
 Byte layout of the EventCountFrames and EventWindows slots (double-buffered; `seq` is the publication fence): in-app **Show Help**.

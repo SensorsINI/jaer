@@ -21,7 +21,15 @@ from pyjaer.remote import (
     parse_discovery,
     resolve_launcher,
 )
-from pyjaer.shared_memory import decode_slot, read_aps_mmap, read_event_frame_mmap, read_mmap, scale_to_uint8
+from pyjaer.shared_memory import (
+    decode_slot,
+    read_aps_mmap,
+    read_event_frame_mmap,
+    read_mmap,
+    read_next_aps,
+    read_next_event_frame,
+    scale_to_uint8,
+)
 
 
 def _serve(sock: socket.socket, replies: dict[str, bytes], stop: threading.Event) -> None:
@@ -236,6 +244,28 @@ class MmapTests(unittest.TestCase):
             self.assertEqual(int(image[0, 0]), 0)
             self.assertEqual(int(image[1, 1]), 255)
             self.assertTrue(np.all(scale_to_uint8(np.array([[7, 7]], dtype=np.uint16)) == 0))
+
+    def test_frame_reads_do_not_repeat_a_slot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            aps = _aps_file(folder)
+            first = read_next_aps(aps, tcp_port=9, timeout=0.0)
+            self.assertEqual(int(first.pixels[0, 1]), 10)
+            with self.assertRaises(TimeoutError):
+                read_next_aps(aps, tcp_port=9, timeout=0.05)
+            newer = aps.read_bytes()
+            newer = bytearray(newer)
+            struct.pack_into("<I", newer, 8, 8)
+            struct.pack_into("<I", newer, len(newer) // 2 + 8, 8)
+            aps.write_bytes(newer)
+            again = read_next_aps(aps, tcp_port=9, timeout=0.0)
+            self.assertEqual(again.timestamp_us, 123456789)
+
+            frames = _frame_file(folder)
+            event = read_next_event_frame(frames, tcp_port=9, timeout=0.0)
+            self.assertEqual(event.timestamp_end_us, 2000)
+            with self.assertRaises(TimeoutError):
+                read_next_event_frame(frames, tcp_port=9, timeout=0.05)
 
 
 if __name__ == "__main__":

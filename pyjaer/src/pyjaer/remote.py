@@ -235,8 +235,12 @@ class JaerRemote:
             info = self.enable_shared_memory("EventWindows")
         return read_next(info["mmap"], int(info["tcp"]), timeout)
 
-    def event_frame(self, timeout: float = 2.0) -> EventFrame:
+    def event_frame(self, timeout: float = 0.3) -> EventFrame:
         """Next EventCountFrames histogram.
+
+        ``timeout`` is seconds to wait for a slot this process has not already
+        returned. The default is 0.3. Raises TimeoutError when nothing new
+        arrives. The previous slot is not returned again.
 
         ``image`` is uint8, shape ``(height, width)``. This is an event-count
         histogram, not the DAVIS camera picture. ``timestamp_start_us`` and
@@ -252,8 +256,12 @@ class JaerRemote:
         self._aps = info
         return info
 
-    def aps_frame(self, timeout: float = 2.0) -> ApsFrame:
+    def aps_frame(self, timeout: float = 0.3) -> ApsFrame:
         """Next DAVIS grayscale frame.
+
+        ``timeout`` is seconds to wait for a slot this process has not already
+        returned. The default is 0.3. Raises TimeoutError when nothing new
+        arrives. The previous slot is not returned again.
 
         ``pixels`` is uint16, shape ``(height, width)``, as captured
         (jAER ``y=0`` is the bottom row). ``image`` is uint8, same shape,

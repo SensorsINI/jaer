@@ -253,42 +253,80 @@ def read_event_frame_mmap(
             mapped.close()
 
 
+# Sequence number last returned for each mmap path. The same slot is not returned again.
+_delivered_seq: dict[str, int] = {}
+
+
+def _read_newest_blob(path: Path) -> bytes | None:
+    """Newest valid slot, or None when the file is missing or mid-write."""
+    try:
+        with path.open("rb") as handle:
+            mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                return _read_once(mapped, None)
+            finally:
+                mapped.close()
+    except (OSError, ValueError):
+        return None
+
+
+def _wait_for_new_blob(
+    path: str | Path, tcp_port: int, timeout: float, host: str, what: str
+) -> tuple[bytes, int, str]:
+    """Newest slot with a ``seq`` different from the last blob returned for this path.
+
+    Returns ``(blob, seq, path key)``. The caller records ``seq`` after a
+    successful decode. A publisher restart counts as new, because the newest
+    seq moved backwards. Raises TimeoutError when no such slot appears within
+    ``timeout`` seconds.
+    """
+    file_path = Path(path)
+    key = str(file_path.resolve())
+    last = _delivered_seq.get(key)
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        blob = _read_newest_blob(file_path)
+        if blob is not None:
+            seq = struct.unpack_from("<I", blob, 8)[0]
+            if last is None or seq != last:
+                return blob, seq, key
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        before = time.monotonic()
+        wait_frame_ready(host, tcp_port, min(remaining, 0.05))
+        if time.monotonic() - before < 0.01:
+            nap = min(0.02, deadline - time.monotonic())
+            if nap > 0:
+                time.sleep(nap)
+    raise TimeoutError(
+        f"no new {what} from {path} within {timeout} s "
+        "(a frame already returned is not returned again)"
+    )
+
+
 def read_next_event_frame(
     path: str | Path,
     tcp_port: int,
-    timeout: float = 2.0,
+    timeout: float = 0.3,
     host: str = "127.0.0.1",
 ) -> EventFrame:
-    """Next event-count histogram. Polls ``seq`` when TCP is down."""
-    note = wait_frame_ready(host, tcp_port, min(timeout, 0.3))
-    image: np.ndarray
-    timestamp_start_us: int
-    timestamp_end_us: int
-    if note is not None:
-        index = note.get("buffer_index")
-        image, timestamp_start_us, timestamp_end_us = read_event_frame_mmap(
-            path, None if index is None else int(index)
-        )
-    else:
-        deadline = time.monotonic() + timeout
-        image = None  # type: ignore[assignment]
-        timestamp_start_us = 0
-        timestamp_end_us = 0
-        while time.monotonic() < deadline:
-            try:
-                image, timestamp_start_us, timestamp_end_us = read_event_frame_mmap(path)
-                break
-            except (OSError, ValueError):
-                time.sleep(0.02)
-        else:
-            raise TimeoutError(
-                f"no shared-memory frame from {path} within {timeout} s "
-                "(enable File → Remote → DNN shared memory, or sharedmemory on)"
-            )
+    """Next event-count histogram that this process has not already returned.
+
+    ``timeout`` is seconds to wait for a new slot. The default is 0.3. The same
+    mmap slot is not returned again. Raises TimeoutError when nothing new arrives.
+    """
+    blob, seq, key = _wait_for_new_blob(path, tcp_port, timeout, host, "event frame")
+    image = decode_slot(blob)
+    if image.dtype != np.uint8:
+        raise ValueError("not an event-count uint8 slot")
+    _delivered_seq[key] = seq
+    timestamp_end_us = struct.unpack_from("<Q", blob, 28)[0]
+    timestamp_start_us = struct.unpack_from("<Q", blob, 36)[0]
     return EventFrame(
         image=image,
-        timestamp_start_us=timestamp_start_us,
-        timestamp_end_us=timestamp_end_us,
+        timestamp_start_us=int(timestamp_start_us),
+        timestamp_end_us=int(timestamp_end_us),
     )
 
 
@@ -320,29 +358,18 @@ def read_aps_mmap(
 def read_next_aps(
     path: str | Path,
     tcp_port: int,
-    timeout: float = 2.0,
+    timeout: float = 0.3,
     host: str = "127.0.0.1",
 ) -> ApsFrame:
-    """Next DAVIS grayscale frame. Polls ``seq`` when TCP is down."""
-    note = wait_frame_ready(host, tcp_port, min(timeout, 0.3))
-    pixels: np.ndarray
-    timestamp_us: int
-    if note is not None:
-        index = note.get("buffer_index")
-        pixels, timestamp_us = read_aps_mmap(path, None if index is None else int(index))
-    else:
-        deadline = time.monotonic() + timeout
-        pixels = None  # type: ignore[assignment]
-        timestamp_us = 0
-        while time.monotonic() < deadline:
-            try:
-                pixels, timestamp_us = read_aps_mmap(path)
-                break
-            except (OSError, ValueError):
-                time.sleep(0.02)
-        else:
-            raise TimeoutError(
-                f"no APS frame from {path} within {timeout} s "
-                "(enable File → Remote → DNN shared memory, or sharedmemory aps on)"
-            )
-    return ApsFrame(pixels=pixels, timestamp_us=timestamp_us, image=scale_to_uint8(pixels))
+    """Next DAVIS grayscale frame that this process has not already returned.
+
+    ``timeout`` is seconds to wait for a new slot. The default is 0.3. The same
+    mmap slot is not returned again. Raises TimeoutError when nothing new arrives.
+    """
+    blob, seq, key = _wait_for_new_blob(path, tcp_port, timeout, host, "APS frame")
+    pixels = decode_slot(blob)
+    if pixels.dtype != np.dtype("<u2"):
+        raise ValueError("not an APS uint16 slot")
+    _delivered_seq[key] = seq
+    timestamp_us = struct.unpack_from("<Q", blob, 28)[0]
+    return ApsFrame(pixels=pixels, timestamp_us=int(timestamp_us), image=scale_to_uint8(pixels))

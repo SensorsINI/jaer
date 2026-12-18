@@ -42,20 +42,37 @@ def main() -> None:
         event_image = None
         while True:
             # jAER stores y=0 on the bottom row. imshow puts row 0 at the top.
-            gray = np.flipud(jaer.aps_frame().image)
-            events = np.flipud(jaer.event_frame().image)
-            if gray_image is None:
-                plt.figure(gray_fig)
-                gray_image = plt.imshow(gray, cmap="gray", vmin=0, vmax=255)
-                plt.axis("off")
-                plt.title(chip)
-                plt.figure(event_fig)
-                event_image = plt.imshow(events, cmap="gray", vmin=0, vmax=255)
-                plt.axis("off")
-                plt.title("event counts")
-            else:
-                gray_image.set_data(gray)
-                event_image.set_data(events)
+            # A pause leaves the last slot in the mmap. Those reads time out
+            # instead of handing that slot back, and the plot keeps handling the mouse.
+            gray = None
+            events = None
+            try:
+                gray = np.flipud(jaer.aps_frame(timeout=0.05).image)
+            except TimeoutError:
+                pass
+            try:
+                events = np.flipud(jaer.event_frame(timeout=0.05).image)
+            except TimeoutError:
+                pass
+            if gray is None and events is None:
+                plt.pause(0.05)
+                continue
+            if gray is not None:
+                if gray_image is None:
+                    plt.figure(gray_fig)
+                    gray_image = plt.imshow(gray, cmap="gray", vmin=0, vmax=255)
+                    plt.axis("off")
+                    plt.title(chip)
+                else:
+                    gray_image.set_data(gray)
+            if events is not None:
+                if event_image is None:
+                    plt.figure(event_fig)
+                    event_image = plt.imshow(events, cmap="gray", vmin=0, vmax=255)
+                    plt.axis("off")
+                    plt.title("event counts")
+                else:
+                    event_image.set_data(events)
             plt.pause(0.001)
     except KeyboardInterrupt:
         pass

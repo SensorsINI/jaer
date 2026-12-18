@@ -105,9 +105,9 @@ jaer.chip.command("setif_Pr 200")       # JSON; raises CommandError when jAER sa
 Three reads. Shared memory is on this computer only (a file plus TCP on `127.0.0.1`). It is not the raw USB stream.
 
 ```python
-events = jaer.events()          # raw (t, x, y, p) windows
-frame = jaer.event_frame()     # uint8 image plus start and end timestamps
-aps = jaer.aps_frame()         # DAVIS grayscale: pixels uint16, image uint8
+events = jaer.events()                 # raw (t, x, y, p) windows
+frame = jaer.event_frame()            # uint8 image plus start and end timestamps
+aps = jaer.aps_frame(timeout=0.3)     # DAVIS grayscale: pixels uint16, image uint8
 ```
 
 `event_frame()` is **not** the camera picture. It returns an `EventFrame`, the event-count histogram from `outputMode` EventCountFrames:
@@ -136,7 +136,9 @@ The first call of each read enables its publisher. `events()` and `event_frame()
 
 On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and macOS they are under `/tmp/jaer/`. You can also enable the DVS publisher with **File → Remote → DNN shared memory output…** and the green toggle. `sharedmemory aps on` turns on APS frames. Modes, paths, and the byte layout are in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory).
 
-Each call returns the next window or frame. A live camera or an open recording has to be playing, or the call times out. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
+`events()` returns the next raw window. It waits up to 2 seconds.
+
+`event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the next slot whose sequence number this process has not already handed back. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the frame already in the file. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
 
 ## Examples
 

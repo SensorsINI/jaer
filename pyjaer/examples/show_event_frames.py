@@ -27,7 +27,11 @@ def main() -> None:
         image = None
         while True:
             # jAER stores y=0 on the bottom row. imshow puts row 0 at the top.
-            frame = np.flipud(jaer.event_frame().image)
+            try:
+                frame = np.flipud(jaer.event_frame(timeout=0.05).image)
+            except TimeoutError:
+                plt.pause(0.05)
+                continue
             if image is None:
                 image = plt.imshow(frame, cmap="gray", vmin=0, vmax=255)
                 plt.axis("off")
