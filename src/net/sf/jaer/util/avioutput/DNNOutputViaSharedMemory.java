@@ -35,21 +35,24 @@ import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.EventPacket;
+import net.sf.jaer.event.FramePacket;
+import net.sf.jaer.event.PacketType;
 import net.sf.jaer.event.PolarityEvent;
 import net.sf.jaer.eventprocessing.EventFilter2D;
 import net.sf.jaer.eventprocessing.FilterChain;
 
 /**
  * Publishes DVS data to a memory-mapped file plus localhost TCP for a local
- * Python DNN consumer. Two payload modes share the same HELLO / FRAME_READY
+ * Python DNN consumer. Two payload modes share one HELLO / FRAME_READY
  * control path: 64×64 uint8 event-count frames (Roshambo) or packed
- * {@code (t, x, y, p)} event windows (FireNet / E2VID).
+ * {@code (t, x, y, p)} event windows (FireNet / E2VID). DAVIS APS frames
+ * are a second mmap and TCP port beside that stream. They do not replace it.
  * <p>
  * Open from File → Remote → DNN shared memory output…
  *
  * @author tobi
  */
-@Description("Publishes DVS frames or event windows to mmap + localhost TCP for a Python DNN (Roshambo / FireNet)")
+@Description("Publishes DVS histograms, event windows, or DAVIS APS frames to mmap + localhost TCP for a Python DNN")
 @Help("""
 <html>
 <body>
@@ -66,6 +69,14 @@ Choose <code>outputMode</code> for the consumer:</p>
 <li><b>EventWindows</b> — packed <code>(t, x, y, p)</code> windows for
 <a href="https://github.com/SensorsINI/rpg_e2vid">rpg_e2vid / FireNet</a>
 frame reconstruction.</li>
+<li><b>APS frames</b> — the DAVIS grayscale camera picture (uint16), on its own
+mmap and TCP port. Not an <code>outputMode</code>. <code>publishAps</code> runs
+beside whichever mode is selected. pyjaer <code>aps_frame()</code> returns
+<code>pixels</code> (uint16), <code>image</code> (uint8 scaled from that frame),
+and <code>timestamp_us</code>.
+<code>event_frame()</code> is the event-count histogram:
+<code>image</code> (uint8), <code>timestamp_start_us</code>, and
+<code>timestamp_end_us</code>.</li>
 </ul>
 <p>Also under File → Remote → <b>DNN shared memory output…</b>.
 See the <a href="https://sensors.ini.ch/research/projects/dextra">Dextra project</a>
@@ -99,7 +110,12 @@ scaled to 0–255 (same as dextra-roshambo-python <code>producer.py</code>), not
 the 3-sigma display pixmap. Each slot is little-endian. Slot size =
 64 + width&times;height bytes. Magic <code>JAER</code>, <code>channels=1</code>,
 <code>dtype=U8</code>. Byte at <code>(x, y)</code> is at
-<code>offset = 64 + y * width + x</code>.</p>
+<code>offset = 64 + y * width + x</code>.
+Header <code>uint64</code> at offset 28 is the last event time in the window.
+Header <code>uint64</code> at offset 36 is the first event time.
+Both are the 32-bit jAER timestamp, zero-extended.
+pyjaer <code>event_frame()</code> returns <code>image</code> (uint8),
+<code>timestamp_start_us</code>, and <code>timestamp_end_us</code>.</p>
 <hr>
 <h3>EventWindows (FireNet / E2VID)</h3>
 <ol>
@@ -126,11 +142,39 @@ Default TCP is <code>127.0.0.1:{controlPort}</code>.</li>
 <code>t_us</code> is the 32-bit jAER timestamp zero-extended.
 <code>seq</code> is written last (publication fence).</p>
 <hr>
+<h3>APS frames (DAVIS grayscale)</h3>
+<ol>
+<li>Check <b>publishAps</b>. This does not change <code>outputMode</code>, so
+EventWindows or EventCountFrames keeps its own file and port.</li>
+<li>Remote command <code>sharedmemory aps on</code> (and <code>sharedmemory aps off</code>).
+pyjaer <code>jaer.aps_frame()</code> sends <code>aps on</code> on the first call.
+<code>sharedmemory off</code> stops APS as well as the DVS publisher.</li>
+<li>Path <code>{apsMmapPath}</code>, TCP <code>127.0.0.1:{apsControlPort}</code>.
+Defaults: <code>jaer_aps_frames.mmap</code> under <code>%TEMP%\\jaer</code> or
+<code>/tmp/jaer</code>, port <code>14102</code>.</li>
+<li>Play a DAVIS with APS on, or a recording that contains frames (DAVIS346, DAVIS240C).
+Color frames are skipped.</li>
+</ol>
+<p>Each slot is little-endian. Slot size = 64 + width&times;height&times;2 bytes.
+Two slots. Magic <code>JAER</code>, <code>channels=1</code>, <code>dtype=U16</code> (3).
+The uint16 at <code>(x, y)</code> is at
+<code>offset = 64 + (y * width + x) * 2</code>, as stored in the
+<code>FramePacket</code> (not rescaled). The header timestamp is the frame end
+time in microseconds. <code>seq</code> is written last.
+<code>apsFlipY</code> defaults off, so row 0 is jAER's bottom row.
+pyjaer <code>aps_frame()</code> returns <code>pixels</code> (uint16,
+<code>(height, width)</code>), <code>image</code> (uint8, same shape, scaled
+from that frame's min and max), and <code>timestamp_us</code> (frame end).
+<code>event_frame()</code> is the event-count histogram
+(<code>image</code> uint8, plus start and end timestamps), not this picture.</p>
+<hr>
 <h3>Protocol (shared)</h3>
-<p>Frames and windows share a <b>double-buffered mmap</b> and a localhost
-<b>TCP control channel</b> (JSON lines on <code>127.0.0.1</code>):
-<code>HELLO</code> on connect, <code>FRAME_READY</code> per buffer.
-If TCP is unused, the consumer can poll slot headers for a new sequence number.</p>
+<p>EventCountFrames and EventWindows share one <b>double-buffered mmap</b> and one
+localhost <b>TCP control channel</b>. APS frames use a second file and a second
+port. Both speak JSON lines on <code>127.0.0.1</code>: <code>HELLO</code> on
+connect, <code>FRAME_READY</code> per buffer. If TCP is unused, the consumer can
+poll slot headers for a new sequence number. The APS <code>FRAME_READY</code>
+sets <code>dtype</code> to <code>U16</code>.</p>
 <p>jAER does not load TensorFlow or PyTorch; CNN weights stay in the Python project.</p>
 </body>
 </html>
@@ -144,8 +188,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     public static final int EVENT_BYTES = 16;
     public static final int DTYPE_U8 = 1;
     public static final int DTYPE_EVENT = 2;
+    /** Little-endian uint16 grayscale APS pixels. Not an {@link OutputMode}. */
+    public static final int DTYPE_U16 = 3;
     public static final int DEFAULT_CONTROL_PORT_FRAMES = 14100;
     public static final int DEFAULT_CONTROL_PORT_EVENTS = 14101;
+    public static final int DEFAULT_CONTROL_PORT_APS = 14102;
     public static final int DEFAULT_MAX_EVENTS = 100000;
     public static final byte[] MAGIC = new byte[]{'J', 'A', 'E', 'R'};
 
@@ -153,6 +200,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     public static final String GROUP_EVENTS = "2. Event windows (FireNet)";
     public static final String GROUP_FRAMES = "3. Frames (Roshambo)";
     public static final String GROUP_CROPPING = "4. Cropping";
+    public static final String GROUP_APS = "5. APS frames";
 
     /**
      * Payload written to each mmap slot.
@@ -184,6 +232,12 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private int eventWindowDurationUs = getInt("eventWindowDurationUs", 33000);
     private int maxEvents = getInt("maxEvents", DEFAULT_MAX_EVENTS);
 
+    private boolean publishAps = getBoolean("publishAps", false);
+    private String apsMmapPath = getString("apsMmapPath", defaultApsMmapPath());
+    private int apsControlPort = getInt("apsControlPort", DEFAULT_CONTROL_PORT_APS);
+    private boolean apsFlipY = getBoolean("apsFlipY", false);
+    private boolean loggedColorSkip;
+
     private RandomAccessFile mmapFile;
     private FileChannel mmapChannel;
     private MappedByteBuffer mapped;
@@ -209,6 +263,20 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private final AtomicReference<String> pendingNotify = new AtomicReference<>();
     private final Object notifyLock = new Object();
     private volatile String lastError;
+
+    private RandomAccessFile apsMmapFile;
+    private FileChannel apsMmapChannel;
+    private MappedByteBuffer apsMapped;
+    private int apsMappedWidth;
+    private int apsMappedHeight;
+    private int apsNextSeq = 1;
+    private ServerSocket apsServerSocket;
+    private Thread apsAcceptThread;
+    private Thread apsNotifyThread;
+    private final CopyOnWriteArrayList<Socket> apsClients = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean apsPublisherRunning = new AtomicBoolean(false);
+    private final AtomicReference<String> apsPendingNotify = new AtomicReference<>();
+    private final Object apsNotifyLock = new Object();
 
     public DNNOutputViaSharedMemory(AEChip chip) {
         super(chip);
@@ -241,6 +309,12 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         setPropertyTooltip(GROUP_EVENTS, "eventWindowTimeSliceMethod", "close a window after N events or after eventWindowDurationUs");
         setPropertyTooltip(GROUP_EVENTS, "eventWindowDurationUs", "window duration in microseconds when TimeIntervalUs");
         setPropertyTooltip(GROUP_EVENTS, "maxEvents", "mmap slot capacity (must be >= events per window)");
+        setPropertyTooltip(GROUP_APS, "publishAps",
+                "Publish each grayscale DAVIS frame on its own mmap and TCP port. Does not change outputMode");
+        setPropertyTooltip(GROUP_APS, "apsMmapPath", "mmap file for uint16 APS frames");
+        setPropertyTooltip(GROUP_APS, "apsControlPort", "localhost TCP port for APS HELLO / FRAME_READY (127.0.0.1)");
+        setPropertyTooltip(GROUP_APS, "apsFlipY",
+                "Write APS row 0 as sensor y=height-1. Default off: pixels as captured");
         ensureWindowCapacity(maxEvents);
     }
 
@@ -251,7 +325,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             return null;
         }
         String path = mmapPath != null ? mmapPath : defaultMmapPath(outputMode);
-        return html.replace("{mmapPath}", path).replace("{controlPort}", Integer.toString(controlPort));
+        String apsPath = apsMmapPath != null ? apsMmapPath : defaultApsMmapPath();
+        return html.replace("{mmapPath}", path)
+                .replace("{controlPort}", Integer.toString(controlPort))
+                .replace("{apsMmapPath}", apsPath)
+                .replace("{apsControlPort}", Integer.toString(apsControlPort));
     }
 
     public static DNNOutputViaSharedMemory find(AEChip chip) {
@@ -311,6 +389,10 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         return mode == OutputMode.EventWindows ? DEFAULT_CONTROL_PORT_EVENTS : DEFAULT_CONTROL_PORT_FRAMES;
     }
 
+    public static String defaultApsMmapPath() {
+        return new File(net.sf.jaer.util.JaerTmpdir.get(), "jaer_aps_frames.mmap").getAbsolutePath();
+    }
+
     public static boolean defaultFlipY(OutputMode mode) {
         return mode == OutputMode.EventWindows;
     }
@@ -329,6 +411,14 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     public static int fileSizeEvents(int maxEvents) {
         return NUM_BUFFERS * slotSizeEvents(maxEvents);
+    }
+
+    public static int slotSizeU16(int width, int height) {
+        return HEADER_BYTES + Math.max(0, width) * Math.max(0, height) * 2;
+    }
+
+    public static int fileSizeU16(int width, int height) {
+        return NUM_BUFFERS * slotSizeU16(width, height);
     }
 
     private String mmapPathKey() {
@@ -383,6 +473,9 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         resetEventWindow();
         if (isFilterEnabled()) {
             startPublisher();
+            if (publishAps) {
+                startApsPublisher();
+            }
         }
     }
 
@@ -404,15 +497,44 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         super.setFilterEnabled(yes);
         if (yes) {
             startPublisher();
+            if (publishAps) {
+                startApsPublisher();
+            }
         } else {
             stopPublisher();
+            stopApsPublisher();
         }
     }
 
     @Override
     synchronized public void cleanup() {
         stopPublisher();
+        stopApsPublisher();
         super.cleanup();
+    }
+
+    @Override
+    public boolean accepts(PacketType type) {
+        if (type == PacketType.FRAME) {
+            return publishAps;
+        }
+        return super.accepts(type);
+    }
+
+    @Override
+    public synchronized FramePacket processFrame(FramePacket in) {
+        if (!publishAps || !isFilterEnabled() || in == null || in.getSize() < 1 || in.getPixels() == null) {
+            return in;
+        }
+        if (in.getColorMode() != FramePacket.ColorMode.GRAYSCALE) {
+            if (!loggedColorSkip) {
+                loggedColorSkip = true;
+                log.info("APS shared memory skips " + in.getColorMode() + " frames; grayscale only");
+            }
+            return in;
+        }
+        publishApsFrame(in);
+        return in;
     }
 
     @Override
@@ -610,7 +732,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             return;
         }
         for (int slot = 0; slot < NUM_BUFFERS; slot++) {
-            writeU8Header(slot, 0, mappedWidth, mappedHeight, 0);
+            writeU8Header(slot, 0, mappedWidth, mappedHeight, 0, 0);
         }
         mapped.force();
     }
@@ -690,11 +812,13 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             int u8 = (count * 255) / gray;
             mapped.put(pixelBase + i, (byte) u8);
         }
-        writeU8Header(slot, seq, width, height, frame.getLastTimestampUs() & 0xffffffffL);
+        long startUs = frame.getFirstTimestampUs() & 0xffffffffL;
+        long endUs = frame.getLastTimestampUs() & 0xffffffffL;
+        writeU8Header(slot, seq, width, height, startUs, endUs);
         mapped.force();
         String json = String.format(
-                "{\"type\":\"FRAME_READY\",\"seq\":%d,\"width\":%d,\"height\":%d,\"channels\":1,\"dtype\":\"U8\",\"buffer_index\":%d,\"timestamp_us\":%d,\"stride_bytes\":%d}",
-                seq, width, height, slot, frame.getLastTimestampUs() & 0xffffffffL, width);
+                "{\"type\":\"FRAME_READY\",\"seq\":%d,\"width\":%d,\"height\":%d,\"channels\":1,\"dtype\":\"U8\",\"buffer_index\":%d,\"timestamp_us\":%d,\"timestamp_start_us\":%d,\"stride_bytes\":%d}",
+                seq, width, height, slot, endUs, startUs, width);
         queueNotify(json);
     }
 
@@ -727,7 +851,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         resetEventWindow();
     }
 
-    private void writeU8Header(int slot, int seq, int width, int height, long timestampUs) {
+    private void writeU8Header(int slot, int seq, int width, int height, long timestampStartUs, long timestampEndUs) {
         int base = slot * slotSizeU8(width, height);
         mapped.order(ByteOrder.LITTLE_ENDIAN);
         mapped.put(base, MAGIC[0]);
@@ -741,7 +865,8 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         mapped.putInt(base + 20, width);
         mapped.putShort(base + 24, (short) 1);
         mapped.putShort(base + 26, (short) DTYPE_U8);
-        mapped.putLong(base + 28, timestampUs);
+        mapped.putLong(base + 28, timestampEndUs);
+        mapped.putLong(base + 36, timestampStartUs);
         mapped.putInt(base + 8, seq);
     }
 
@@ -945,7 +1070,284 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             sb.append("  (").append(n).append(n == 1 ? " client)" : " clients)");
         }
         sb.append('\n').append(shortOverlayPath(mmapPath));
+        if (publishAps) {
+            sb.append("\nAPS ");
+            if (!apsPublisherRunning.get() || apsMapped == null) {
+                sb.append("not publishing");
+            } else {
+                sb.append(Math.max(0, apsNextSeq - 1)).append(" frames  ");
+                sb.append(apsMappedWidth).append('x').append(apsMappedHeight);
+                sb.append("  TCP :").append(apsControlPort);
+            }
+        }
         return sb.toString();
+    }
+
+    synchronized void startApsPublisher() {
+        if (apsPublisherRunning.get()) {
+            return;
+        }
+        try {
+            int width = chipWidth();
+            int height = chipHeight();
+            if (width > 1 && height > 1) {
+                remapAps(width, height);
+            }
+            startApsControlServer();
+            apsPublisherRunning.set(true);
+            lastError = null;
+            log.info(String.format("DNNOutputViaSharedMemory APS mmap=%s  TCP=127.0.0.1:%d",
+                    apsMmapPath, apsControlPort));
+        } catch (IOException e) {
+            lastError = e.toString();
+            log.warning("could not start APS shared-memory publisher: " + e);
+            stopApsPublisher();
+        }
+    }
+
+    synchronized void stopApsPublisher() {
+        apsPublisherRunning.set(false);
+        stopApsControlServer();
+        unmapAps(deleteMmapOnCleanup);
+    }
+
+    private void publishApsFrame(FramePacket frame) {
+        if (!apsPublisherRunning.get()) {
+            return;
+        }
+        int width = frame.getWidth();
+        int height = frame.getHeight();
+        short[] pixels = frame.getPixels();
+        if (pixels == null || width <= 0 || height <= 0 || pixels.length < width * height) {
+            return;
+        }
+        if (apsMapped == null || apsMappedWidth != width || apsMappedHeight != height) {
+            remapAps(width, height);
+        }
+        if (apsMapped == null) {
+            return;
+        }
+        int slot = (apsNextSeq & 1);
+        int seq = apsNextSeq++;
+        int pixelBase = slot * slotSizeU16(width, height) + HEADER_BYTES;
+        apsMapped.order(ByteOrder.LITTLE_ENDIAN);
+        for (int y = 0; y < height; y++) {
+            int srcY = apsFlipY ? (height - 1 - y) : y;
+            for (int x = 0; x < width; x++) {
+                apsMapped.putShort(pixelBase + (x + width * y) * 2, pixels[x + width * srcY]);
+            }
+        }
+        long timestampUs = frame.getLastTimestampUs();
+        writeU16Header(slot, seq, width, height, timestampUs);
+        apsMapped.force();
+        String json = String.format(
+                "{\"type\":\"FRAME_READY\",\"seq\":%d,\"width\":%d,\"height\":%d,\"channels\":1,\"dtype\":\"U16\",\"buffer_index\":%d,\"timestamp_us\":%d,\"stride_bytes\":%d}",
+                seq, width, height, slot, timestampUs, width * 2);
+        queueApsNotify(json);
+    }
+
+    private void remapAps(int width, int height) {
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        if (apsMapped != null && apsMappedWidth == width && apsMappedHeight == height) {
+            return;
+        }
+        unmapAps(false);
+        try {
+            File f = new File(apsMmapPath);
+            File parent = f.getParentFile();
+            if (parent != null) {
+                parent.mkdirs();
+            }
+            long size = fileSizeU16(width, height);
+            apsMmapFile = new RandomAccessFile(f, "rw");
+            apsMmapFile.setLength(size);
+            apsMmapChannel = apsMmapFile.getChannel();
+            apsMapped = apsMmapChannel.map(FileChannel.MapMode.READ_WRITE, 0, size);
+            apsMapped.order(ByteOrder.LITTLE_ENDIAN);
+            apsMappedWidth = width;
+            apsMappedHeight = height;
+            for (int s = 0; s < NUM_BUFFERS; s++) {
+                writeU16Header(s, 0, width, height, 0);
+            }
+            apsMapped.force();
+            log.info(String.format("mapped %s (%d bytes, 2 x %dx%d uint16)", apsMmapPath, size, width, height));
+        } catch (IOException e) {
+            log.warning("could not map " + apsMmapPath + ": " + e);
+            unmapAps(false);
+        }
+    }
+
+    private void writeU16Header(int slot, int seq, int width, int height, long timestampUs) {
+        int base = slot * slotSizeU16(width, height);
+        apsMapped.order(ByteOrder.LITTLE_ENDIAN);
+        apsMapped.put(base, MAGIC[0]);
+        apsMapped.put(base + 1, MAGIC[1]);
+        apsMapped.put(base + 2, MAGIC[2]);
+        apsMapped.put(base + 3, MAGIC[3]);
+        apsMapped.putShort(base + 4, (short) PROTOCOL_VERSION);
+        apsMapped.putShort(base + 6, (short) 0);
+        apsMapped.putInt(base + 12, width);
+        apsMapped.putInt(base + 16, height);
+        apsMapped.putInt(base + 20, width);
+        apsMapped.putShort(base + 24, (short) 1);
+        apsMapped.putShort(base + 26, (short) DTYPE_U16);
+        apsMapped.putLong(base + 28, timestampUs);
+        apsMapped.putInt(base + 8, seq);
+    }
+
+    private void unmapAps(boolean deleteFile) {
+        apsMapped = null;
+        apsMappedWidth = 0;
+        apsMappedHeight = 0;
+        if (apsMmapChannel != null) {
+            try {
+                apsMmapChannel.close();
+            } catch (IOException e) {
+                log.fine("closing APS mmap channel: " + e);
+            }
+            apsMmapChannel = null;
+        }
+        if (apsMmapFile != null) {
+            try {
+                apsMmapFile.close();
+            } catch (IOException e) {
+                log.fine("closing APS mmap file: " + e);
+            }
+            apsMmapFile = null;
+        }
+        if (deleteFile && apsMmapPath != null) {
+            File f = new File(apsMmapPath);
+            if (f.exists() && !f.delete()) {
+                log.fine("could not delete mmap file " + apsMmapPath + " (still mapped by another process?)");
+            }
+        }
+    }
+
+    private void queueApsNotify(String json) {
+        apsPendingNotify.set(json);
+        synchronized (apsNotifyLock) {
+            apsNotifyLock.notifyAll();
+        }
+    }
+
+    private void startApsControlServer() throws IOException {
+        stopApsControlServer();
+        ServerSocket ss = new ServerSocket();
+        ss.setReuseAddress(true);
+        ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), apsControlPort), 8);
+        apsServerSocket = ss;
+        apsAcceptThread = new Thread(this::apsAcceptLoop, "DNNOutputViaSharedMemory-aps-accept");
+        apsAcceptThread.setDaemon(true);
+        apsNotifyThread = new Thread(this::apsNotifyLoop, "DNNOutputViaSharedMemory-aps-notify");
+        apsNotifyThread.setDaemon(true);
+        apsAcceptThread.start();
+        apsNotifyThread.start();
+        log.info("DNNOutputViaSharedMemory APS control server listening on 127.0.0.1:" + apsControlPort);
+    }
+
+    private void stopApsControlServer() {
+        ServerSocket ss = apsServerSocket;
+        apsServerSocket = null;
+        if (ss != null) {
+            try {
+                ss.close();
+            } catch (IOException e) {
+                log.fine("closing APS control server: " + e);
+            }
+        }
+        Thread acc = apsAcceptThread;
+        apsAcceptThread = null;
+        if (acc != null) {
+            acc.interrupt();
+            try {
+                acc.join(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        Thread ntf = apsNotifyThread;
+        apsNotifyThread = null;
+        if (ntf != null) {
+            ntf.interrupt();
+            synchronized (apsNotifyLock) {
+                apsNotifyLock.notifyAll();
+            }
+            try {
+                ntf.join(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        for (Socket s : apsClients) {
+            try {
+                s.close();
+            } catch (IOException e) {
+                log.fine("closing APS client: " + e);
+            }
+        }
+        apsClients.clear();
+    }
+
+    private void apsAcceptLoop() {
+        while (apsServerSocket != null && !apsServerSocket.isClosed()) {
+            try {
+                Socket s = apsServerSocket.accept();
+                s.setTcpNoDelay(true);
+                s.setSoTimeout(0);
+                apsClients.add(s);
+                sendLine(s, apsHelloJson());
+                log.info("APS control client connected from " + s.getRemoteSocketAddress() + " (" + apsClients.size() + " clients)");
+            } catch (SocketException e) {
+                if (apsServerSocket == null || apsServerSocket.isClosed()) {
+                    break;
+                }
+                log.fine("APS accept: " + e);
+            } catch (IOException e) {
+                if (apsServerSocket == null || apsServerSocket.isClosed()) {
+                    break;
+                }
+                log.warning("APS accept failed: " + e);
+            }
+        }
+    }
+
+    private void apsNotifyLoop() {
+        while (!Thread.currentThread().isInterrupted()) {
+            String msg;
+            synchronized (apsNotifyLock) {
+                msg = apsPendingNotify.getAndSet(null);
+                if (msg == null) {
+                    try {
+                        apsNotifyLock.wait(200);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            Iterator<Socket> it = apsClients.iterator();
+            while (it.hasNext()) {
+                Socket s = it.next();
+                if (!sendLine(s, msg)) {
+                    apsClients.remove(s);
+                    try {
+                        s.close();
+                    } catch (IOException e) {
+                        log.fine("closing dead APS client: " + e);
+                    }
+                }
+            }
+        }
+    }
+
+    private String apsHelloJson() {
+        int width = apsMappedWidth > 0 ? apsMappedWidth : chipWidth();
+        int height = apsMappedHeight > 0 ? apsMappedHeight : chipHeight();
+        return String.format(
+                "{\"type\":\"HELLO\",\"version\":%d,\"kind\":\"aps_frame\",\"path\":\"%s\",\"width\":%d,\"height\":%d,\"header_bytes\":%d,\"num_buffers\":%d,\"channels\":1,\"dtype\":\"U16\"}",
+                PROTOCOL_VERSION, jsonEscape(apsMmapPath), width, height, HEADER_BYTES, NUM_BUFFERS);
     }
 
     private static String shortOverlayPath(String path) {
@@ -1118,5 +1520,73 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         if (outputMode == OutputMode.EventWindows && publisherRunning.get()) {
             remapEvents(chipWidth(), chipHeight(), Math.max(this.maxEvents, targetEventsPerWindow()));
         }
+    }
+
+    public boolean isPublishAps() {
+        return publishAps;
+    }
+
+    public synchronized void setPublishAps(boolean publishAps) {
+        boolean old = this.publishAps;
+        this.publishAps = publishAps;
+        putBoolean("publishAps", publishAps);
+        getSupport().firePropertyChange("publishAps", old, publishAps);
+        if (publishAps) {
+            if (!isFilterEnabled()) {
+                setFilterEnabled(true);
+            } else if (!apsPublisherRunning.get()) {
+                startApsPublisher();
+            }
+        } else if (apsPublisherRunning.get()) {
+            stopApsPublisher();
+        }
+    }
+
+    public String getApsMmapPath() {
+        return apsMmapPath;
+    }
+
+    public synchronized void setApsMmapPath(String apsMmapPath) {
+        String old = this.apsMmapPath;
+        this.apsMmapPath = apsMmapPath;
+        putString("apsMmapPath", apsMmapPath);
+        getSupport().firePropertyChange("apsMmapPath", old, apsMmapPath);
+        if (apsPublisherRunning.get()) {
+            apsMappedWidth = 0;
+            remapAps(chipWidth(), chipHeight());
+        }
+    }
+
+    public int getApsControlPort() {
+        return apsControlPort;
+    }
+
+    public synchronized void setApsControlPort(int apsControlPort) {
+        int port = Math.max(1, Math.min(65535, apsControlPort));
+        int old = this.apsControlPort;
+        this.apsControlPort = port;
+        putInt("apsControlPort", this.apsControlPort);
+        getSupport().firePropertyChange("apsControlPort", old, this.apsControlPort);
+        boolean listening = apsServerSocket != null && !apsServerSocket.isClosed()
+                && apsServerSocket.getLocalPort() == this.apsControlPort;
+        if (publishAps && isFilterEnabled() && !listening) {
+            try {
+                startApsControlServer();
+            } catch (IOException e) {
+                lastError = e.toString();
+                log.warning("could not bind APS control server on 127.0.0.1:" + this.apsControlPort + ": " + e);
+            }
+        }
+    }
+
+    public boolean isApsFlipY() {
+        return apsFlipY;
+    }
+
+    public void setApsFlipY(boolean apsFlipY) {
+        boolean old = this.apsFlipY;
+        this.apsFlipY = apsFlipY;
+        putBoolean("apsFlipY", apsFlipY);
+        getSupport().firePropertyChange("apsFlipY", old, apsFlipY);
     }
 }

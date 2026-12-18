@@ -61,17 +61,20 @@ Browser preview: <http://127.0.0.1:8090/> · still: `/snapshot.jpg`.
 
 **File → Remote → DNN shared memory output…**
 
-jAER writes a **memory-mapped file** and a localhost **TCP JSON-lines** control channel (`HELLO` on connect, `FRAME_READY` per buffer). Two payload modes share that path:
+jAER writes a **memory-mapped file** and a localhost **TCP JSON-lines** control channel (`HELLO` on connect, `FRAME_READY` per buffer). Two DVS payload modes share one path. DAVIS APS frames use a second file and port and do not switch `outputMode` off.
 
 | `outputMode` | Payload | Typical consumer | TCP |
 |--------------|---------|------------------|-----|
-| **EventCountFrames** (These frames can be exposed using **ConstantDuration**, **ConstantCount**, or **AreaEventCount** accumulation in jAER))| 64×64 uint8 event-count image | [dextra-roshambo-python](https://github.com/SensorsINI/dextra-roshambo-python) | `127.0.0.1:14100` |
+| **EventCountFrames** (These frames can be exposed using **ConstantDuration**, **ConstantCount**, or **AreaEventCount** accumulation in jAER))| 64×64 uint8 event-count image. `pyjaer` `event_frame()` | [dextra-roshambo-python](https://github.com/SensorsINI/dextra-roshambo-python) | `127.0.0.1:14100` |
 | **EventWindows** | packed `(t, x, y, p)` windows of a constant # of events | [rpg_e2vid](https://github.com/SensorsINI/rpg_e2vid) / FireNet | `127.0.0.1:14101` |
+| **APS frames** (`publishAps`, not an `outputMode`) | uint16 grayscale `FramePacket`, dtype `U16` (3). `pyjaer` `aps_frame()` | FMPose3D / DAVIS | `127.0.0.1:14102` |
 
 Default mmap paths (also shown as `mmapPath` in the dialog):
 
-- Linux/macOS: `/tmp/jaer/jaer_dvs_frames.mmap` or `jaer_dvs_events.mmap`
-- Windows: `%TEMP%\jaer\jaer_dvs_frames.mmap` or `jaer_dvs_events.mmap`
+- Linux/macOS: `/tmp/jaer/jaer_dvs_frames.mmap`, `jaer_dvs_events.mmap`, or `jaer_aps_frames.mmap`
+- Windows: `%TEMP%\jaer\` with those same file names
+
+`event_frame()` in pyjaer is the event-count image: `image` is uint8 `(height, width)`, and `timestamp_start_us` / `timestamp_end_us` are the first and last event times. `aps_frame()` is the camera picture.
 
 ### EventCountFrames (Roshambo hello world)
 
@@ -98,7 +101,27 @@ If the CNN image is upside-down, toggle **flipY** (jAER default is lower-left or
 uv run python live_reconstruction.py -c pretrained/E2VID_lightweight.pth.tar --auto_hdr --display --show_events
 ```
 
-Byte layout of each mmap slot (double-buffered; `seq` is the publication fence): in-app **Show Help**.
+### APS frames (DAVIS grayscale)
+
+Not an `outputMode`. **publishAps** writes each grayscale `FramePacket` while EventWindows or EventCountFrames keeps running.
+
+1. Check **publishAps**, or send `sharedmemory aps on`. pyjaer `jaer.aps_frame()` sends that on the first call. `sharedmemory off` stops APS too.
+2. Default file `jaer_aps_frames.mmap` (same folder as the other two), TCP `127.0.0.1:14102`.
+3. Play a DAVIS with APS on, or open a recording that contains frames (DAVIS346, DAVIS240C). Color frames are skipped.
+
+`aps_frame()` returns an `ApsFrame`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `pixels` | uint16 `(height, width)` | grayscale as captured; jAER `y=0` is the bottom row |
+| `image` | uint8 `(height, width)` | `pixels` scaled from that frame’s own min and max |
+| `timestamp_us` | int | frame end, microseconds |
+
+`event_frame()` is the event-count histogram. `image` is uint8, shape `(height, width)`. `timestamp_start_us` and `timestamp_end_us` are the first and last event times in that window, in microseconds. The mmap stores those as uint64 at header offsets 36 and 28. Both are the 32-bit jAER timestamp, zero-extended.
+
+Slot layout matches the other modes: two slots, 64-byte little-endian header, magic `JAER`, `seq` written last. `dtype` is `U16` (3). The sample at `(x, y)` is a uint16 at `offset = 64 + (y * width + x) * 2`. **apsFlipY** defaults off. Full header fields: in-app **Show Help** on this filter.
+
+Byte layout of the EventCountFrames and EventWindows slots (double-buffered; `seq` is the publication fence): in-app **Show Help**.
 
 ---
 

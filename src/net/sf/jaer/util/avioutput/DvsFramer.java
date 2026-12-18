@@ -554,6 +554,9 @@ abstract public class DvsFramer extends EventFilter2D {
                 mostOffCount = sum;
             }
             eventSum[k] = sum; // eventSum contains raw integer signed event count
+            if (accumulatedEventCount == 0) {
+                firstTimestampUs = timestampUs;
+            }
             // compute the pixmap value (pmv) using gray level and dvsGrayScale
             float pmv = 0;
             if (!rectifyPolarities) {
@@ -803,6 +806,13 @@ abstract public class DvsFramer extends EventFilter2D {
          */
         public int[] getEventSum() {
             return eventSum;
+        }
+
+        /**
+         * First event timestamp accumulated into this frame, in microseconds.
+         */
+        public int getFirstTimestampUs() {
+            return firstTimestampUs;
         }
 
         /**

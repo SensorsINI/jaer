@@ -14,7 +14,14 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pyjaer.shared_memory import default_mmap_path, read_next
+from pyjaer.shared_memory import (
+    ApsFrame,
+    EventFrame,
+    default_mmap_path,
+    read_next,
+    read_next_aps,
+    read_next_event_frame,
+)
 
 DISCOVERY_PORT = 8994
 DISCOVERY_PROBE = b"jaer-discover"
@@ -164,6 +171,18 @@ class Viewer(RemotePort):
             raise CommandError(f"unexpected sharedmemory reply: {value!r}")
         return value
 
+    def enable_aps_frames(self) -> dict:
+        value = self.command("sharedmemory aps on")
+        if not isinstance(value, dict) or not value.get("aps"):
+            raise CommandError(f"unexpected sharedmemory reply: {value!r}")
+        return value
+
+    def disable_aps_frames(self) -> dict:
+        value = self.command("sharedmemory aps off")
+        if not isinstance(value, dict):
+            raise CommandError(f"unexpected sharedmemory reply: {value!r}")
+        return value
+
 
 class ChipPort(RemotePort):
     """Chip socket. Bias names come from :meth:`commands`."""
@@ -183,6 +202,12 @@ class JaerRemote:
     _viewer: Viewer | None = field(default=None, repr=False)
     _chip: ChipPort | None = field(default=None, repr=False)
     _memory: dict | None = field(default=None, repr=False)
+    _aps: dict | None = field(default=None, repr=False)
+
+    @property
+    def started_here(self) -> bool:
+        """True when :func:`launch` started this process."""
+        return self._process is not None
 
     @property
     def viewer(self) -> Viewer:
@@ -210,12 +235,36 @@ class JaerRemote:
             info = self.enable_shared_memory("EventWindows")
         return read_next(info["mmap"], int(info["tcp"]), timeout)
 
-    def frames(self, timeout: float = 2.0):
-        """Next EventCountFrames image, shape ``(height, width)``, dtype uint8."""
+    def event_frame(self, timeout: float = 2.0) -> EventFrame:
+        """Next EventCountFrames histogram.
+
+        ``image`` is uint8, shape ``(height, width)``. This is an event-count
+        histogram, not the DAVIS camera picture. ``timestamp_start_us`` and
+        ``timestamp_end_us`` are the first and last event times in that window.
+        """
         info = self._memory
         if not info or info.get("mode") != "EventCountFrames":
             info = self.enable_shared_memory("EventCountFrames")
-        return read_next(info["mmap"], int(info["tcp"]), timeout)
+        return read_next_event_frame(info["mmap"], int(info["tcp"]), timeout)
+
+    def enable_aps_frames(self) -> dict:
+        info = self.viewer.enable_aps_frames()
+        self._aps = info
+        return info
+
+    def aps_frame(self, timeout: float = 2.0) -> ApsFrame:
+        """Next DAVIS grayscale frame.
+
+        ``pixels`` is uint16, shape ``(height, width)``, as captured
+        (jAER ``y=0`` is the bottom row). ``image`` is uint8, same shape,
+        scaled from this frame's own min and max. ``timestamp_us`` is the
+        frame end in microseconds. The first call enables APS publishing and
+        leaves ``events()`` / ``event_frame()`` on their own channels.
+        """
+        info = self._aps
+        if not info or not info.get("aps"):
+            info = self.enable_aps_frames()
+        return read_next_aps(info["mmap"], int(info["tcp"]), timeout)
 
     def quit(self, timeout: float = 8.0) -> None:
         """Ask jAER to exit. If this object started the process, wait and then terminate it."""
@@ -309,8 +358,34 @@ def parse_discovery(text: str) -> dict | None:
     return {"id": header[2], "viewers": viewers, "chip": chip}
 
 
+def _local_viewers(timeout: float) -> list[JaerRemote]:
+    return [item for item in discover(timeout) if _is_local(item.host) and item.viewer_port]
+
+
+def attach(timeout: float = 0.6) -> JaerRemote:
+    """Attach to a jAER that is already running on this machine.
+
+    Does not start a process. The open window has to be answering discovery
+    (remote control on when that window started). Raises :class:`JaerTimeout`
+    when nothing local answers.
+    """
+    found = _local_viewers(timeout)
+    if not found:
+        raise JaerTimeout(
+            "No jAER on this machine answered discovery. "
+            "Remote control has to be on when that window starts. "
+            "A preference change applies the next time the window starts. "
+            + _TIMEOUT_HINT
+        )
+    return found[0]
+
+
 def launch(executable: str | None = None, timeout: float = 60.0) -> JaerRemote:
     """Start jAER if it is not already running locally, and wait until discovery answers.
+
+    An already-running local viewer is returned as-is. That session did not
+    start the process, so :meth:`JaerRemote.quit` only sends ``quit`` when you
+    call it; ``started_here`` is false.
 
     ``executable`` is the installed launcher (``jaer.exe``, ``jaer``, or ``jaer.app``),
     not the installer. Otherwise the search is ``JAER_HOME``, then the install4j
@@ -318,20 +393,23 @@ def launch(executable: str | None = None, timeout: float = 60.0) -> JaerRemote:
     The launcher is often not on ``PATH``. The process is started with
     ``-Djaer.remoteControl=true``. Missing or too-old installs raise before a process starts.
     """
-    already = [item for item in discover(0.6) if _is_local(item.host) and item.viewer_port]
+    already = _local_viewers(0.6)
     if already:
         return already[0]
     proc = _spawn(executable)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
+            found = _local_viewers(1.0)
+            if found:
+                return found[0]
             raise CommandError(
                 f"jAER exited with code {proc.returncode} before remote control answered. "
-                "If a jAER window is already open, quit it and call launch() again. "
-                "The installed launcher is single-instance and will not apply "
-                "-Djaer.remoteControl=true to a copy that is already running."
+                "An open jAER window did not answer discovery. The installed launcher "
+                "is single-instance and will not turn remote control on in that window. "
+                "Turn on UDP remote control, then start that window again."
             )
-        found = [item for item in discover(0.6) if _is_local(item.host) and item.viewer_port]
+        found = _local_viewers(0.6)
         if found:
             found[0]._process = proc
             return found[0]
@@ -596,6 +674,7 @@ __all__ = [
     "JaerTimeout",
     "VIEWER_PORT_DEFAULT",
     "Viewer",
+    "attach",
     "discover",
     "launch",
     "default_mmap_path",

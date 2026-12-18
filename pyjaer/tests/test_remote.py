@@ -21,7 +21,7 @@ from pyjaer.remote import (
     parse_discovery,
     resolve_launcher,
 )
-from pyjaer.shared_memory import decode_slot, read_mmap
+from pyjaer.shared_memory import decode_slot, read_aps_mmap, read_event_frame_mmap, read_mmap, scale_to_uint8
 
 
 def _serve(sock: socket.socket, replies: dict[str, bytes], stop: threading.Event) -> None:
@@ -132,6 +132,23 @@ def _event_file(directory: Path) -> Path:
     return path
 
 
+def _aps_file(directory: Path) -> Path:
+    header = bytearray(64)
+    header[0:4] = b"JAER"
+    struct.pack_into("<I", header, 12, 2)
+    struct.pack_into("<I", header, 16, 2)
+    struct.pack_into("<I", header, 20, 2)
+    struct.pack_into("<H", header, 24, 1)
+    struct.pack_into("<H", header, 26, 3)
+    struct.pack_into("<Q", header, 28, 123456789)
+    struct.pack_into("<I", header, 8, 7)
+    payload = struct.pack("<4H", 0, 10, 100, 1023)
+    slot = bytes(header) + payload
+    path = directory / "aps.mmap"
+    path.write_bytes(slot + slot)
+    return path
+
+
 def _frame_file(directory: Path) -> Path:
     header = bytearray(64)
     header[0:4] = b"JAER"
@@ -140,6 +157,8 @@ def _frame_file(directory: Path) -> Path:
     struct.pack_into("<I", header, 20, 2)
     struct.pack_into("<H", header, 24, 1)
     struct.pack_into("<H", header, 26, 1)
+    struct.pack_into("<Q", header, 28, 2000)
+    struct.pack_into("<Q", header, 36, 1000)
     struct.pack_into("<I", header, 8, 9)
     slot = bytes(header) + bytes([9, 8, 7, 6])
     path = directory / "frames.mmap"
@@ -197,8 +216,26 @@ class MmapTests(unittest.TestCase):
             self.assertEqual(frame.shape, (2, 2))
             self.assertEqual(frame.dtype, np.uint8)
             self.assertEqual(int(frame[0, 0]), 9)
+            image, start_us, end_us = read_event_frame_mmap(_frame_file(folder), buffer_index=0)
+            self.assertEqual(int(image[0, 0]), 9)
+            self.assertEqual(start_us, 1000)
+            self.assertEqual(end_us, 2000)
             one = decode_slot(Path(_event_file(folder)).read_bytes()[: 64 + 16])
             self.assertEqual(int(one["t"][0]), 10)
+            pixels, timestamp_us = read_aps_mmap(_aps_file(folder), buffer_index=0)
+            self.assertEqual(pixels.shape, (2, 2))
+            self.assertEqual(pixels.dtype, np.dtype("<u2"))
+            self.assertEqual(int(pixels[0, 0]), 0)
+            self.assertEqual(int(pixels[0, 1]), 10)
+            self.assertEqual(int(pixels[1, 0]), 100)
+            self.assertEqual(int(pixels[1, 1]), 1023)
+            self.assertEqual(timestamp_us, 123456789)
+            image = scale_to_uint8(pixels)
+            self.assertEqual(image.dtype, np.uint8)
+            self.assertEqual(image.shape, (2, 2))
+            self.assertEqual(int(image[0, 0]), 0)
+            self.assertEqual(int(image[1, 1]), 255)
+            self.assertTrue(np.all(scale_to_uint8(np.array([[7, 7]], dtype=np.uint16)) == 0))
 
 
 if __name__ == "__main__":

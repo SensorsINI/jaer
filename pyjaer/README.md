@@ -1,6 +1,6 @@
 # pyjaer
 
-`pyjaer` launches jAER, sends its UDP remote-control commands, and reads the events jAER publishes through **File → Remote → DNN shared memory**. Date can be delivered either as raw (t,x,y,p) NumPy arrays or as frames with a variety of frame exposure modes.
+`pyjaer` launches jAER, sends its UDP remote-control commands, and reads what **File → Remote → DNN shared memory** publishes: raw `(t, x, y, p)` windows, uint8 event-count images, or DAVIS grayscale frames.
 
 jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, and offline AEDAT / HDF5 / CSV readers stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
 
@@ -99,27 +99,53 @@ jaer.chip.command("setif_Pr 200")       # JSON; raises CommandError when jAER sa
 
 ## Events and frames
 
-Shared memory is on this computer only (a file plus TCP on `127.0.0.1`). It is not the raw USB stream. jAER publishes windows of events, or a histogram image, from the DNN shared-memory filter.
+Three reads. Shared memory is on this computer only (a file plus TCP on `127.0.0.1`). It is not the raw USB stream.
 
 ```python
-events = jaer.events()    # NumPy array, fields t, x, y, p
-frame = jaer.frames()     # uint8 array, shape (height, width)
+events = jaer.events()          # raw (t, x, y, p) windows
+frame = jaer.event_frame()     # uint8 image plus start and end timestamps
+aps = jaer.aps_frame()         # DAVIS grayscale: pixels uint16, image uint8
 ```
 
-The first call enables that output mode. The mmap path and TCP port stay the filter’s saved preferences (usually `%TEMP%\jaer\jaer_dvs_events.mmap` and port 14101 for events, `jaer_dvs_frames.mmap` and port 14100 for frames). You can also enable it yourself with **File → Remote → DNN shared memory output…** and the green toggle. Modes, paths, and the byte layout are in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory).
+`event_frame()` is **not** the camera picture. It returns an `EventFrame`, the event-count histogram from `outputMode` EventCountFrames:
 
-`events()` and `frames()` each return the next window. Call them again for the one after that. A live camera or an open recording has to be playing, or the call times out.
+| Field | Type | Meaning |
+|---|---|---|
+| `image` | uint8 `(height, width)` | event counts scaled to 0–255 |
+| `timestamp_start_us` | int | first event in the window, microseconds |
+| `timestamp_end_us` | int | last event in the window, microseconds |
+
+`aps_frame()` is the DAVIS grayscale frame. It returns an `ApsFrame`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `pixels` | uint16 `(height, width)` | grayscale as captured. jAER `y=0` is the bottom row |
+| `image` | uint8 `(height, width)` | `pixels` scaled from that frame’s own min and max, for display and for HRNet |
+| `timestamp_us` | int | frame end, microseconds |
+
+The first call of each read enables its publisher. `events()` and `event_frame()` select `outputMode` and are mutually exclusive with each other. `aps_frame()` publishes on its own mmap and TCP port and leaves that mode alone, so events can keep flowing. Paths and ports stay the filter’s saved preferences:
+
+| Read | File | TCP |
+|---|---|---|
+| `events()` | `jaer_dvs_events.mmap` | 14101 |
+| `event_frame()` | `jaer_dvs_frames.mmap` | 14100 |
+| `aps_frame()` | `jaer_aps_frames.mmap` | 14102 |
+
+On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and macOS they are under `/tmp/jaer/`. You can also enable the DVS publisher with **File → Remote → DNN shared memory output…** and the green toggle. `sharedmemory aps on` turns on APS frames. Modes, paths, and the byte layout are in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory).
+
+Each call returns the next window or frame. A live camera or an open recording has to be playing, or the call times out. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
 
 ## Show live frames example
 
-This example shows how to get constant-count frames from jaer into python. 
+This example shows how to get constant-count frames or APS standard camera frames (from DAVIS or other HVS camera) from jaer into python. 
 
-`frames()` is a uint8 event-count image, shape `(height, width)`. Matplotlib is not part of pyjaer (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.  Or, if a camera is plugged in, jaer should find it and start it after it launches.
+`event_frame().image` is a uint8 event-count image, shape `(height, width)`. `timestamp_start_us` and `timestamp_end_us` are the first and last event times in that window. `aps_frame().image` is the uint8 camera picture; `aps_frame().pixels` is the uint16 capture. Matplotlib is not part of pyjaer (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.  Or, if a camera is plugged in, jaer should find it and start it after it launches.
 
-The frame exposure mode is selected via the GUI: either `Constant-Duration` (conventional computer vision Nyquist sampling), or via more interesting, activity-driven, constant-information methods (`Cosntant-Count` and `Area-Event-Count`). 
+The event frame exposure mode is selected via the GUI: either `Constant-Duration` (conventional computer vision Nyquist sampling), or via more interesting, activity-driven, constant-information methods (`Cosntant-Count` and `Area-Event-Count`). 
 
 ```python
 import matplotlib.pyplot as plt
+import numpy as np
 import pyjaer
 
 jaer = pyjaer.launch()                 # start the installed jAER, remote control on. Will warn about unnamed module load.
@@ -127,7 +153,12 @@ plt.ion()                              # interactive window that can update in t
 image = None
 try:
     while True:
-        frame = jaer.frames()          # next 2d event count histogram from the live camera
+        evt = jaer.event_frame()      # image, timestamp_start_us, timestamp_end_us
+        frame = evt.image              # uint8 (height, width) event-count histogram
+        # aps = jaer.aps_frame()      # DAVIS grayscale
+        # frame = np.flipud(aps.image) # uint8 scaled from this frame's min and max
+        # raw = aps.pixels              # uint16 (height, width) as captured
+        # t_us = aps.timestamp_us       # frame end, microseconds
         if image is None:
             image = plt.imshow(frame, cmap="gray", vmin=0, vmax=255)
             plt.axis("off")
@@ -138,7 +169,7 @@ finally:
     jaer.quit()                        # File → Exit, then wait for the process, ^c the python loop to exit jaer
 ```
 
-To control the output frames, in jAER use **File → Remote → DNN shared memory output…** and set `outputMode` to **EventCountFrames**. The red boxes in the screenshot mark `outputMode` and the frame settings (`dvsEventsPerFrame`, `dvsGrayScale`). The bar at the top is the enable toggle: red is stopped, green is streaming. The same window is documented in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory).
+To control the output event frames, in jAER use **File → Remote → DNN shared memory output…** and set `outputMode` to **EventCountFrames**. The red boxes in the screenshot mark `outputMode` and the frame settings (`dvsEventsPerFrame`, `dvsGrayScale`). The bar at the top is the enable toggle: red is stopped, green is streaming. The same window is documented in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory).
 
 ![DNN shared memory output. Red boxes mark outputMode EventCountFrames and the Frames settings.](images/dnn-shared-memory-output.png)
 
@@ -200,7 +231,7 @@ These commands are still real effects, and a host on the LAN can use them:
 - `loadnrvsettings` reads a text file and writes those register values to the camera. The parser does not run the file as code.
 - `setnrvreg` writes one I2C register.
 - `quit` exits jAER. It takes no arguments and uses the normal File → Exit path.
-- `sharedmemory on EventWindows` or `sharedmemory on EventCountFrames` turns the shared-memory filter on or off. The mode is one of those two names. The command does not take a path.
+- `sharedmemory on EventWindows` or `sharedmemory on EventCountFrames` turns the shared-memory filter on or off. The mode is one of those two names. `sharedmemory aps on` publishes DAVIS grayscale frames beside that mode. The commands do not take a path.
 - `NoiseTesterFilter` can aim its CSV writer at a path in `csvFilename`. The ITD filter’s `saveitd` / `savefreqbins` commands can write a file whose name is in the command.
 - `ServoTest` and `DrummerServer` are separate lab windows with their own sockets. They are not the AEViewer or chip ports. Their commands set a servo value or a list of beat intervals.
 
