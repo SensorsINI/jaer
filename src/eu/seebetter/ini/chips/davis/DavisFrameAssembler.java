@@ -42,6 +42,16 @@ public class DavisFrameAssembler {
     private long timestampEoeUs;
     private long timestampEofUs;
     private int warningCount;
+    /** Orphan SignalReads logged at the start of a burst before the interval applies. */
+    private static final int SIGNAL_READ_ORPHAN_BURST = 2;
+    /** After {@link #SIGNAL_READ_ORPHAN_BURST}, at most one console warning per this interval. */
+    private static final long SIGNAL_READ_ORPHAN_INTERVAL_MS = 3000;
+    /** No orphan SignalRead for this long starts a new burst. */
+    private static final long SIGNAL_READ_ORPHAN_GAP_MS = 3000;
+    private int signalReadOrphanInBurst;
+    private int signalReadOrphanSuppressed;
+    private long signalReadOrphanLastSeenMs;
+    private long signalReadOrphanLastLoggedMs;
 
     public DavisFrameAssembler(DavisBaseCamera chip) {
         this.chip = chip;
@@ -218,9 +228,7 @@ public class DavisFrameAssembler {
 
         if (readoutType == ApsDvsEvent.ReadoutType.SignalRead) {
             if (!inFrame) {
-                if ((warningCount++ % 1000) == 0) {
-                    log.warning("APS SignalRead without active frame; ignoring until next ResetRead SOF");
-                }
+                warnSignalReadWithoutFrame();
                 return null;
             }
             if (pixFirst || signalCount == 0) {
@@ -301,6 +309,40 @@ public class DavisFrameAssembler {
         final int n = w * h;
         if (resetBuf == null || resetBuf.length != n) {
             resetBuf = new short[n];
+        }
+    }
+
+    /**
+     * First {@link #SIGNAL_READ_ORPHAN_BURST} orphan SignalReads in a burst are logged.
+     * Later ones are one line per {@link #SIGNAL_READ_ORPHAN_INTERVAL_MS}. A quiet
+     * gap of {@link #SIGNAL_READ_ORPHAN_GAP_MS} starts a new burst.
+     */
+    private void warnSignalReadWithoutFrame() {
+        final long now = System.currentTimeMillis();
+        if (signalReadOrphanLastSeenMs != 0
+                && now - signalReadOrphanLastSeenMs >= SIGNAL_READ_ORPHAN_GAP_MS) {
+            signalReadOrphanInBurst = 0;
+            signalReadOrphanSuppressed = 0;
+        }
+        signalReadOrphanLastSeenMs = now;
+        final boolean inBurst = signalReadOrphanInBurst < SIGNAL_READ_ORPHAN_BURST;
+        final boolean intervalElapsed = signalReadOrphanLastLoggedMs == 0
+                || now - signalReadOrphanLastLoggedMs >= SIGNAL_READ_ORPHAN_INTERVAL_MS;
+        if (!inBurst && !intervalElapsed) {
+            signalReadOrphanSuppressed++;
+            return;
+        }
+        final int suppressed = signalReadOrphanSuppressed;
+        signalReadOrphanSuppressed = 0;
+        if (inBurst) {
+            signalReadOrphanInBurst++;
+        }
+        signalReadOrphanLastLoggedMs = now;
+        if (suppressed > 0) {
+            log.warning("APS SignalRead without active frame; ignoring until next ResetRead SOF"
+                    + " (" + suppressed + " similar not logged)");
+        } else {
+            log.warning("APS SignalRead without active frame; ignoring until next ResetRead SOF");
         }
     }
 

@@ -1311,7 +1311,6 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     }
                 } else {
                     File f = new File(evt.getActionCommand());
-                    //                log.info("opening "+evt.getActionCommand());
                     try {
                         openAedatInputFile(f);
                     } catch (Exception fnf) {
@@ -1468,7 +1467,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         setFocusable(true);
         requestFocus();
         fixRecordingControls();
-        myDraggedFileDropTarget = new DropTarget(getImagePanel(), this);
+        // Image panel alone misses drops: the heavyweight GL canvas covers it.
+        installRecordingDropTarget(this);
+        installRecordingDropTarget(getContentPane());
+        installRecordingDropTarget(getImagePanel());
+        myDraggedFileDropTarget = getImagePanel().getDropTarget();
         viewActiveRenderingEnabledMenuItem.setSelected(isActiveRenderingEnabled());
         recordingPlaybackImmediatelyCheckBoxMenuItem.setSelected(isRecordingPlaybackImmediatelyEnabled());
         pauseRenderingCheckBoxMenuItem.setSelected(false);
@@ -1643,8 +1646,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     remoteControl.addCommandListener(this, REMOTE_LOAD_NRV_SETTINGS + " <filename>", "load an NRV settings .txt and write it to the camera");
                     remoteControl.addCommandListener(this, REMOTE_SET_NRV_REG + " <addr> <value>", "write one NRV I2C register (hex or decimal); does not pulse other registers");
                     remoteControl.addCommandListener(this, REMOTE_QUIT, "quit jAER");
-                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " <on|off> <EventWindows|EventCountFrames>",
-                            "enable or disable DNN shared memory output; path and TCP port stay the filter preferences");
+                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " <on|off> <EventWindows|EventCountFrames> | aps <on|off>",
+                            "enable or disable DNN shared memory. aps on publishes DAVIS frames beside the current outputMode");
                     RemoteControlDiscovery.register(remoteControl, "viewer", "");
                     log.info("created " + remoteControl + " for remote control of some AEViewer functions");
                 }
@@ -4417,6 +4420,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             if (glComp != null && glComp.getParent() != getImagePanel()) {
                 getImagePanel().add(glComp, BorderLayout.CENTER);
             }
+            // Canvas HWND receives the drop; the image-panel target under it does not.
+            installRecordingDropTarget(glComp);
 
             //        chipCanvas.getCanvas().invalidate();
             // find display menu reference and fill it with display menu for this canvas
@@ -14621,14 +14626,37 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
-     * {@code sharedmemory on EventWindows} or {@code sharedmemory off}.
-     * Does not take a filesystem path.
+     * {@code sharedmemory on EventWindows}, {@code sharedmemory off}, or
+     * {@code sharedmemory aps on}. Does not take a filesystem path.
+     * {@code aps} does not change {@code outputMode}.
      */
     private RemoteResult sharedMemoryFromRemote(String line) {
         String rest = line.length() > REMOTE_SHARED_MEMORY.length()
                 ? line.substring(REMOTE_SHARED_MEMORY.length()).trim()
                 : "";
         String[] tok = rest.isEmpty() ? new String[0] : rest.split("\\s+");
+        if (tok.length >= 1 && tok[0].equalsIgnoreCase("aps")) {
+            if (tok.length < 2 || (!tok[1].equalsIgnoreCase("on") && !tok[1].equalsIgnoreCase("off"))) {
+                return RemoteResult.fail("usage: sharedmemory aps <on|off>");
+            }
+            final boolean apsOn = tok[1].equalsIgnoreCase("on");
+            final RemoteResult[] apsBox = new RemoteResult[1];
+            Runnable apsJob = () -> apsBox[0] = applyApsMemory(apsOn);
+            try {
+                if (SwingUtilities.isEventDispatchThread()) {
+                    apsJob.run();
+                } else {
+                    SwingUtilities.invokeAndWait(apsJob);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return RemoteResult.fail("interrupted");
+            } catch (Exception e) {
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                return RemoteResult.fail(msg);
+            }
+            return apsBox[0] == null ? RemoteResult.fail("APS shared memory command failed") : apsBox[0];
+        }
         if (tok.length < 1) {
             return RemoteResult.fail("usage: sharedmemory <on|off> [EventWindows|EventCountFrames]");
         }
@@ -14684,6 +14712,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             dnn.setOutputMode(mode);
             dnn.setFilterEnabled(true);
         } else {
+            dnn.setPublishAps(false);
             dnn.setFilterEnabled(false);
         }
         Map<String, Object> value = new LinkedHashMap<>();
@@ -14691,6 +14720,29 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         value.put("mode", dnn.getOutputMode().name());
         value.put("mmap", dnn.getMmapPath() == null ? "" : dnn.getMmapPath());
         value.put("tcp", Integer.valueOf(dnn.getControlPort()));
+        return RemoteResult.ok(value);
+    }
+
+    /** {@code sharedmemory aps on} publishes grayscale frames without changing outputMode. */
+    private RemoteResult applyApsMemory(boolean on) {
+        if (!(chip instanceof net.sf.jaer.chip.AEChip aeChip)) {
+            return RemoteResult.fail("no chip");
+        }
+        DNNOutputViaSharedMemory.ensurePresent(aeChip);
+        DNNOutputViaSharedMemory dnn = DNNOutputViaSharedMemory.find(aeChip);
+        if (dnn == null) {
+            return RemoteResult.fail("DNN shared memory filter is not available");
+        }
+        dnn.setPublishAps(on);
+        if (on && !dnn.isFilterEnabled()) {
+            dnn.setFilterEnabled(true);
+        }
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("enabled", Boolean.valueOf(dnn.isFilterEnabled()));
+        value.put("aps", Boolean.valueOf(dnn.isPublishAps()));
+        value.put("mode", dnn.getOutputMode().name());
+        value.put("mmap", dnn.getApsMmapPath() == null ? "" : dnn.getApsMmapPath());
+        value.put("tcp", Integer.valueOf(dnn.getApsControlPort()));
         return RemoteResult.ok(value);
     }
 
@@ -16193,8 +16245,15 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
+     * INFO console prefix for every recording opened through
+     * {@link #openAedatInputFile(File)}. Search for this. The absolute path follows.
+     */
+    public static final String OPENING_RECORDING_LOG = "Opening recording: ";
+
+    /**
      * Centralized call to open an input file. The opened file is added the
-     * recentFiles list.
+     * recentFiles list. File → Open, Recent Files, and a drop all come here,
+     * and a real file is logged once at INFO with {@link #OPENING_RECORDING_LOG}.
      *
      * @param f the input file. Pass null to open the file dialog with preview,
      * etc. If f is a folder, then the file dialog opens.
@@ -16203,6 +16262,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      */
     public void openAedatInputFile(File f) throws IOException, InterruptedException {
         if ((f != null) && f.isFile()) {
+            log.info(OPENING_RECORDING_LOG + f.getAbsolutePath());
             recentFiles.addFile(f);
             if (RecordingChipDetector.isExternalVideoFile(f)) {
                 if (!ShowFolderSaveConfirmation.openWithDesktop(f)) {
@@ -16714,6 +16774,22 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
+     * File drops on the picture go to the GL canvas, not the image panel under it.
+     * Register this listener on each component that can be under the cursor.
+     */
+    private void installRecordingDropTarget(Component component) {
+        if (component == null) {
+            return;
+        }
+        DropTarget current = component.getDropTarget();
+        if (current != null) {
+            current.setActive(true);
+            return;
+        }
+        new DropTarget(component, this);
+    }
+
+    /**
      * Drag and drop a data file onto the image panel to play it.
      * <p>
      * On macOS, {@link Transferable#getTransferData} is not available during
@@ -16778,7 +16854,6 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 log.warning(s);
                 JOptionPane.showMessageDialog(this, s, "Cannot play", JOptionPane.WARNING_MESSAGE);
             } else if (chosen != null) {
-                log.info("User dropped file " + chosen);
                 openAedatInputFile(chosen);
                 success = true;
             }

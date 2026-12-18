@@ -121,12 +121,11 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
             int retValue = fileChooser.showOpenDialog(viewer);
             if (retValue == JFileChooser.APPROVE_OPTION) {
                 viewer.lastFile = fileChooser.getSelectedFile();
-                if (viewer.lastFile != null) {
-                    viewer.recentFiles.addFile(viewer.lastFile);
-                }
                 final File file = viewer.lastFile;
-                startPlayback(file);
-
+                if (file != null) {
+                    // Logs the absolute path (AEViewer.OPENING_RECORDING_LOG) and starts playback.
+                    viewer.openAedatInputFile(file);
+                }
             }
         } catch (GLException e) {
             log.warning(e.toString());
@@ -481,7 +480,7 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
         // Drop leftover IN/OUT slider labels from the previous file immediately;
         // restored marks for *this* file are applied after the stream is open.
         clearPlayerControlMarks();
-        log.info("starting playback with file=" + file);
+        log.fine("starting playback with file=" + (file == null ? "null" : file.getAbsolutePath()));
         clearIgnoreRecordingToggleKey();
         inputFile = file;
         if ((file == null) || !file.isFile()) {
