@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Show DAVIS APS frames published by jAER."""
+"""Show event-count frames published by jAER."""
 
 # From the jaer repo, with python on PATH (activate .venv first):
-#   python pyjaer/examples/show_davis_frames.py
+#   python pyjaer/examples/show_event_frames.py
 
 import sys
 from pathlib import Path
@@ -27,10 +27,11 @@ def main() -> None:
         image = None
         while True:
             # jAER stores y=0 on the bottom row. imshow puts row 0 at the top.
-            frame = np.flipud(jaer.aps_frame().image)
+            frame = np.flipud(jaer.event_frame().image)
             if image is None:
                 image = plt.imshow(frame, cmap="gray", vmin=0, vmax=255)
                 plt.axis("off")
+                plt.title("event counts")
             else:
                 image.set_data(frame)
             plt.pause(0.001)

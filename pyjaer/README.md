@@ -1,5 +1,8 @@
 # pyjaer
 
+`pyjaer` is a lightweight python package that controls jAER and reads camera output over a very fast local shared memory interface. It targets driving a local neural network from sensor output, either recorded or live.
+
+
 `pyjaer` launches jAER, sends its UDP remote-control commands, and reads what **File → Remote → DNN shared memory** publishes: raw `(t, x, y, p)` windows, uint8 event-count images, or DAVIS grayscale frames.
 
 jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, and offline AEDAT / HDF5 / CSV readers stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
@@ -135,88 +138,41 @@ On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and
 
 Each call returns the next window or frame. A live camera or an open recording has to be playing, or the call times out. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
 
-## Show live frames example
+## Examples
 
-This example shows how to get constant-count frames or APS standard camera frames (from DAVIS or other HVS camera) from jaer into python. 
+Runnable scripts are in [`examples/`](examples/). From the jAER repository, with the virtual environment active:
 
-`event_frame().image` is a uint8 event-count image, shape `(height, width)`. `timestamp_start_us` and `timestamp_end_us` are the first and last event times in that window. `aps_frame().image` is the uint8 camera picture; `aps_frame().pixels` is the uint16 capture. Matplotlib is not part of pyjaer (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.  Or, if a camera is plugged in, jaer should find it and start it after it launches.
-
-The event frame exposure mode is selected via the GUI: either `Constant-Duration` (conventional computer vision Nyquist sampling), or via more interesting, activity-driven, constant-information methods (`Cosntant-Count` and `Area-Event-Count`). 
-
-```python
-import matplotlib.pyplot as plt
-import numpy as np
-import pyjaer
-
-jaer = pyjaer.launch()                 # start the installed jAER, remote control on. Will warn about unnamed module load.
-plt.ion()                              # interactive window that can update in the loop. It returns the object by default which you can ignore.
-image = None
-try:
-    while True:
-        evt = jaer.event_frame()      # image, timestamp_start_us, timestamp_end_us
-        frame = evt.image              # uint8 (height, width) event-count histogram
-        # aps = jaer.aps_frame()      # DAVIS grayscale
-        # frame = np.flipud(aps.image) # uint8 scaled from this frame's min and max
-        # raw = aps.pixels              # uint16 (height, width) as captured
-        # t_us = aps.timestamp_us       # frame end, microseconds
-        if image is None:
-            image = plt.imshow(frame, cmap="gray", vmin=0, vmax=255)
-            plt.axis("off")
-        else:
-            image.set_data(frame)      # replace pixels; keep the same window
-        plt.pause(0.001)               # let matplotlib draw this frame
-finally:
-    jaer.quit()                        # File → Exit, then wait for the process, ^c the python loop to exit jaer
+```shell
+python pyjaer/examples/show_event_frames.py
+python pyjaer/examples/plot_event_rate.py
+python pyjaer/examples/show_davis_output.py
 ```
 
-To control the output event frames, in jAER use **File → Remote → DNN shared memory output…** and set `outputMode` to **EventCountFrames**. The red boxes in the screenshot mark `outputMode` and the frame settings (`dvsEventsPerFrame`, `dvsGrayScale`). The bar at the top is the enable toggle: red is stopped, green is streaming. The same window is documented in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory).
+Each script attaches to a jAER that is already playing. If nothing answers discovery, it starts the installed jAER. Ctrl-C stops the plot. jAER exits only when that script started it. Matplotlib is separate (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.
+
+### Event-count frames
+
+[`show_event_frames.py`](examples/show_event_frames.py) plots `event_frame().image`, a uint8 event-count image, shape `(height, width)`. `timestamp_start_us` and `timestamp_end_us` are the first and last event times in that window. jAER stores `y=0` on the bottom row, so the script flips the image for display.
+
+The exposure mode is selected in the GUI: `Constant-Duration`, `Constant-Count`, or `Area-Event-Count`.
+
+In jAER, **File → Remote → DNN shared memory output…** and `outputMode` **EventCountFrames**. The first `event_frame()` call sends that command. The red boxes in the screenshot mark `outputMode` and the frame settings (`dvsEventsPerFrame`, `dvsGrayScale`). The bar at the top is the enable toggle: red is stopped, green is streaming. The same window is documented in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory).
 
 ![DNN shared memory output. Red boxes mark outputMode EventCountFrames and the Frames settings.](images/dnn-shared-memory-output.png)
 
-## Get raw events into python example
+### Event rate
 
-`events()` returns the next window as a NumPy array with fields `t` (microseconds), `x`, `y`, and `p`. The first call sets **File → Remote → DNN shared memory output…** to `outputMode` **EventWindows**. A camera has to be open and running, or a recording has to be playing. Matplotlib is not part of pyjaer (`uv pip install matplotlib`).
+[`plot_event_rate.py`](examples/plot_event_rate.py) reads `events()`, a NumPy array with fields `t` (microseconds), `x`, `y`, and `p`. The first call sets `outputMode` to **EventWindows**.
 
-Each line prints that window's event count and its event rate. On this camera every event in one window carries the same `t`, so the timestamp span is 0. The rate is the count divided by the wall-clock time since the previous window. The plot is that rate against time since the loop started.
+Each line prints that window's event count and its event rate. On some cameras every event in one window carries the same `t`, so the timestamp span is 0. The rate is then the count divided by the wall-clock time since the previous window. The plot is that rate against time since the loop started.
 
-```python
-import time
-import matplotlib.pyplot as plt
-import pyjaer
-
-jaer = pyjaer.launch()                 # start the installed jAER, remote control on
-plt.ion()
-times = []
-rates = []
-line = None
-started = time.perf_counter()
-previous = started
-try:
-    while True:
-        events = jaer.events()         # next (t, x, y, p) window
-        now = time.perf_counter()
-        n = len(events)
-        dt = now - previous
-        previous = now
-        rate = n / dt if dt > 0 else 0.0
-        print(f"{n} events, {rate:,.0f} events/s")
-        times.append(now - started)
-        rates.append(rate)
-        if line is None:
-            line, = plt.plot(times, rates)
-            plt.xlabel("time (s)")
-            plt.ylabel("events/s")
-        else:
-            line.set_data(times, rates)
-            plt.gca().relim()
-            plt.gca().autoscale_view()
-        plt.pause(0.001)
-finally:
-    jaer.quit()                        # Ctrl-C the loop to exit jAER
-```
-Here is example of successful run, showing activity from DELTA10 NRV camera with hand waving:
+Here is a run with a DELTA10 NRV camera and a hand waving:
 
 ![Event rate from the raw-events example, next to the jAER view.](images/event-rate-example.png)
+
+### DAVIS grayscale and event counts
+
+[`show_davis_output.py`](examples/show_davis_output.py) opens two windows: the DAVIS grayscale picture (`aps_frame().image`, uint8 scaled from that frame) and the event-count image. It exits immediately when the chip class reported by discovery does not contain `Davis`. That covers a live DAVIS and a DAVIS recording. `aps_frame().pixels` is the uint16 capture. `timestamp_us` is the frame end in microseconds.
 
 ## Network trust
 
