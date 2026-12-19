@@ -478,7 +478,8 @@ public class DavisRenderer extends AEChipRenderer {
             nextHist.reset();
         }
         renderedApsFrame = true;
-        // AEDAT-4 / typed USB: keep DAVIS overlay (Frame N / exposure / Hz) in sync
+        // AEDAT-4 / typed USB: overlay counts this start/end pair once, even if
+        // the same FramePacket is re-blitted on pause or overlapping slices.
         if (chip instanceof DavisBaseCamera) {
             ((DavisBaseCamera) chip).noteUsbAssembledFrame(frame);
         }

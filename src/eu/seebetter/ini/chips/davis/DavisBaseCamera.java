@@ -120,6 +120,10 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
 
     private int frameCount;
     private float frameRateHz;
+    /** Last APS {@link FramePacket} already counted in {@link #noteUsbAssembledFrame}. */
+    private boolean haveNotedAssembledFrame;
+    private long lastNotedFrameStartUs;
+    private long lastNotedFrameEndUs;
 
     protected IMUSample imuSample; // latest IMUSample from sensor
 
@@ -407,11 +411,24 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
     }
 
     /**
-     * Called when USB typed demux completes an APS {@link FramePacket} so the
-     * DAVIS overlay (frame count / exposure / frame rate) stays in sync without
-     * extractBundle.
+     * Updates the DAVIS overlay (frame count / exposure / frame rate) for one
+     * completed APS {@link FramePacket}. USB demux, extractBundle, and
+     * {@code DavisRenderer} may all report the same frame; paused redraws and
+     * overlapping AEDAT-4 time slices also re-blit it. Count each start/end
+     * timestamp pair once so the white frame bar advances only on a new APS
+     * frame.
      */
     public void noteUsbAssembledFrame(FramePacket frame) {
+        if (frame != null) {
+            final long start = frame.getTimestampStartUs();
+            final long end = frame.getTimestampEndUs();
+            if (haveNotedAssembledFrame && (start == lastNotedFrameStartUs) && (end == lastNotedFrameEndUs)) {
+                return;
+            }
+            haveNotedAssembledFrame = true;
+            lastNotedFrameStartUs = start;
+            lastNotedFrameEndUs = end;
+        }
         frameCount++;
         if (frame == null) {
             return;
@@ -435,6 +452,13 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
         if (frame.getTimestampEndUs() != 0) {
             frameExposureEndTimestampUs = (int) frame.getTimestampEndUs();
         }
+    }
+
+    private void resetFrameOverlayCounters() {
+        frameCount = 0;
+        haveNotedAssembledFrame = false;
+        lastNotedFrameStartUs = 0;
+        lastNotedFrameEndUs = 0;
     }
 
     @Override
@@ -473,7 +497,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
      */
     @Override
     public void setHardwareInterface(final HardwareInterface hardwareInterface) {
-        frameCount = 0;
+        resetFrameOverlayCounters();
 
         this.hardwareInterface = hardwareInterface;
         try {
@@ -510,7 +534,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
      */
     @Override
     public AEFileInputStreamInterface constuctFileInputStream(final File file, ProgressMonitor progressMonitor) throws IOException, InterruptedException {
-        frameCount = 0;
+        resetFrameOverlayCounters();
         resetUsbApsAssembler();
 
         return (super.constuctFileInputStream(file, progressMonitor));
@@ -949,10 +973,7 @@ abstract public class DavisBaseCamera extends DavisChip implements RemoteControl
                             readoutType, pixFirst, pixLast, rollingShutter);
                     if (frame != null) {
                         reusedBundle.add(frame);
-                        increaseFrameCount(1);
-                        if (frame.getExposureUs() > 0) {
-                            exposureDurationUs = frame.getExposureUs();
-                        }
+                        noteUsbAssembledFrame(frame);
                     }
                 }
             }
