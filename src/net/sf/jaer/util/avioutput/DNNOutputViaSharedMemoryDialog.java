@@ -52,7 +52,9 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
 
     private final DNNOutputViaSharedMemory filter;
     private final JToggleButton enableButton;
+    private final JToggleButton showOutputButton;
     private final PropertyChangeListener enabledSync;
+    private final PropertyChangeListener showOutputSync;
 
     public DNNOutputViaSharedMemoryDialog(Frame parent, DNNOutputViaSharedMemory filter) {
         super("DNN shared memory output");
@@ -79,10 +81,32 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
         enabledSync = evt -> SwingUtilities.invokeLater(this::syncEnableButton);
         syncEnableButton();
         filter.getSupport().addPropertyChangeListener("filterEnabled", enabledSync);
+
+        showOutputButton = new JToggleButton();
+        showOutputButton.setAlignmentX(JComponent.LEFT_ALIGNMENT);
+        showOutputButton.setMnemonic(KeyEvent.VK_S);
+        showOutputButton.setToolTipText(
+                "Show or hide the EventCountFrames DVS histogram window. EventWindows has no DVS frame preview.");
+        showOutputButton.setUI(new BasicToggleButtonUI());
+        showOutputButton.setOpaque(true);
+        showOutputButton.setContentAreaFilled(true);
+        showOutputButton.addActionListener(e -> {
+            filter.setShowOutput(showOutputButton.isSelected());
+            syncShowOutputButton();
+        });
+        showOutputSync = evt -> SwingUtilities.invokeLater(this::syncShowOutputButton);
+        syncShowOutputButton();
+        filter.getSupport().addPropertyChangeListener("showOutput", showOutputSync);
+        filter.getSupport().addPropertyChangeListener("showFrames", showOutputSync);
+        filter.getSupport().addPropertyChangeListener("outputMode", showOutputSync);
+
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
             public void windowClosed(java.awt.event.WindowEvent e) {
                 filter.getSupport().removePropertyChangeListener("filterEnabled", enabledSync);
+                filter.getSupport().removePropertyChangeListener("showOutput", showOutputSync);
+                filter.getSupport().removePropertyChangeListener("showFrames", showOutputSync);
+                filter.getSupport().removePropertyChangeListener("outputMode", showOutputSync);
             }
         });
 
@@ -109,6 +133,8 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
         intro.setAlignmentX(JComponent.LEFT_ALIGNMENT);
         howTo.setAlignmentX(JComponent.LEFT_ALIGNMENT);
         north.add(enableButton);
+        north.add(Box.createVerticalStrut(4));
+        north.add(showOutputButton);
         north.add(Box.createVerticalStrut(8));
         north.add(intro);
         north.add(Box.createVerticalStrut(4));
@@ -180,5 +206,35 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
         }
         enableButton.setForeground(Color.BLACK);
         enableButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, enableButton.getPreferredSize().height + 8));
+    }
+
+    private void syncShowOutputButton() {
+        boolean framesMode = filter.getOutputMode() == DNNOutputViaSharedMemory.OutputMode.EventCountFrames;
+        boolean on = filter.isShowOutput();
+        showOutputButton.setEnabled(framesMode);
+        if (showOutputButton.isSelected() != on) {
+            showOutputButton.setSelected(on);
+        }
+        if (!framesMode) {
+            showOutputButton.setText("Show output (EventCountFrames only)");
+            showOutputButton.setBackground(Color.LIGHT_GRAY);
+        } else if (on) {
+            showOutputButton.setText("Showing DVS frames. Click to hide");
+            showOutputButton.setBackground(new Color(180, 220, 255));
+        } else {
+            showOutputButton.setText("DVS frames hidden. Click to show output");
+            showOutputButton.setBackground(Color.LIGHT_GRAY);
+        }
+        showOutputButton.setForeground(Color.BLACK);
+        showOutputButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, showOutputButton.getPreferredSize().height + 8));
+    }
+
+    @Override
+    public void setVisible(boolean visible) {
+        super.setVisible(visible);
+        if (visible) {
+            syncEnableButton();
+            syncShowOutputButton();
+        }
     }
 }

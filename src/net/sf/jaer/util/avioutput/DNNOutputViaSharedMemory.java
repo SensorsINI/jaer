@@ -86,8 +86,8 @@ and <a href="https://github.com/SensorsINI/jaer">jAER</a>.</p>
 <ol>
 <li>Set <code>outputMode</code> to <b>EventCountFrames</b>. Defaults: output
 <b>64&times;64</b>, <code>dvsGrayScale=16</code>, <code>rectifyPolarities=true</code>,
-<code>normalizeFrame=false</code>, <code>showFrames=true</code>, TCP port
-<code>14100</code>.</li>
+<code>normalizeFrame=false</code>, <code>showOutput=true</code>, TCP port
+<code>14100</code>. Use the <b>Show output</b> toggle to pop up or hide the DVS histogram window.</li>
 <li>Note <code>mmapPath</code> (currently <code>{mmapPath}</code>) and
 <code>controlPort</code> (currently <code>{controlPort}</code>).</li>
 <li>Play a live camera, or sample throws:
@@ -283,7 +283,9 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         loadSettingsForMode();
         setDvsGrayScale(getInt("dvsGrayScale", 16));
         setNormalizeFrame(getBoolean("normalizeFrame", false));
-        setShowFrames(getBoolean("showFrames", true));
+        hideProperty("showFrames");
+        hideProperty("showOutput");
+        setShowOutput(getBoolean("showOutput", getBoolean("showFrames", true)));
         setPropertyTooltipBold(GROUP_OUTPUT, "outputMode",
                 "EventCountFrames: 64x64 uint8 histograms (Roshambo). EventWindows: packed (t,x,y,p) (FireNet / E2VID)");
         setPropertyTooltip(GROUP_OUTPUT, "mmapPath", "memory-mapped file path shared with the Python consumer");
@@ -301,7 +303,8 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         setPropertyTooltip(GROUP_FRAMES, "timeDurationUsPerFrame", "histogram duration when timeSliceMethod is TimeIntervalUs");
         setPropertyTooltip(GROUP_FRAMES, "rectifyPolarities", "ignore ON/OFF sign (Roshambo default on)");
         setPropertyTooltip(GROUP_FRAMES, "normalizeFrame", "3-sigma normalize (Roshambo default off)");
-        setPropertyTooltip(GROUP_FRAMES, "showFrames", "show accumulated histogram in a separate window");
+        setPropertyTooltip(GROUP_FRAMES, "showOutput",
+                "Show or hide the EventCountFrames DVS histogram window. EventWindows has no DVS frame preview");
         setPropertyTooltip(GROUP_CROPPING, "frameCutTop", "pixels to cut from the top of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutBottom", "pixels to cut from the bottom of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutLeft", "pixels to cut from the left of the original image before downsampling");
@@ -519,6 +522,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             if (publishAps) {
                 startApsPublisher();
             }
+            applyShowFramesWindow();
         } else {
             stopPublisher();
             stopApsPublisher();
@@ -529,6 +533,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     synchronized public void cleanup() {
         stopPublisher();
         stopApsPublisher();
+        disposeShowFramesWindow();
         super.cleanup();
     }
 
@@ -1422,15 +1427,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         getSupport().firePropertyChange("mmapPath", oldPath, mmapPath);
         getSupport().firePropertyChange("controlPort", oldPort, controlPort);
         getSupport().firePropertyChange("flipY", oldFlip, flipY);
-        if (outputMode == OutputMode.EventWindows) {
-            disposeShowFramesWindow();
-        } else if (isShowFramesPreviewActive() && lastDvsFrame != null) {
-            final DvsFrame f = lastDvsFrame;
-            final float[] pixmapCopy = java.util.Arrays.copyOf(f.getImage(), f.getImage().length);
-            final int w = f.getWidth();
-            final int h = f.getHeight();
-            javax.swing.SwingUtilities.invokeLater(() -> drawCopied(w, h, pixmapCopy));
-        }
+        applyShowFramesWindow();
         if (wasRunning) {
             startPublisher();
         }
@@ -1439,6 +1436,42 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     @Override
     protected boolean isShowFramesPreviewActive() {
         return super.isShowFramesPreviewActive() && outputMode == OutputMode.EventCountFrames;
+    }
+
+    /**
+     * EventCountFrames preview. Same flag as {@link #isShowFrames()}, exposed
+     * as {@code showOutput} so the control window can toggle the DVS histogram.
+     */
+    public boolean isShowOutput() {
+        return isShowFrames();
+    }
+
+    public void setShowOutput(boolean showOutput) {
+        setShowFrames(showOutput);
+        putBoolean("showOutput", showOutput);
+    }
+
+    /** FilterPanel toggle: pop up the EventCountFrames DVS histogram. */
+    public void doToggleOnShowOutput() {
+        setShowOutput(true);
+    }
+
+    /** FilterPanel toggle: hide the EventCountFrames DVS histogram. */
+    public void doToggleOffShowOutput() {
+        setShowOutput(false);
+    }
+
+    @Override
+    public void setShowFrames(boolean showFrames) {
+        boolean old = isShowFrames();
+        super.setShowFrames(showFrames);
+        if (old != showFrames) {
+            putBoolean("showOutput", showFrames);
+            getSupport().firePropertyChange("showOutput", old, showFrames);
+            if (!showFrames) {
+                getSupport().firePropertyChange("doToggleOffShowOutput", Boolean.TRUE, Boolean.FALSE);
+            }
+        }
     }
 
     public String getMmapPath() {

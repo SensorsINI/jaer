@@ -27,6 +27,7 @@ import javax.swing.BoxLayout;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import javax.swing.WindowConstants;
 import net.sf.jaer.chip.AEChip;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.BasicEvent;
@@ -345,13 +346,26 @@ abstract public class DvsFramer extends EventFilter2D {
     }
 
     protected void checkActivationsFrame() {
-        if (activationsFrame != null) {
+        if (activationsFrame != null && activationsFrame.isDisplayable()) {
             return;
         }
+        activationsFrame = null;
+        imageDisplay = null;
         String windowName = "DvsFramer - last DVS frame";
         activationsFrame = new JFrame(windowName);
+        activationsFrame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         activationsFrame.setLayout(new BoxLayout(activationsFrame.getContentPane(), BoxLayout.Y_AXIS));
         activationsFrame.setPreferredSize(new Dimension(400, 400));
+        activationsFrame.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent e) {
+                activationsFrame = null;
+                imageDisplay = null;
+                if (showFrames) {
+                    setShowFrames(false);
+                }
+            }
+        });
     }
 
     public int getOutputImageWidth() {
@@ -928,17 +942,64 @@ abstract public class DvsFramer extends EventFilter2D {
      * Disposes the showFrames ImageDisplay window so it can be recreated later.
      */
     protected void disposeShowFramesWindow() {
-        Runnable r = () -> {
-            if (activationsFrame != null) {
-                activationsFrame.dispose();
-                activationsFrame = null;
-            }
-            imageDisplay = null;
-        };
+        Runnable r = this::disposeShowFramesWindowNow;
         if (SwingUtilities.isEventDispatchThread()) {
             r.run();
         } else {
             SwingUtilities.invokeLater(r);
+        }
+    }
+
+    private void disposeShowFramesWindowNow() {
+        JFrame frame = activationsFrame;
+        activationsFrame = null;
+        imageDisplay = null;
+        if (frame != null) {
+            frame.dispose();
+        }
+    }
+
+    /**
+     * Shows or hides the preview from the current {@code showFrames} flag.
+     * Recreates a disposed OpenGL window and redraws {@link #lastDvsFrame} when
+     * one is available, so toggling the flag brings the window back even if no
+     * new DVS frame has arrived yet.
+     */
+    protected void applyShowFramesWindow() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::applyShowFramesWindow);
+            return;
+        }
+        if (!isShowFramesPreviewActive()) {
+            disposeShowFramesWindowNow();
+            return;
+        }
+        if (lastDvsFrame != null && lastDvsFrame.getImage() != null
+                && lastDvsFrame.getWidth() > 0 && lastDvsFrame.getHeight() > 0) {
+            float[] pixmap = lastDvsFrame.getImage();
+            drawCopied(lastDvsFrame.getWidth(), lastDvsFrame.getHeight(),
+                    Arrays.copyOf(pixmap, pixmap.length));
+            return;
+        }
+        ensureShowFramesWindowVisible();
+    }
+
+    private void ensureShowFramesWindowVisible() {
+        checkActivationsFrame();
+        if (imageDisplay == null || !imageDisplay.isDisplayable()) {
+            imageDisplay = null;
+            activationsFrame.getContentPane().removeAll();
+            JPanel panel = new JPanel();
+            panel.setLayout(new BoxLayout(panel, BoxLayout.X_AXIS));
+            imageDisplay = ImageDisplay.createOpenGLCanvas();
+            imageDisplay.setBorderSpacePixels(10);
+            imageDisplay.setSize(200, 200);
+            panel.add(imageDisplay);
+            activationsFrame.getContentPane().add(panel);
+            activationsFrame.pack();
+        }
+        if (!activationsFrame.isVisible()) {
+            activationsFrame.setVisible(true);
         }
     }
 
@@ -953,28 +1014,12 @@ abstract public class DvsFramer extends EventFilter2D {
         if (!isShowFramesPreviewActive()) {
             return;
         }
-        checkActivationsFrame();
-        if (imageDisplay == null) {
-            JPanel panel = new JPanel();
-            panel.setLayout(new BoxLayout(panel, BoxLayout.X_AXIS));
-            imageDisplay = ImageDisplay.createOpenGLCanvas();
-            imageDisplay.setBorderSpacePixels(10);
-            imageDisplay.setSize(200, 200);
-            panel.add(imageDisplay);
-
-            activationsFrame.getContentPane().add(panel);
-            activationsFrame.pack();
-            activationsFrame.addWindowListener(new WindowAdapter() {
-                @Override
-                public void windowClosing(WindowEvent e) {
-                    setShowFrames(false);
-                }
-            });
-            activationsFrame.setVisible(true);
+        if (!SwingUtilities.isEventDispatchThread()) {
+            final float[] copy = pixmapCopy;
+            SwingUtilities.invokeLater(() -> drawCopied(width, height, copy));
+            return;
         }
-        if (!activationsFrame.isVisible()) {
-            activationsFrame.setVisible(true);
-        }
+        ensureShowFramesWindowVisible();
         imageDisplay.setImageSize(width, height);
         imageDisplay.setPixmapFromGrayArray(pixmapCopy);
         imageDisplay.repaint();
@@ -987,10 +1032,16 @@ abstract public class DvsFramer extends EventFilter2D {
         boolean old = this.showFrames;
         this.showFrames = showFrames;
         putBoolean("showFrames", showFrames);
-        if (activationsFrame != null) {
-            activationsFrame.setVisible(showFrames);
-        }
         getSupport().firePropertyChange("showFrames", old, showFrames);
+        if (old == showFrames && activationsFrame == null && !showFrames) {
+            return;
+        }
+        // Recreate or dispose immediately when the user toggles the flag.
+        // Construction-time setter calls happen before the filter is enabled
+        // and before any frame exists, so they do not pop an empty window.
+        if (!showFrames || isFilterEnabled() || lastDvsFrame != null || activationsFrame != null) {
+            applyShowFramesWindow();
+        }
     }
 
     /**
