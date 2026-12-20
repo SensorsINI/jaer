@@ -317,7 +317,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         setPropertyTooltip(GROUP_FRAMES, "showOutput",
                 "Show or hide the EventCountFrames DVS histogram window. EventWindows has no DVS frame preview");
         setPropertyTooltip(GROUP_FRAMES, "renderAllDvsFrames",
-                "Paint every completed DVS histogram in the preview window. Off (default) draws only the last frame of each AEViewer packet");
+                "Play every completed DVS histogram in the preview window. Single-step then shows a short video of that packet. Off (default) draws only the last frame");
         setPropertyTooltip(GROUP_CROPPING, "frameCutTop", "pixels to cut from the top of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutBottom", "pixels to cut from the bottom of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutLeft", "pixels to cut from the left of the original image before downsampling");

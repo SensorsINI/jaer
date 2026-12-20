@@ -31,6 +31,7 @@ import java.util.logging.Logger;
 import java.util.prefs.Preferences;
 
 import javax.swing.JFrame;
+import javax.swing.SwingUtilities;
 
 import net.sf.jaer.JAERViewer;
 import net.sf.jaer.util.WindowSaver;
@@ -252,6 +253,28 @@ public class ImageDisplay extends GLJPanel implements GLEventListener {
     }
 
     /**
+     * Force the current pixmap onto the screen. Call on the EDT.
+     * {@code GLJPanel} paints through Swing, so {@code repaint()} can collapse
+     * several pixmap updates into the last image. This paints immediately and
+     * flushes the native window.
+     */
+    public void displayNow() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::displayNow);
+            return;
+        }
+        int w = getWidth();
+        int h = getHeight();
+        if (isDisplayable() && w > 0 && h > 0) {
+            reshapePending = true;
+            paintImmediately(0, 0, w, h);
+        } else {
+            repaint();
+        }
+        Toolkit.getDefaultToolkit().sync();
+    }
+
+    /**
      * Called when the canvas is updated. To update the display, call either
      * <code>repaint()</code> or <code>display()</code>.
      *
@@ -267,7 +290,16 @@ public class ImageDisplay extends GLJPanel implements GLEventListener {
         checkGLError(gl, "before display in ID");
         if (reshapePending) {
             reshapePending = false;
-            reshape(drawable, 0, 0, getWidth(), getHeight());
+            // Viewport is in surface pixels. getWidth()/getHeight() are AWT
+            // sizes and are smaller on a HiDPI screen, which left the image
+            // in the lower-left corner on the first paint.
+            int sw = drawable.getSurfaceWidth();
+            int sh = drawable.getSurfaceHeight();
+            if (sw <= 0 || sh <= 0) {
+                sw = getWidth();
+                sh = getHeight();
+            }
+            reshape(drawable, 0, 0, sw, sh);
         }
         try {
             textRenderer = new TextRenderer(new Font("SansSerif", Font.PLAIN, getFontSize()), true, true);
@@ -727,7 +759,13 @@ public class ImageDisplay extends GLJPanel implements GLEventListener {
         }
 //        log.info("height=" + height + " width=" + width + " fillsHorizontally=" + fillsHorizontally + " fillsVertically=" + fillsVertically + " newscale=" + newscale);
         setDefaultProjection(gl, drawable); // this sets orthographic projection so that chip pixels are scaled to the drawable area
-        gl.glViewport(0, 0, width, height); // already done before reshape according to GL javadoc
+        int vw = drawable.getSurfaceWidth();
+        int vh = drawable.getSurfaceHeight();
+        if (vw <= 0 || vh <= 0) {
+            vw = width;
+            vh = height;
+        }
+        gl.glViewport(0, 0, vw, vh);
         repaint(1000);
     }
 
