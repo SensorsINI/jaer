@@ -5,13 +5,12 @@ set -eu
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# shellcheck source=ensure-jdk25.sh
+. "$ROOT/scripts/ensure-jdk25.sh"
+jaer_ensure_jdk25
+
 if [[ ! -f "build/classes/net/sf/jaer/JAERViewer.class" ]]; then
     echo "build/classes is missing. Run once:  ant compile" >&2
-    exit 1
-fi
-
-if ! command -v java >/dev/null 2>&1; then
-    echo "java not found in PATH." >&2
     exit 1
 fi
 

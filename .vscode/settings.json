@@ -1,6 +1,14 @@
 {
     // F5 / Ctrl+F5 run the "jAER: ant run" task (see User keybindings.json).
     "jaer.runOnF5": true,
+    // Status bar button. Needs the Nifty Buttons extension (nifty.nifty-buttons).
+    "nifty.buttons.items": [
+        {
+            "text": "$(play) ant run",
+            "task": "jAER: ant run",
+            "tooltip": "Compile and start jAER"
+        }
+    ],
     "git.pullTags": false,
     "terminal.integrated.automationProfile.windows": {
         "path": "cmd.exe",

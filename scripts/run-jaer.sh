@@ -5,6 +5,10 @@ set -eu
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# shellcheck source=ensure-jdk25.sh
+. "$ROOT/scripts/ensure-jdk25.sh"
+jaer_ensure_jdk25
+
 find_ant() {
     if command -v ant >/dev/null 2>&1; then
         command -v ant

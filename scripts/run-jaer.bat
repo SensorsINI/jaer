@@ -2,6 +2,9 @@
 setlocal EnableExtensions
 cd /d "%~dp0.."
 
+call "%~dp0ensure-jdk25.bat"
+if errorlevel 1 exit /b 1
+
 call :try_ant ant
 if not errorlevel 1 exit /b 0
 

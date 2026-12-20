@@ -1,5 +1,6 @@
 {
     // F5 / Ctrl+F5 → "jAER: ant run" (a Task, not a launch config, so no debug toolbar).
+    // Compile/run scripts select JDK 25+; Cursor tasks often inherit an older desktop java.
     // Cursor does not load workspace keybindings. Once per computer:
     //   ant install-jaer-run-shortcut
     // Details: docs/README-vscode-cursor-run-shortcut.md
@@ -8,7 +9,12 @@
         {
             "label": "jAER: ant compile",
             "type": "shell",
-            "command": "ant compile",
+            "command": "${workspaceFolder}/scripts/run-ant.sh",
+            "args": ["compile"],
+            "windows": {
+                "command": "${workspaceFolder}\\scripts\\run-ant.bat",
+                "args": ["compile"]
+            },
             "options": {
                 "cwd": "${workspaceFolder}"
             },

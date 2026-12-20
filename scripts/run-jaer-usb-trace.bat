@@ -2,14 +2,11 @@
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0.."
 
+call "%~dp0ensure-jdk25.bat"
+if errorlevel 1 exit /b 1
+
 if not exist "build\classes\net\sf\jaer\JAERViewer.class" (
     echo build\classes is missing. Run once:  ant compile
-    exit /b 1
-)
-
-where java >nul 2>&1
-if errorlevel 1 (
-    echo java not found in PATH.
     exit /b 1
 )
 
