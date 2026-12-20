@@ -2,12 +2,13 @@
 
 **Welcome to jAER**
 
+**Download and Permanent link:** [jaerproject.org](https://jaerproject.org) (platform installers). jAER [user forum](https://groups.google.com/g/jaer-users). Please [give anonymous feedback and feature requests](https://docs.google.com/forms/d/e/1FAIpQLSe1YZNLg1gN7n82YnSK3ilgSV-YBkcaKEunx5woUJ7inE9cvw/viewform).
+
 **News:** 
- * **Current development (Nov 2026):** Packaging (signed installers, snapshot builds, winget, and homebrew are all working). Long, multicamera recording support and bug fixes.
+ * **Current development (Dec 2026):** Focuses on extending new [`pyjaer`](pyjaer/README.md) to support ML research. Evennt camera [software](docs/event-sensor-software-comparison-table.md) and [camera](docs/event-camera-comparison-table.md) comparisons are added in latest releases.
  * **Do you have a device that is not supported by jAER?** See [Adding devices](docs/README-adding-devices.md).
  * **[Give Anonymous Feedback](https://docs.google.com/forms/d/e/1FAIpQLSe1YZNLg1gN7n82YnSK3ilgSV-YBkcaKEunx5woUJ7inE9cvw/viewform?usp=header)** for desired features and fixes
 
-**Download and Permanent link:** [jaerproject.org](https://jaerproject.org) (platform installers). [Source on GitHub](https://github.com/SensorsINI/jaer). [jAER user group](https://groups.google.com/g/jaer-users).
 
 **Why use proprietary vendor camera software?** 
 jAER is a full-featured 2026 cross-platform (Linux, Windows, macOS) desktop application for neuromorphic event cameras and silicon cochleas from all major manufacturers ([inilabs](https://inilabs.com), [iniVation](https://inivation.com/), [Prophesee](https://www.prophesee.ai/), and [NRV](https://www.nrv.kr/)). jAER is the grandparent of all event camera software, developed by the lab that [invented the **DVS** and **HVS** events+frames cameras](https://sensors.ini.ch/research/areas/event-sensors-eyes-and-ears).  <b>jAER accumulates 20 years of hands-on experience with event sensors</b>, with daily work with event cameras as silicon developers (see [actual Davis346 layout](https://drive.google.com/drive/folders/0BzvXOhBHjRhed2Z4S0RDbHFTSFU)) and [application demonstrators](#jaer-applications). 
