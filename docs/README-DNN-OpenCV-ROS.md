@@ -103,7 +103,7 @@ uv run python live_reconstruction.py -c pretrained/E2VID_lightweight.pth.tar --a
 
 ### APS frames (DAVIS grayscale)
 
-Not an `outputMode`. **publishAps** writes each grayscale `FramePacket` while EventWindows or EventCountFrames keeps running.
+Not an `outputMode`. **publishAps** writes each new grayscale `FramePacket` while EventWindows or EventCountFrames keeps running. A frame is new when its start/end timestamp pair differs from the last published pair. Playback and pause redraw can hand the same `FramePacket` to the filter again; those repeats are not written to the mmap.
 
 1. Check **publishAps**, or send `sharedmemory aps on`. pyjaer `jaer.aps_frame()` sends that on the first call. `sharedmemory off` stops APS too.
 2. Default file `jaer_aps_frames.mmap` (same folder as the other two), TCP `127.0.0.1:14102`.
@@ -119,7 +119,7 @@ Not an `outputMode`. **publishAps** writes each grayscale `FramePacket` while Ev
 
 `event_frame()` is the event-count histogram. `image` is uint8, shape `(height, width)`. `timestamp_start_us` and `timestamp_end_us` are the first and last event times in that window, in microseconds. The mmap stores those as uint64 at header offsets 36 and 28. Both are the 32-bit jAER timestamp, zero-extended.
 
-`event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` wait for a slot whose `seq` this process has not already returned. The same slot is not returned again. The call raises `TimeoutError` when no newer slot appears within `timeout` seconds.
+`event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` wait for a slot whose `seq` this process has not already returned. The same slot is not returned again. The call raises `TimeoutError` when no newer slot appears within `timeout` seconds. The first call returns the newest slot already in the file. Pass `first="oldest"` to take the oldest slot already in the file instead.
 
 Slot layout matches the other modes: two slots, 64-byte little-endian header, magic `JAER`, `seq` written last. `dtype` is `U16` (3). The sample at `(x, y)` is a uint16 at `offset = 64 + (y * width + x) * 2`. **apsFlipY** defaults off. Full header fields: in-app **Show Help** on this filter.
 

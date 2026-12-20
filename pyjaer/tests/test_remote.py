@@ -273,14 +273,31 @@ class MmapTests(unittest.TestCase):
             path.write_bytes(_u8_ring([(1, 11)]))
             first = read_next_event_frame(path, tcp_port=9, timeout=0.0)
             self.assertEqual(int(first.image[0, 0]), 11)
+            self.assertEqual(first.seq, 1)
             path.write_bytes(_u8_ring([(1, 11), (2, 22), (3, 33), (4, 44)]))
-            got = [
-                int(read_next_event_frame(path, tcp_port=9, timeout=0.0).image[0, 0])
+            frames = [
+                read_next_event_frame(path, tcp_port=9, timeout=0.0)
                 for _ in range(3)
             ]
-            self.assertEqual(got, [22, 33, 44])
+            self.assertEqual([int(frame.image[0, 0]) for frame in frames], [22, 33, 44])
+            self.assertEqual([frame.seq for frame in frames], [2, 3, 4])
             with self.assertRaises(TimeoutError):
                 read_next_event_frame(path, tcp_port=9, timeout=0.05)
+
+    def test_event_frame_first_oldest_reads_the_ring(self) -> None:
+        from pyjaer import shared_memory
+
+        shared_memory._delivered_seq.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ring.mmap"
+            path.write_bytes(_u8_ring([(1, 11), (2, 22), (3, 33)]))
+            got = [
+                read_next_event_frame(path, tcp_port=9, timeout=0.0, first="oldest").seq
+                for _ in range(3)
+            ]
+            self.assertEqual(got, [1, 2, 3])
+            with self.assertRaises(TimeoutError):
+                read_next_event_frame(path, tcp_port=9, timeout=0.0, first="oldest")
 
 
 def _u8_ring(published: list[tuple[int, int]], num_slots: int = 4) -> bytes:

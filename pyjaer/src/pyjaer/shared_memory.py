@@ -46,11 +46,13 @@ class EventFrame:
     ``image`` is uint8, shape ``(height, width)``.
     ``timestamp_start_us`` is the first event in the window.
     ``timestamp_end_us`` is the last event. Both are microseconds.
+    ``seq`` is the mmap publication number.
     """
 
     image: np.ndarray
     timestamp_start_us: int
     timestamp_end_us: int
+    seq: int = 0
 
 
 @dataclass(frozen=True)
@@ -60,12 +62,14 @@ class ApsFrame:
     ``pixels`` is uint16 as captured, shape ``(height, width)``.
     ``image`` is uint8, same shape, scaled from this frame's own min and max.
     ``timestamp_us`` is the frame end in microseconds.
+    ``seq`` is the mmap publication number.
     jAER stores ``y=0`` on the bottom row.
     """
 
     pixels: np.ndarray
     timestamp_us: int
     image: np.ndarray
+    seq: int = 0
 
 
 def default_mmap_path(mode: str) -> Path:
@@ -331,20 +335,28 @@ def _read_next_blob(path: Path, last: int | None) -> tuple[bytes, int] | None:
 
 
 def _wait_for_new_blob(
-    path: str | Path, tcp_port: int, timeout: float, host: str, what: str
+    path: str | Path,
+    tcp_port: int,
+    timeout: float,
+    host: str,
+    what: str,
+    first: str = "newest",
 ) -> tuple[bytes, int, str]:
     """Oldest unread slot for this path.
 
     Returns ``(blob, seq, path key)``. The caller records ``seq`` after a
     successful decode. The first call returns the newest slot already in the
-    file. Later calls return the oldest slot whose ``seq`` is still greater
-    than the last one handed back, so a burst of DVS frames is not skipped.
-    A publisher restart (every remaining seq is smaller) counts as new.
-    Raises TimeoutError when no such slot appears within ``timeout`` seconds.
+    file, unless ``first`` is ``"oldest"``. Later calls return the oldest slot
+    whose ``seq`` is still greater than the last one handed back, so a burst
+    of DVS frames is not skipped. A publisher restart (every remaining seq is
+    smaller) counts as new. Raises TimeoutError when no such slot appears
+    within ``timeout`` seconds.
     """
     file_path = Path(path)
     key = str(file_path.resolve())
     last = _delivered_seq.get(key)
+    if last is None and first == "oldest":
+        last = 0
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
         found = _read_next_blob(file_path, last)
@@ -371,13 +383,17 @@ def read_next_event_frame(
     tcp_port: int,
     timeout: float = 0.3,
     host: str = "127.0.0.1",
+    first: str = "newest",
 ) -> EventFrame:
     """Next event-count histogram that this process has not already returned.
 
     ``timeout`` is seconds to wait for a new slot. The default is 0.3. The same
     mmap slot is not returned again. Raises TimeoutError when nothing new arrives.
+    ``first`` is ``"newest"`` or ``"oldest"`` and applies only to the first call.
     """
-    blob, seq, key = _wait_for_new_blob(path, tcp_port, timeout, host, "event frame")
+    blob, seq, key = _wait_for_new_blob(
+        path, tcp_port, timeout, host, "event frame", first=first,
+    )
     image = decode_slot(blob)
     if image.dtype != np.uint8:
         raise ValueError("not an event-count uint8 slot")
@@ -388,6 +404,7 @@ def read_next_event_frame(
         image=image,
         timestamp_start_us=int(timestamp_start_us),
         timestamp_end_us=int(timestamp_end_us),
+        seq=int(seq),
     )
 
 
@@ -421,16 +438,25 @@ def read_next_aps(
     tcp_port: int,
     timeout: float = 0.3,
     host: str = "127.0.0.1",
+    first: str = "newest",
 ) -> ApsFrame:
     """Next DAVIS grayscale frame that this process has not already returned.
 
     ``timeout`` is seconds to wait for a new slot. The default is 0.3. The same
     mmap slot is not returned again. Raises TimeoutError when nothing new arrives.
+    ``first`` is ``"newest"`` or ``"oldest"`` and applies only to the first call.
     """
-    blob, seq, key = _wait_for_new_blob(path, tcp_port, timeout, host, "APS frame")
+    blob, seq, key = _wait_for_new_blob(
+        path, tcp_port, timeout, host, "APS frame", first=first,
+    )
     pixels = decode_slot(blob)
     if pixels.dtype != np.dtype("<u2"):
         raise ValueError("not an APS uint16 slot")
     _delivered_seq[key] = seq
     timestamp_us = struct.unpack_from("<Q", blob, 28)[0]
-    return ApsFrame(pixels=pixels, timestamp_us=int(timestamp_us), image=scale_to_uint8(pixels))
+    return ApsFrame(
+        pixels=pixels,
+        timestamp_us=int(timestamp_us),
+        image=scale_to_uint8(pixels),
+        seq=int(seq),
+    )

@@ -293,6 +293,10 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private int apsMappedWidth;
     private int apsMappedHeight;
     private int apsNextSeq = 1;
+    /** Last APS start/end pair written to the mmap. Overlapping slices reuse that pair. */
+    private boolean havePublishedApsFrame;
+    private long lastPublishedApsStartUs;
+    private long lastPublishedApsEndUs;
     private ServerSocket apsServerSocket;
     private Thread apsAcceptThread;
     private Thread apsNotifyThread;
@@ -1180,6 +1184,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                 remapAps(width, height);
             }
             apsPublisherRunning.set(true);
+            havePublishedApsFrame = false;
             lastError = null;
             log.info(String.format("DNNOutputViaSharedMemory APS mmap=%s  TCP=127.0.0.1:%d",
                     apsMmapPath, apsControlPort));
@@ -1213,6 +1218,14 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         if (apsMapped == null) {
             return;
         }
+        long startUs = frame.getTimestampStartUs();
+        long endUs = frame.getTimestampEndUs();
+        // Playback and pause redraw hand the same APS frame to the filter again.
+        // Publish only a new start/end timestamp pair.
+        if (havePublishedApsFrame && startUs == lastPublishedApsStartUs && endUs == lastPublishedApsEndUs) {
+            return;
+        }
+        long timestampUs = frame.getLastTimestampUs();
         int slot = (apsNextSeq & 1);
         int seq = apsNextSeq++;
         int pixelBase = slot * slotSizeU16(width, height) + HEADER_BYTES;
@@ -1223,8 +1236,10 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                 apsMapped.putShort(pixelBase + (x + width * y) * 2, pixels[x + width * srcY]);
             }
         }
-        long timestampUs = frame.getLastTimestampUs();
         writeU16Header(slot, seq, width, height, timestampUs);
+        havePublishedApsFrame = true;
+        lastPublishedApsStartUs = startUs;
+        lastPublishedApsEndUs = endUs;
         apsMapped.force();
         String json = String.format(
                 "{\"type\":\"FRAME_READY\",\"seq\":%d,\"width\":%d,\"height\":%d,\"channels\":1,\"dtype\":\"U16\",\"buffer_index\":%d,\"timestamp_us\":%d,\"stride_bytes\":%d}",

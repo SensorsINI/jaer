@@ -235,44 +235,48 @@ class JaerRemote:
             info = self.enable_shared_memory("EventWindows")
         return read_next(info["mmap"], int(info["tcp"]), timeout)
 
-    def event_frame(self, timeout: float = 0.3) -> EventFrame:
+    def event_frame(self, timeout: float = 0.3, first: str = "newest") -> EventFrame:
         """Next EventCountFrames histogram.
 
         ``timeout`` is seconds to wait for a slot this process has not already
         returned. The default is 0.3. Raises TimeoutError when nothing new
-        arrives. The previous slot is not returned again.
+        arrives. The previous slot is not returned again. ``first`` is
+        ``"newest"`` or ``"oldest"`` and applies only to the first call.
 
         ``image`` is uint8, shape ``(height, width)``. This is an event-count
         histogram, not the DAVIS camera picture. ``timestamp_start_us`` and
         ``timestamp_end_us`` are the first and last event times in that window.
+        ``seq`` is the mmap publication number.
         """
         info = self._memory
         if not info or info.get("mode") != "EventCountFrames":
             info = self.enable_shared_memory("EventCountFrames")
-        return read_next_event_frame(info["mmap"], int(info["tcp"]), timeout)
+        return read_next_event_frame(info["mmap"], int(info["tcp"]), timeout, first=first)
 
     def enable_aps_frames(self) -> dict:
         info = self.viewer.enable_aps_frames()
         self._aps = info
         return info
 
-    def aps_frame(self, timeout: float = 0.3) -> ApsFrame:
+    def aps_frame(self, timeout: float = 0.3, first: str = "newest") -> ApsFrame:
         """Next DAVIS grayscale frame.
 
         ``timeout`` is seconds to wait for a slot this process has not already
         returned. The default is 0.3. Raises TimeoutError when nothing new
-        arrives. The previous slot is not returned again.
+        arrives. The previous slot is not returned again. ``first`` is
+        ``"newest"`` or ``"oldest"`` and applies only to the first call.
 
         ``pixels`` is uint16, shape ``(height, width)``, as captured
         (jAER ``y=0`` is the bottom row). ``image`` is uint8, same shape,
         scaled from this frame's own min and max. ``timestamp_us`` is the
-        frame end in microseconds. The first call enables APS publishing and
-        leaves ``events()`` / ``event_frame()`` on their own channels.
+        frame end in microseconds. ``seq`` is the mmap publication number.
+        The first call enables APS publishing and leaves ``events()`` /
+        ``event_frame()`` on their own channels.
         """
         info = self._aps
         if not info or not info.get("aps"):
             info = self.enable_aps_frames()
-        return read_next_aps(info["mmap"], int(info["tcp"]), timeout)
+        return read_next_aps(info["mmap"], int(info["tcp"]), timeout, first=first)
 
     def quit(self, timeout: float = 8.0) -> None:
         """Ask jAER to exit. If this object started the process, wait and then terminate it."""

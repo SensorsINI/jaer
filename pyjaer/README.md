@@ -117,6 +117,7 @@ aps = jaer.aps_frame(timeout=0.3)     # DAVIS grayscale: pixels uint16, image ui
 | `image` | uint8 `(height, width)` | event counts scaled to 0–255 |
 | `timestamp_start_us` | int | first event in the window, microseconds |
 | `timestamp_end_us` | int | last event in the window, microseconds |
+| `seq` | int | mmap publication number |
 
 `aps_frame()` is the DAVIS grayscale frame. It returns an `ApsFrame`:
 
@@ -125,6 +126,7 @@ aps = jaer.aps_frame(timeout=0.3)     # DAVIS grayscale: pixels uint16, image ui
 | `pixels` | uint16 `(height, width)` | grayscale as captured. jAER `y=0` is the bottom row |
 | `image` | uint8 `(height, width)` | `pixels` scaled from that frame’s own min and max, for display and for HRNet |
 | `timestamp_us` | int | frame end, microseconds |
+| `seq` | int | mmap publication number |
 
 The first call of each read enables its publisher. `events()` and `event_frame()` select `outputMode` and are mutually exclusive with each other. `aps_frame()` publishes on its own mmap and TCP port and leaves that mode alone, so events can keep flowing. Paths and ports stay the filter’s saved preferences:
 
@@ -138,7 +140,7 @@ On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and
 
 `events()` returns the next raw window. It waits up to 2 seconds.
 
-`event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the oldest unread slot, the next sequence number this process has not already handed back. Event-count frames use a 32-slot ring, so a burst from one jAER packet is not skipped when the reader keeps up. A slow reader still misses slots that were overwritten. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the newest frame already in the file. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
+`event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the oldest unread slot, the next sequence number this process has not already handed back. Event-count frames use a 32-slot ring, so a burst from one jAER packet is not skipped when the reader keeps up. A slow reader still misses slots that were overwritten. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the newest frame already in the file. Pass `first="oldest"` to take the oldest slot already in the file instead. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
 
 ## Examples
 
