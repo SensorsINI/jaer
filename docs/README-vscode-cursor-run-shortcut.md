@@ -25,7 +25,7 @@ ant -Djaer.shortcut.editor=both install-jaer-run-shortcut
 | File | Role |
 |------|------|
 | [`.vscode/tasks.json`](../.vscode/tasks.json) | Task **jAER: ant run** (`scripts/run-jaer.bat` / `.sh`) and **jAER: ant compile** (`scripts/run-ant.bat` / `.sh`) |
-| [`.vscode/settings.json`](../.vscode/settings.json) | `"jaer.runOnF5": true` so the user keybinding applies only in this folder |
+| [`.vscode/settings.json`](../.vscode/settings.json) | `"jaer.runOnF5": true` so the user keybinding applies only in this folder. Nifty Buttons status-bar **ant run** runs the same task. Windows tasks use `cmd.exe` with no extra `/d /c` args. |
 | [`scripts/ensure-jdk25.sh`](../scripts/ensure-jdk25.sh) / [`.bat`](../scripts/ensure-jdk25.bat) | Tasks pick a JDK 25+ even when the desktop `java` is older |
 
 Ctrl+Shift+B is still **jAER: ant compile**. You can run the task from **Terminal → Run Task…** even before the shortcut is installed.

@@ -12,8 +12,15 @@
             "command": "${workspaceFolder}/scripts/run-ant.sh",
             "args": ["compile"],
             "windows": {
-                "command": "${workspaceFolder}\\scripts\\run-ant.bat",
-                "args": ["compile"]
+                "command": "scripts\\run-ant.bat",
+                "args": ["compile"],
+                "options": {
+                    "cwd": "${workspaceFolder}",
+                    "shell": {
+                        "executable": "cmd.exe",
+                        "args": ["/d", "/c"]
+                    }
+                }
             },
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -35,7 +42,14 @@
             "type": "shell",
             "command": "${workspaceFolder}/scripts/run-jaer.sh",
             "windows": {
-                "command": "${workspaceFolder}\\scripts\\run-jaer.bat"
+                "command": "scripts\\run-jaer.bat",
+                "options": {
+                    "cwd": "${workspaceFolder}",
+                    "shell": {
+                        "executable": "cmd.exe",
+                        "args": ["/d", "/c"]
+                    }
+                }
             },
             "options": {
                 "cwd": "${workspaceFolder}"

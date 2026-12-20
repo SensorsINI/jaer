@@ -10,9 +10,11 @@
         }
     ],
     "git.pullTags": false,
+    // Tasks on Windows use cmd.exe. Do not set args to /d /c: Cursor already
+    // adds those for cmd, then a second /d becomes the command
+    // ("'/d' is not recognized").
     "terminal.integrated.automationProfile.windows": {
-        "path": "cmd.exe",
-        "args": ["/d", "/c"]
+        "path": "cmd.exe"
     },
     // Do not set java.jdt.ls.java.home here. The Java extension uses JAVA_HOME
     // (then PATH) on each machine. ${env:JAVA_HOME} is not expanded in this setting.
