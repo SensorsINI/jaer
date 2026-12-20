@@ -1586,7 +1586,7 @@ public class DavisRenderer extends AEChipRenderer {
             return;
         }
         final float averageFPS = chip.getAeViewer().getFrameRater().getAverageFPS();
-        final int desiredFrameRate = chip.getAeViewer().getDesiredFrameRate();
+        final float desiredFrameRate = chip.getAeViewer().getDesiredFrameRate();
         boolean skipMore = averageFPS < (int) (0.75f * desiredFrameRate);
         boolean skipLess = averageFPS > (int) (0.25f * desiredFrameRate);
         if (skipMore) {

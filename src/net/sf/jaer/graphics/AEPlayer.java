@@ -1526,7 +1526,8 @@ public class AEPlayer extends AbstractAEPlayer implements AEFileInputStreamInter
             return;
         }
         float fps = viewer.getFrameRater().getAverageFPS();
-        if (fps < 1f) {
+        float minFps = viewer.getFrameRater().getMinFPS();
+        if ((fps < minFps) || !Float.isFinite(fps)) {
             return; // avoid timeslice → ∞ when first frames are slow (sparse AEDAT-4 decode)
         }
         float samplePeriodS = getTimesliceUs() * 1.0E-6F;

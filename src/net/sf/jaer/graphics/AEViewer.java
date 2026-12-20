@@ -5106,8 +5106,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         public void actionPerformed(ActionEvent e) {
             log.fine(() -> "FrameRateIncreaseAction source=" + (e == null ? "null" : e.getSource())
                     + " fps=" + getDesiredFrameRate());
-            setDesiredFrameRate(getDesiredFrameRate() * 2);
-            showAction(String.format("Increased target rendering frame rate to %d Hz", getDesiredFrameRate()));
+            setDesiredFrameRate(getDesiredFrameRate() * 2f);
+            showAction(String.format("Increased target rendering frame rate to %s Hz",
+                    FrameRater.formatFpsHz(getDesiredFrameRate())));
             putValue(Action.SELECTED_KEY, true);
         }
     }
@@ -5123,8 +5124,16 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         public void actionPerformed(ActionEvent e) {
             log.fine(() -> "FrameRateDecreaseAction source=" + (e == null ? "null" : e.getSource())
                     + " fps=" + getDesiredFrameRate());
-            setDesiredFrameRate(getDesiredFrameRate() / 2);
-            showAction(String.format("Decreased rendering frame rate to %d Hz", getDesiredFrameRate()));
+            float before = getDesiredFrameRate();
+            setDesiredFrameRate(before / 2f);
+            float after = getDesiredFrameRate();
+            if (after >= before - 1e-4f) {
+                showAction(String.format("Rendering rate already at minimum %s Hz",
+                        FrameRater.formatFpsHz(after)));
+            } else {
+                showAction(String.format("Decreased rendering frame rate to %s Hz",
+                        FrameRater.formatFpsHz(after)));
+            }
             putValue(Action.SELECTED_KEY, true);
         }
     }
@@ -9225,9 +9234,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
 
                 FrameRater fr = getFrameRater();
                 field = sb.length();
-                sb.append(Math.round(fr.getAverageFPS()));
+                sb.append(FrameRater.formatStatusFps(fr.getAverageFPS()));
                 padLeft(sb, field, 3);
-                sb.append('/').append(fr.getDesiredFPS()).append("fps,");
+                sb.append('/').append(FrameRater.formatFpsHz(fr.getDesiredFPS())).append("fps,");
                 field = sb.length();
                 sb.append(fr.getLastDelayMs());
                 padLeft(sb, field, 2);
@@ -9605,34 +9614,138 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     public class FrameRater {
 
         final int MAX_FPS = 1000;
-        int desiredFPS = prefs.getInt("AEViewer.FrameRater.desiredFPS", getScreenRefreshRate());
+        /** Absolute floor; Preferences cannot set the minimum below this (1/10 Hz, one frame per 10 s). */
+        public static final float ABSOLUTE_MIN_FPS = 0.1f;
+        /** Default minimum rendering rate; historical clamp was 1 Hz. */
+        public static final float DEFAULT_MIN_FPS = 1f;
+        static final String PREF_DESIRED_FPS = "AEViewer.FrameRater.desiredFPS";
+        static final String PREF_MIN_FPS = "AEViewer.FrameRater.minFPS";
+
+        float minFPS = loadMinFpsPref();
+        float desiredFPS = loadDesiredFpsPref();
 //        public final int N_SAMPLES = 10;
 //        long[] samplesNs = new long[N_SAMPLES];
         int index = 0;
         int delayMs = 1;
-        int desiredPeriodMs = (int) (1000f / desiredFPS);
+        float desiredPeriodMs = 1000f / desiredFPS;
         private long beforeTimeNs = System.nanoTime(), lastdt, afterTimeNs;
         private LowpassFilter periodFilter = new LowpassFilter(FPS_LOWPASS_FILTER_TIMECONSTANT_MS);
 
         /** Stable don't-show-again identity; not derived from the fps in the message body. */
         private static final String FPS_WARNING_PREFS_ID = "AEViewer.renderingRate";
+        private static final String FPS_MIN_WARNING_PREFS_ID = "AEViewer.renderingRateMin";
         private static final String FPS_WARNING_TITLE = "jAER Rendering rate warning";
+        /** Distinct title so an old don't-show-again on the 30–120 Hz warning does not hide this one. */
+        private static final String FPS_MIN_WARNING_TITLE = "jAER Minimum rendering rate";
         private WarningDialogWithDontShowPreference fpsWarning;
+
+        /** Compact Hz text: integers as {@code 30}, otherwise up to two decimals. */
+        public static String formatFpsHz(float fps) {
+            if (!Float.isFinite(fps)) {
+                return "?";
+            }
+            if (Math.abs(fps - Math.round(fps)) < 1e-3f) {
+                return Integer.toString(Math.round(fps));
+            }
+            String s = String.format(Locale.US, "%.2f", fps);
+            if (s.indexOf('.') >= 0) {
+                while (s.endsWith("0")) {
+                    s = s.substring(0, s.length() - 1);
+                }
+                if (s.endsWith(".")) {
+                    s = s.substring(0, s.length() - 1);
+                }
+            }
+            return s;
+        }
+
+        /** Status-bar achieved FPS: one decimal below 10 Hz, otherwise rounded. */
+        public static String formatStatusFps(float fps) {
+            if (!Float.isFinite(fps)) {
+                return "?";
+            }
+            if (fps < 10f) {
+                return String.format(Locale.US, "%.1f", fps);
+            }
+            return Integer.toString(Math.round(fps));
+        }
+
+        public static float clampMinFps(float fps) {
+            if (!Float.isFinite(fps) || (fps < (ABSOLUTE_MIN_FPS - 1e-4f))) {
+                return ABSOLUTE_MIN_FPS;
+            }
+            if (fps > 1000f) {
+                return 1000f;
+            }
+            return fps;
+        }
+
+        private float loadMinFpsPref() {
+            return clampMinFps(prefs.getFloat(PREF_MIN_FPS, DEFAULT_MIN_FPS));
+        }
+
+        private float loadDesiredFpsPref() {
+            float fps = getScreenRefreshRate();
+            String stored = prefs.get(PREF_DESIRED_FPS, null);
+            if (stored != null) {
+                try {
+                    fps = Float.parseFloat(stored);
+                } catch (NumberFormatException e) {
+                    fps = getScreenRefreshRate();
+                }
+            }
+            return clampDesiredFps(fps);
+        }
+
+        private float clampDesiredFps(float fps) {
+            if (!Float.isFinite(fps)) {
+                fps = minFPS;
+            }
+            if (fps < minFPS) {
+                fps = minFPS;
+            } else if (fps > MAX_FPS) {
+                fps = MAX_FPS;
+            }
+            return fps;
+        }
+
+        private String minRatePreferenceHintHtml() {
+            return "<p>The minimum rendering rate is currently " + formatFpsHz(minFPS)
+                    + " Hz (default 1 Hz). To go slower, down to "
+                    + formatFpsHz(ABSOLUTE_MIN_FPS)
+                    + " Hz, open <i>File → Preferences</i> and lower "
+                    + "<i>Minimum rendering rate</i> on the View tab.";
+        }
 
         /**
          * Sets the desired target frames rate in frames/sec.
          * Warns only when crossing from 30–120 Hz into a rate outside that band.
          * Moving while already outside (e.g. 1 Hz → 2 Hz) does not warn.
+         * A request below the Preferences minimum shows the same warning dialog
+         * and points at that setting.
          */
         public final void setDesiredFPS(int fps) {
-            final int requested = fps;
-            int previous = desiredFPS;
-            boolean wasInRange = (previous >= 30) && (previous <= 120);
-            boolean nowOutOfRange = (requested < 30) || (requested > 120);
+            setDesiredFPS((float) fps);
+        }
+
+        public final void setDesiredFPS(float fps) {
+            final float requested = fps;
+            float previous = desiredFPS;
+            boolean belowMin = requested < (minFPS - 1e-6f);
+            boolean wasInRange = (previous >= 30f) && (previous <= 120f);
+            boolean nowOutOfRange = (requested < 30f) || (requested > 120f);
             log.fine(() -> "setDesiredFPS previous=" + previous + " requested=" + requested
+                    + " min=" + minFPS + " belowMin=" + belowMin
                     + " wasInRange=" + wasInRange + " nowOutOfRange=" + nowOutOfRange
                     + " edt=" + SwingUtilities.isEventDispatchThread());
-            if (nowOutOfRange && wasInRange) {
+            if (belowMin) {
+                Runnable show = () -> showFpsMinWarning(requested);
+                if (SwingUtilities.isEventDispatchThread()) {
+                    show.run();
+                } else {
+                    SwingUtilities.invokeLater(show);
+                }
+            } else if (nowOutOfRange && wasInRange) {
                 Runnable show = () -> showFpsRangeWarning(requested);
                 if (SwingUtilities.isEventDispatchThread()) {
                     show.run();
@@ -9642,38 +9755,65 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             } else if (nowOutOfRange) {
                 log.fine("not showing rendering-rate warning; already outside 30-120 Hz");
             }
-            if (fps < 1) {
-                fps = 1;
-            } else if (fps > MAX_FPS) {
-                fps = MAX_FPS;
-            }
+            fps = clampDesiredFps(fps);
             desiredFPS = fps;
-            prefs.putInt("AEViewer.FrameRater.desiredFPS", fps);
-            desiredPeriodMs = 1000 / fps;
+            prefs.putFloat(PREF_DESIRED_FPS, fps);
+            desiredPeriodMs = 1000f / fps;
         }
 
-        private void showFpsRangeWarning(int fps) {
-            if ((fpsWarning != null) && fpsWarning.isDisplayable()) {
+        /**
+         * Sets the minimum allowed rendering rate and raises the target if it
+         * is now below that floor.
+         */
+        public final void setMinFPS(float fps) {
+            minFPS = clampMinFps(fps);
+            prefs.putFloat(PREF_MIN_FPS, minFPS);
+            if (desiredFPS < minFPS) {
+                setDesiredFPS(minFPS);
+            }
+        }
+
+        public final float getMinFPS() {
+            return minFPS;
+        }
+
+        private void showFpsWarningDialog(String title, String prefsId, String html) {
+            if ((fpsWarning != null) && fpsWarning.isVisible()) {
                 log.fine("reusing existing rendering-rate warning dialog; not opening a second one");
                 return;
             }
             fpsWarning = new WarningDialogWithDontShowPreference(AEViewer.this, false,
-                    FPS_WARNING_TITLE,
-                    "<html>You are setting rendering (and processing rate) at " + fps + " Hz. <br>which is either less than 30Hz or greater than 120Hz. "
-                    + "<p>To change the rendering rate, use the LEFT or RIGHT arrow keys. "
-                    + "<p>The current actual/desired rendering rate is shown in the status bar as XX/YYfps"
-                    + "<p>You can render at a higher rate to reduce latency, but computational cost will be higher. "
-                    + "<p>For real-time applications, see the <i>Options/Process on acquistion cycle</i> menu item in the FilterFrame window."
-            );
-            fpsWarning.setPrefsIdentity(FPS_WARNING_PREFS_ID);
+                    title, html);
+            fpsWarning.setPrefsIdentity(prefsId);
             fpsWarning.setLocationRelativeTo(AEViewer.this);
-            log.fine(() -> "showing rendering-rate warning fps=" + fps
-                    + " prefsKey=" + fpsWarning.prefsKey()
+            log.fine(() -> "showing rendering-rate warning prefsKey=" + fpsWarning.prefsKey()
                     + " disabled=" + fpsWarning.isWarningDisabled());
             fpsWarning.setVisible(true);
         }
 
-        public final int getDesiredFPS() {
+        private void showFpsRangeWarning(float fps) {
+            showFpsWarningDialog(FPS_WARNING_TITLE, FPS_WARNING_PREFS_ID,
+                    "<html>You are setting rendering (and processing rate) at " + formatFpsHz(fps)
+                    + " Hz. <br>which is either less than 30Hz or greater than 120Hz. "
+                    + "<p>To change the rendering rate, use the LEFT or RIGHT arrow keys. "
+                    + "<p>The current actual/desired rendering rate is shown in the status bar as XX/YYfps"
+                    + "<p>You can render at a higher rate to reduce latency, but computational cost will be higher. "
+                    + "<p>For real-time applications, see the <i>Options/Process on acquistion cycle</i> menu item in the FilterFrame window."
+                    + minRatePreferenceHintHtml()
+            );
+        }
+
+        private void showFpsMinWarning(float requested) {
+            showFpsWarningDialog(FPS_MIN_WARNING_TITLE, FPS_MIN_WARNING_PREFS_ID,
+                    "<html>Rendering rate cannot go below " + formatFpsHz(minFPS)
+                    + " Hz (requested " + formatFpsHz(requested) + " Hz)."
+                    + minRatePreferenceHintHtml()
+                    + "<p>To change the rendering rate, use the LEFT or RIGHT arrow keys. "
+                    + "<p>The current actual/desired rendering rate is shown in the status bar as XX/YYfps"
+            );
+        }
+
+        public final float getDesiredFPS() {
             return desiredFPS;
         }
 
@@ -9727,7 +9867,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
          * the pipeline is falling behind the target frame rate.
          */
         public final float getLastLoopLoad() {
-            if (desiredPeriodMs <= 0) {
+            if (desiredPeriodMs <= 0f) {
                 return 0f;
             }
             return (lastdt / 1e6f) / desiredPeriodMs;
@@ -9747,7 +9887,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         final void takeAfter() {
             afterTimeNs = System.nanoTime();
             lastdt = afterTimeNs - beforeTimeNs;
-            periodFilter.filter((int) (afterTimeNs - lastAfterTime), (int) (afterTimeNs / 1000));
+            periodFilter.filter((float) (afterTimeNs - lastAfterTime), afterTimeNs / 1000L);
 //            samplesNs[index++] = afterTimeNs - lastAfterTime;
             lastAfterTime = afterTimeNs;
 //            if (index >= N_SAMPLES) {
@@ -9773,7 +9913,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 }
             }
 
-            delayMs = Math.round(desiredPeriodMs - ((float) lastdt / 1000000));
+            delayMs = Math.round(desiredPeriodMs - (lastdt / 1000000f));
             if (delayMs < 0) {
                 delayMs = 0;
             }
@@ -11017,13 +11157,13 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             FrameRater fr = getFrameRater();
             int sliceUs = getAePlayer() != null ? getAePlayer().getTimesliceUs() : -1;
             log.fine(String.format(
-                    "ARS playback evSkip %d (lvl=%d/%d load=%.2f fps=%.0f/%d slice=%d us)",
+                    "ARS playback evSkip %d (lvl=%d/%d load=%.2f fps=%.1f/%s slice=%d us)",
                     skip,
                     r.getSkipFrameRenderingNumberCurrent(),
                     r.getConfiguredSkipFrameRenderingNumberMax(),
                     fr != null ? fr.getLastLoopLoad() : -1f,
                     fr != null ? fr.getAverageFPS() : -1f,
-                    fr != null ? fr.getDesiredFPS() : -1,
+                    fr != null ? FrameRater.formatFpsHz(fr.getDesiredFPS()) : "-",
                     sliceUs));
         }
         return skip;
@@ -16339,12 +16479,16 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }//GEN-LAST:event_usbTuningMenuItemActionPerformed
 
     private void setFrameRateMenuItemActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_setFrameRateMenuItemActionPerformed
-        int fpsNow = getFrameRater().getDesiredFPS();
-        String fpsString = JOptionPane.showInputDialog(this, "Desired frame rate?", Integer.toString(fpsNow));
+        float fpsNow = getFrameRater().getDesiredFPS();
+        String fpsString = JOptionPane.showInputDialog(this, "Desired frame rate (Hz)?",
+                FrameRater.formatFpsHz(fpsNow));
+        if (fpsString == null) {
+            return;
+        }
         try {
-            int fps = Integer.parseInt(fpsString);
-            if (fps != fpsNow) {
-                getFrameRater().setDesiredFPS(fps);
+            float fps = Float.parseFloat(fpsString.trim());
+            if (Math.abs(fps - fpsNow) > 1e-4f) {
+                setDesiredFrameRate(fps);
             }
         } catch (NumberFormatException e) {
             log.warning(e.toString());
@@ -16594,7 +16738,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      *
      * @return desired frame rate in Hz.
      */
-    public int getDesiredFrameRate() {
+    public float getDesiredFrameRate() {
         return frameRater.getDesiredFPS();
     }
 
@@ -16604,7 +16748,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      *
      * @param renderDesiredFrameRateHz frame rate in Hz
      */
-    public void setDesiredFrameRate(int renderDesiredFrameRateHz) {
+    public void setDesiredFrameRate(float renderDesiredFrameRateHz) {
         if (!applyingSyncedFps && jaerViewer != null && jaerViewer.isSynchronizedPlayback()) {
             jaerViewer.setDesiredFrameRateForSyncedPlayback(renderDesiredFrameRateHz);
             return;
@@ -16612,10 +16756,33 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         frameRater.setDesiredFPS(renderDesiredFrameRateHz);
     }
 
+    /** Integer overload for callers that still pass whole-Hz rates. */
+    public void setDesiredFrameRate(int renderDesiredFrameRateHz) {
+        setDesiredFrameRate((float) renderDesiredFrameRateHz);
+    }
+
+    /**
+     * @return minimum allowed rendering rate in Hz (Preferences; default 1 Hz,
+     * absolute floor 0.1 Hz)
+     */
+    public float getMinRenderingRateHz() {
+        return frameRater.getMinFPS();
+    }
+
+    /**
+     * Sets the minimum allowed rendering rate. Values below the current target
+     * raise the target to the new minimum.
+     *
+     * @param minHz minimum rate in Hz
+     */
+    public void setMinRenderingRateHz(float minHz) {
+        frameRater.setMinFPS(minHz);
+    }
+
     private boolean applyingSyncedFps;
 
     /** Apply a shared FPS without re-entering {@link JAERViewer#setDesiredFrameRateForSyncedPlayback}. */
-    public void applySyncedDesiredFrameRate(int fps) {
+    public void applySyncedDesiredFrameRate(float fps) {
         applyingSyncedFps = true;
         try {
             frameRater.setDesiredFPS(fps);

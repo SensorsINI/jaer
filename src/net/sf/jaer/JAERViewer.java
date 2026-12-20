@@ -1464,7 +1464,7 @@ public class JAERViewer {
      * LEFT/RIGHT and Preferences FPS apply to every playback viewer in a sync
      * group. Writes each chip's FrameRater prefs.
      */
-    public void setDesiredFrameRateForSyncedPlayback(int fps) {
+    public void setDesiredFrameRateForSyncedPlayback(float fps) {
         for (AEViewer v : viewers) {
             if (v.getPlayMode() == AEViewer.PlayMode.PLAYBACK
                     || (syncPlayer != null && syncPlayer.getPlayingViewers().contains(v))) {

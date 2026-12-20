@@ -2121,7 +2121,7 @@ public class Speedo extends AbstractMotionFlow implements FrameAnnotater {
             adaptiveEventSkippingUpdateCounterLPFilter = new LowpassFilter(AEViewer.FPS_LOWPASS_FILTER_TIMECONSTANT_MS);
         }
         final float averageFPS = chip.getAeViewer().getFrameRater().getAverageFPS();
-        final int frameRate = chip.getAeViewer().getDesiredFrameRate();
+        final float frameRate = chip.getAeViewer().getDesiredFrameRate();
         boolean skipMore = averageFPS < (int) (0.75f * frameRate);
         boolean skipLess = averageFPS > (int) (0.25f * frameRate);
         float newSkipCount = skipProcessingEventsCount;

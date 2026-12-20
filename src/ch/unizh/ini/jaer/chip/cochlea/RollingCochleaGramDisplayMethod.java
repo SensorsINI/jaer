@@ -116,7 +116,7 @@ public class RollingCochleaGramDisplayMethod extends DisplayMethod implements Di
 			clearScreenEnabled = true;
 		}
 		oldColorScale = colorScale;
-		int frameRate = 60; // hz
+		float frameRate = 60; // hz
 		if (chip instanceof AEChip) {
 			frameRate = ((AEChip) chip).getAeViewer().getDesiredFrameRate();
 		}

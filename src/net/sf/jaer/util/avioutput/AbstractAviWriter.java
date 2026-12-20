@@ -422,10 +422,7 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
         if (v == null) {
             return;
         }
-        int fps = v.getDesiredFrameRate();
-        if (fps < 1) {
-            fps = 1;
-        }
+        int fps = Math.max(1, Math.round(v.getDesiredFrameRate()));
         setFrameRate(fps);
         log.info("AVI playback frame rate set to AEViewer target rendering rate " + fps + " Hz");
     }

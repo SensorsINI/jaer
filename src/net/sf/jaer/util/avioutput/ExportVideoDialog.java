@@ -323,10 +323,10 @@ public class ExportVideoDialog extends JFrame implements PropertyChangeListener,
             formatCombo.setSelectedItem(AVIOutputStream.VideoFormat.JPG);
         }
         matchViewerRateCb.setSelected(prefs.getBoolean("matchViewerFrameRate", true));
-        int defaultFps = viewer != null ? Math.max(1, viewer.getDesiredFrameRate()) : 30;
+        int defaultFps = viewer != null ? Math.max(1, Math.round(viewer.getDesiredFrameRate())) : 30;
         frameRateSpinner.setValue(prefs.getInt("frameRate", defaultFps));
         if (matchViewerRateCb.isSelected() && viewer != null) {
-            frameRateSpinner.setValue(Math.max(1, viewer.getDesiredFrameRate()));
+            frameRateSpinner.setValue(Math.max(1, Math.round(viewer.getDesiredFrameRate())));
         }
         writeTimecodeCb.setSelected(prefs.getBoolean("writeTimecode", false));
         useMarkersCb.setSelected(prefs.getBoolean("useMarkers", true));
@@ -375,7 +375,7 @@ public class ExportVideoDialog extends JFrame implements PropertyChangeListener,
         boolean match = matchViewerRateCb.isSelected();
         frameRateSpinner.setEnabled(!match && startButton.isEnabled());
         if (match && viewer != null) {
-            frameRateSpinner.setValue(Math.max(1, viewer.getDesiredFrameRate()));
+            frameRateSpinner.setValue(Math.max(1, Math.round(viewer.getDesiredFrameRate())));
         }
     }
 
@@ -757,7 +757,7 @@ public class ExportVideoDialog extends JFrame implements PropertyChangeListener,
         writer.setFormat((AVIOutputStream.VideoFormat) formatCombo.getSelectedItem());
         writer.setMatchViewerFrameRate(matchViewerRateCb.isSelected());
         if (matchViewerRateCb.isSelected() && viewer != null) {
-            int fps = Math.max(1, viewer.getDesiredFrameRate());
+            int fps = Math.max(1, Math.round(viewer.getDesiredFrameRate()));
             frameRateSpinner.setValue(fps);
             writer.setFrameRate(fps);
         } else {

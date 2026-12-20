@@ -25,8 +25,11 @@ import java.awt.event.FocusEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.File;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -159,6 +162,7 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
     private JCheckBox activeRenderingCB;
     private JCheckBox renderBlankFramesCB;
     private JSpinner desiredFpsSpinner;
+    private JSpinner minFpsSpinner;
     private JCheckBox adaptiveRenderSkippingCB;
     private JSpinner adaptiveRenderSkipMaxSpinner;
     private JSpinner borderSpaceSpinner;
@@ -1242,17 +1246,47 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
         p.add(renderBlankFramesCB, gbc(y++));
 
         p.add(new JLabel("Rendering rate (FPS):"), gbcLabel(y));
-        desiredFpsSpinner = new JSpinner(new SpinnerNumberModel(30, 1, 1000, 1));
+        desiredFpsSpinner = new JSpinner(hzSpinnerModel(30.0, 1.0, 1000.0, 0.1));
+        configureHzSpinner(desiredFpsSpinner);
+        desiredFpsSpinner.setToolTipText("Target ViewLoop rendering rate. Cannot go below Minimum rendering rate.");
         desiredFpsSpinner.addChangeListener(new ChangeListener() {
             @Override
             public void stateChanged(ChangeEvent e) {
                 if (updatingUi) {
                     return;
                 }
-                viewer.setDesiredFrameRate(((Number) desiredFpsSpinner.getValue()).intValue());
+                viewer.setDesiredFrameRate(((Number) desiredFpsSpinner.getValue()).floatValue());
             }
         });
         p.add(desiredFpsSpinner, gbcField(y++));
+
+        p.add(new JLabel("Minimum rendering rate (Hz):"), gbcLabel(y));
+        minFpsSpinner = new JSpinner(hzSpinnerModel(
+                hzToSpinner(AEViewer.FrameRater.DEFAULT_MIN_FPS),
+                hzToSpinner(AEViewer.FrameRater.ABSOLUTE_MIN_FPS),
+                1000.0,
+                0.1));
+        configureHzSpinner(minFpsSpinner);
+        minFpsSpinner.setToolTipText("<html>Lowest rate LEFT-arrow, View → Set rendering rate, and the Rendering rate spinner may use.<br>"
+                + "Default 1 Hz. Absolute floor is 0.1 Hz (one frame every 10 s).");
+        minFpsSpinner.addChangeListener(new ChangeListener() {
+            @Override
+            public void stateChanged(ChangeEvent e) {
+                if (updatingUi) {
+                    return;
+                }
+                float minHz = ((Number) minFpsSpinner.getValue()).floatValue();
+                viewer.setMinRenderingRateHz(minHz);
+                applyDesiredFpsSpinnerMinimum(viewer.getMinRenderingRateHz());
+                updatingUi = true;
+                try {
+                    desiredFpsSpinner.setValue(Double.valueOf(hzToSpinner(viewer.getDesiredFrameRate())));
+                } finally {
+                    updatingUi = false;
+                }
+            }
+        });
+        p.add(minFpsSpinner, gbcField(y++));
 
         adaptiveRenderSkippingCB = new JCheckBox("Adaptive render skipping");
         adaptiveRenderSkippingCB.setToolTipText("Skip packets live, or every (skip+1)th AEDAT-4 event in forward playback, when rendering cannot keep up; recording/Save As unaffected");
@@ -1926,6 +1960,49 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
+    /**
+     * Round a float Hz value to two decimals so spinner bounds such as 0.1 Hz
+     * match typed input. {@code (double) 0.1f} is slightly above 0.1.
+     */
+    static double hzToSpinner(float hz) {
+        return Math.round(hz * 100.0) / 100.0;
+    }
+
+    /**
+     * Double model that keeps editor commits as {@link Double}. Swing's
+     * {@link DecimalFormat} parses {@code "1"} as {@link Long}, after which
+     * {@link SpinnerNumberModel} cannot step by 0.1 against Double min/max.
+     */
+    static SpinnerNumberModel hzSpinnerModel(double value, double min, double max, double step) {
+        return new SpinnerNumberModel(Double.valueOf(value), Double.valueOf(min),
+                Double.valueOf(max), Double.valueOf(step)) {
+            @Override
+            public void setValue(Object value) {
+                if (!(value instanceof Number)) {
+                    throw new IllegalArgumentException("illegal value: " + value);
+                }
+                super.setValue(Double.valueOf(((Number) value).doubleValue()));
+            }
+        };
+    }
+
+    private static void configureHzSpinner(JSpinner spinner) {
+        JSpinner.NumberEditor editor = new JSpinner.NumberEditor(spinner, "0.0#");
+        DecimalFormat format = editor.getFormat();
+        format.setDecimalFormatSymbols(DecimalFormatSymbols.getInstance(Locale.US));
+        spinner.setEditor(editor);
+    }
+
+    private void applyDesiredFpsSpinnerMinimum(float minFps) {
+        SpinnerNumberModel model = (SpinnerNumberModel) desiredFpsSpinner.getModel();
+        double min = hzToSpinner(minFps);
+        model.setMinimum(Double.valueOf(min));
+        Number current = (Number) desiredFpsSpinner.getValue();
+        if ((current != null) && (current.doubleValue() < min)) {
+            desiredFpsSpinner.setValue(Double.valueOf(min));
+        }
+    }
+
     private void refreshFromViewer() {
         updatingUi = true;
         try {
@@ -1969,7 +2046,11 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
 
             activeRenderingCB.setSelected(viewer.isActiveRenderingEnabled());
             renderBlankFramesCB.setSelected(viewer.isRenderBlankFramesEnabled());
-            desiredFpsSpinner.setValue(Math.max(1, viewer.getFrameRater().getDesiredFPS()));
+            float minFps = viewer.getMinRenderingRateHz();
+            minFpsSpinner.setValue(Double.valueOf(hzToSpinner(minFps)));
+            applyDesiredFpsSpinnerMinimum(minFps);
+            desiredFpsSpinner.setValue(Double.valueOf(hzToSpinner(
+                    Math.max(minFps, viewer.getFrameRater().getDesiredFPS()))));
 
             AEChipRenderer renderer = getRenderer();
             if (renderer != null) {

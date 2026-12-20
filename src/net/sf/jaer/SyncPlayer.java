@@ -1629,14 +1629,14 @@ public class SyncPlayer extends AbstractAEPlayer implements PropertyChangeListen
      * slices painted at different wall-clock rates. Share the slowest target.
      */
     void equalizeDesiredFrameRate(List<AEViewer> group) {
-        int minFps = Integer.MAX_VALUE;
+        float minFps = Float.POSITIVE_INFINITY;
         for (AEViewer v : group) {
-            int fps = v.getDesiredFrameRate();
-            if (fps > 0 && fps < minFps) {
+            float fps = v.getDesiredFrameRate();
+            if (fps > 0f && fps < minFps) {
                 minFps = fps;
             }
         }
-        if (minFps == Integer.MAX_VALUE || minFps < 1) {
+        if (!Float.isFinite(minFps) || minFps <= 0f) {
             return;
         }
         outer.setDesiredFrameRateForSyncedPlayback(minFps);
