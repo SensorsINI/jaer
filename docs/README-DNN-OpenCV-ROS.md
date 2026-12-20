@@ -3,7 +3,7 @@
 This is the user guide for **File → Remote** and for reading jAER recordings in Python.
 In-app **Show Help** on each Remote dialog has filter-specific knobs and protocol details.
 
-jAER does not load TensorFlow or PyTorch. A Python (or OpenCV / ROS) process consumes what jAER publishes.
+jAER can be used as a live or recorded-data server for downstream applications. I.e. you can leave jAER running, and jAER outputs for your downstream application.jAER does not load TensorFlow or PyTorch. A Python (or OpenCV / ROS) process consumes what jAER publishes. 
 
 ---
 
@@ -12,7 +12,7 @@ jAER does not load TensorFlow or PyTorch. A Python (or OpenCV / ROS) process con
 | You want | Open | Consumer |
 |----------|------|----------|
 | A **webcam-like** stream for OpenCV, YOLO, Zoom, Meet | [OpenCV live camera](#opencv-live-camera) | `cv2.VideoCapture` or a Linux v4l2 device |
-| **Lowest-latency events or frames** into a local DNN | [DNN shared memory](#dnn-shared-memory) | Python `mmap` + localhost TCP |
+| **Lowest-latency events or frames** into a local DNN | [DNN shared memory](#dnn-shared-memory) | Python `mmap` + localhost TCP. **See also [`pyjaer`](/pyjaer/README.md)** |
 | Frames on a **robot** or in **Foxglove** | [ROS2 and Foxglove](#ros2-and-foxglove) | `ros2 topic` or Foxglove Studio |
 | **Train / evaluate offline** on recordings | [Python dataloaders](#python-dataloaders) | `aedat`, `h5py`, or CSV |
 
@@ -59,7 +59,7 @@ Browser preview: <http://127.0.0.1:8090/> · still: `/snapshot.jpg`.
 
 ## DNN shared memory
 
-**File → Remote → DNN shared memory output…**
+**File → Remote → DNN shared memory output…**. This is the output filter used by  [`pyjaer`](/pyjaer/README.md).
 
 jAER writes a **memory-mapped file** and a localhost **TCP JSON-lines** control channel (`HELLO` on connect, `FRAME_READY` per buffer). Two DVS payload modes share one path. DAVIS APS frames use a second file and port and do not switch `outputMode` off.
 
