@@ -692,6 +692,9 @@ public class OpenCVOutput extends EventFilter2D {
     }
 
     private synchronized void startSinks() {
+        if (chip != null && chip.isPreviewHeadless()) {
+            return;
+        }
         if (publishV4l2 && outputSize.isNative() && SwingUtilities.isEventDispatchThread()) {
             if (!offerStandardSizeForV4l2()) {
                 publishV4l2 = false;

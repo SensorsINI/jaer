@@ -152,6 +152,15 @@ public class Chip extends Observable {
     private RemoteControl remoteControl;
 
     /**
+     * True while a file-preview or Save As thread is constructing a chip that
+     * must not open sockets. The constructed chip keeps {@link #previewHeadless}.
+     */
+    private static final ThreadLocal<Boolean> PREVIEW_HEADLESS_CONSTRUCTION = new ThreadLocal<>();
+
+    /** Set at construction. Preview chips must not bind remote-control or output ports. */
+    private final boolean previewHeadless;
+
+    /**
      * This built in Logger should be used for logging, e.g. via log.info or
      * log.warn
      *
@@ -204,7 +213,11 @@ public class Chip extends Observable {
             log.fine(result.message());
         }
 
-        if (RemoteControl.isEnabledPref()) {
+        previewHeadless = isPreviewHeadlessConstruction();
+        if (previewHeadless) {
+            remoteControl = null;
+            log.fine("RemoteControl skipped for preview headless " + this);
+        } else if (RemoteControl.isEnabledPref()) {
             try {
                 remoteControl = new RemoteControl(RemoteControl.getChipPortPref());
                 RemoteControlDiscovery.register(remoteControl, "chip", getClass().getSimpleName());
@@ -522,6 +535,27 @@ public class Chip extends Observable {
      */
     public void setRemoteControl(RemoteControl remoteControl) {
         this.remoteControl = remoteControl;
+    }
+
+    /** Marks chips constructed on this thread as file-preview / Save As headless. */
+    public static void beginPreviewHeadlessConstruction() {
+        PREVIEW_HEADLESS_CONSTRUCTION.set(Boolean.TRUE);
+    }
+
+    public static void endPreviewHeadlessConstruction() {
+        PREVIEW_HEADLESS_CONSTRUCTION.remove();
+    }
+
+    public static boolean isPreviewHeadlessConstruction() {
+        return Boolean.TRUE.equals(PREVIEW_HEADLESS_CONSTRUCTION.get());
+    }
+
+    /**
+     * True when this chip was built for file preview or Save As. Those chips
+     * share the process with the live viewer and must not bind its ports.
+     */
+    public boolean isPreviewHeadless() {
+        return previewHeadless;
     }
 
     /**

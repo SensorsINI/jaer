@@ -205,12 +205,23 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
         if (enableButton.isSelected() != on) {
             enableButton.setSelected(on);
         }
-        if (on) {
+        if (on && !filter.isPublisherRunning()) {
+            String err = filter.getLastError();
+            enableButton.setText(err == null || err.isEmpty()
+                    ? "Enabled, but not publishing. Click to stop"
+                    : "Not publishing: " + err);
+            enableButton.setBackground(Color.ORANGE);
+            enableButton.setToolTipText(err);
+        } else if (on) {
             enableButton.setText("Streaming DNN shared memory output. Click to stop");
             enableButton.setBackground(Color.GREEN);
+            enableButton.setToolTipText(
+                    "Start or stop publishing. Enabled status is shown as an overlay on the chip view.");
         } else {
             enableButton.setText("Stopped. Click to start DNN shared memory output");
             enableButton.setBackground(Color.RED);
+            enableButton.setToolTipText(
+                    "Start or stop publishing. Enabled status is shown as an overlay on the chip view.");
         }
         enableButton.setForeground(Color.BLACK);
         enableButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, enableButton.getPreferredSize().height + 8));

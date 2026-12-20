@@ -233,19 +233,24 @@ public class AEChip extends Chip2D {
         filterChain.contructPreferredFilters();
         StartupProfiler.mark("AEChip after contructPreferredFilters");
         ROSOutput.ensurePresent(this);
-        ROSOutput ros = ROSOutput.find(this);
-        if (ros != null) {
-            ros.setPreferredEnabledState();
-        }
         DNNOutputViaSharedMemory.ensurePresent(this);
-        DNNOutputViaSharedMemory dnn = DNNOutputViaSharedMemory.find(this);
-        if (dnn != null) {
-            dnn.setPreferredEnabledState();
-        }
         OpenCVOutput.ensurePresent(this);
-        OpenCVOutput opencv = OpenCVOutput.find(this);
-        if (opencv != null) {
-            opencv.setPreferredEnabledState();
+        // File preview and Save As share this process with the live viewer.
+        // Restoring the saved enabled state would bind the live DNN / ROS /
+        // OpenCV ports and leave playback with Address already in use.
+        if (!isPreviewHeadless()) {
+            ROSOutput ros = ROSOutput.find(this);
+            if (ros != null) {
+                ros.setPreferredEnabledState();
+            }
+            DNNOutputViaSharedMemory dnn = DNNOutputViaSharedMemory.find(this);
+            if (dnn != null) {
+                dnn.setPreferredEnabledState();
+            }
+            OpenCVOutput opencv = OpenCVOutput.find(this);
+            if (opencv != null) {
+                opencv.setPreferredEnabledState();
+            }
         }
         Steadicam.ensurePresent(this);
         StartupProfiler.mark("AEChip ctor end");

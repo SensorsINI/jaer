@@ -293,6 +293,9 @@ public class ROSOutput extends EventFilter2D {
     }
 
     private synchronized void startSinks() {
+        if (chip != null && chip.isPreviewHeadless()) {
+            return;
+        }
         startPublishThread();
         List<String> topics = currentTopics();
         if (publishRos2) {

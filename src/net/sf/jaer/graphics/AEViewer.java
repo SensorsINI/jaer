@@ -14735,6 +14735,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         if (on) {
             dnn.setOutputMode(mode);
             dnn.setFilterEnabled(true);
+            if (!dnn.isPublisherRunning()) {
+                String err = dnn.getLastError();
+                return RemoteResult.fail(err == null || err.isEmpty()
+                        ? "DNN shared memory publisher did not start" : err);
+            }
         } else {
             dnn.setPublishAps(false);
             dnn.setFilterEnabled(false);
@@ -14760,6 +14765,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         dnn.setPublishAps(on);
         if (on && !dnn.isFilterEnabled()) {
             dnn.setFilterEnabled(true);
+        }
+        if (on && !dnn.isApsPublisherRunning()) {
+            String err = dnn.getLastError();
+            return RemoteResult.fail(err == null || err.isEmpty()
+                    ? "DNN APS shared memory publisher did not start" : err);
         }
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("enabled", Boolean.valueOf(dnn.isFilterEnabled()));
@@ -17236,7 +17246,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             return;
         }
         DNNOutputViaSharedMemory f = DNNOutputViaSharedMemory.find(getChip());
-        boolean streaming = f != null && f.isFilterEnabled();
+        boolean streaming = f != null && f.isFilterEnabled() && f.isPublisherRunning();
         dnnSharedMemoryMenuItem.setText(streaming
                 ? "DNN shared memory output (streaming)..."
                 : "DNN shared memory output (stopped)...");

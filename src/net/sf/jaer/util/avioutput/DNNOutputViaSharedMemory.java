@@ -21,17 +21,24 @@ import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.awt.GraphicsEnvironment;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 
+import javax.swing.JOptionPane;
+import javax.swing.SwingUtilities;
+
 import net.sf.jaer.Description;
 import net.sf.jaer.DevelopmentStatus;
 import net.sf.jaer.Help;
 import net.sf.jaer.chip.AEChip;
+import net.sf.jaer.graphics.AEViewer;
+import net.sf.jaer.util.LocalPortOwner;
 import net.sf.jaer.event.ApsDvsEvent;
 import net.sf.jaer.event.BasicEvent;
 import net.sf.jaer.event.EventPacket;
@@ -206,6 +213,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     public static final int DEFAULT_CONTROL_PORT_APS = 14102;
     public static final int DEFAULT_MAX_EVENTS = 100000;
     public static final byte[] MAGIC = new byte[]{'J', 'A', 'E', 'R'};
+
+    /** Ports this process is listening on, so a failed bind can name the chip. */
+    private static final ConcurrentHashMap<Integer, String> BOUND_PORTS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, Long> LAST_PORT_WARNING_MS = new ConcurrentHashMap<>();
+    private static final long PORT_WARNING_GAP_MS = 15_000L;
 
     public static final String GROUP_OUTPUT = "1. Output";
     public static final String GROUP_EVENTS = "2. Event windows (FireNet)";
@@ -698,7 +710,13 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         if (publisherRunning.get()) {
             return;
         }
+        if (skipPreviewPublish()) {
+            return;
+        }
         try {
+            // Bind before mapping. A failed bind must not rewrite or delete the
+            // mmap file that the process already holding the port is using.
+            startControlServer();
             if (outputMode == OutputMode.EventWindows) {
                 int target = targetEventsPerWindow();
                 int cap = Math.max(maxEvents, target);
@@ -708,7 +726,6 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             } else {
                 remapU8(getOutputImageWidth(), getOutputImageHeight());
             }
-            startControlServer();
             publisherRunning.set(true);
             lastError = null;
             if (outputMode == OutputMode.EventWindows) {
@@ -719,9 +736,9 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                         mmapPath, controlPort, getOutputImageWidth(), getOutputImageHeight()));
             }
         } catch (IOException e) {
-            lastError = e.toString();
-            log.warning("could not start shared-memory publisher: " + e);
-            stopPublisher();
+            stopControlServer();
+            unmap(false);
+            notePortBindFailure("DNN shared memory", controlPort, e);
         }
     }
 
@@ -964,6 +981,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         ss.setReuseAddress(true);
         ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), controlPort), 8);
         serverSocket = ss;
+        notePortBound(controlPort, "DVS");
         acceptThread = new Thread(this::acceptLoop, "DNNOutputViaSharedMemory-accept");
         acceptThread.setDaemon(true);
         notifyThread = new Thread(this::notifyLoop, "DNNOutputViaSharedMemory-notify");
@@ -977,6 +995,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         ServerSocket ss = serverSocket;
         serverSocket = null;
         if (ss != null) {
+            notePortReleased(controlPort);
             try {
                 ss.close();
             } catch (IOException e) {
@@ -1150,21 +1169,24 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         if (apsPublisherRunning.get()) {
             return;
         }
+        if (skipPreviewPublish()) {
+            return;
+        }
         try {
+            startApsControlServer();
             int width = chipWidth();
             int height = chipHeight();
             if (width > 1 && height > 1) {
                 remapAps(width, height);
             }
-            startApsControlServer();
             apsPublisherRunning.set(true);
             lastError = null;
             log.info(String.format("DNNOutputViaSharedMemory APS mmap=%s  TCP=127.0.0.1:%d",
                     apsMmapPath, apsControlPort));
         } catch (IOException e) {
-            lastError = e.toString();
-            log.warning("could not start APS shared-memory publisher: " + e);
-            stopApsPublisher();
+            stopApsControlServer();
+            unmapAps(false);
+            notePortBindFailure("DNN APS shared memory", apsControlPort, e);
         }
     }
 
@@ -1305,6 +1327,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         ss.setReuseAddress(true);
         ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), apsControlPort), 8);
         apsServerSocket = ss;
+        notePortBound(apsControlPort, "APS");
         apsAcceptThread = new Thread(this::apsAcceptLoop, "DNNOutputViaSharedMemory-aps-accept");
         apsAcceptThread.setDaemon(true);
         apsNotifyThread = new Thread(this::apsNotifyLoop, "DNNOutputViaSharedMemory-aps-notify");
@@ -1318,6 +1341,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         ServerSocket ss = apsServerSocket;
         apsServerSocket = null;
         if (ss != null) {
+            notePortReleased(apsControlPort);
             try {
                 ss.close();
             } catch (IOException e) {
@@ -1534,8 +1558,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             try {
                 startControlServer();
             } catch (IOException e) {
-                lastError = e.toString();
-                log.warning("could not bind control server on 127.0.0.1:" + this.controlPort + ": " + e);
+                notePortBindFailure("DNN shared memory", this.controlPort, e);
             }
         }
     }
@@ -1669,8 +1692,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             try {
                 startApsControlServer();
             } catch (IOException e) {
-                lastError = e.toString();
-                log.warning("could not bind APS control server on 127.0.0.1:" + this.apsControlPort + ": " + e);
+                notePortBindFailure("DNN APS shared memory", this.apsControlPort, e);
             }
         }
     }
@@ -1684,5 +1706,96 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         this.apsFlipY = apsFlipY;
         putBoolean("apsFlipY", apsFlipY);
         getSupport().firePropertyChange("apsFlipY", old, apsFlipY);
+    }
+
+    public boolean isPublisherRunning() {
+        return publisherRunning.get();
+    }
+
+    public boolean isApsPublisherRunning() {
+        return apsPublisherRunning.get();
+    }
+
+    public String getLastError() {
+        return lastError;
+    }
+
+    private boolean skipPreviewPublish() {
+        if (chip == null || !chip.isPreviewHeadless()) {
+            return false;
+        }
+        lastError = "file preview does not publish DNN shared memory";
+        log.fine(lastError + " for " + chip.getClass().getSimpleName());
+        return true;
+    }
+
+    private void notePortBound(int port, String role) {
+        String chipName = chip == null ? "chip" : chip.getClass().getSimpleName();
+        String preview = chip != null && chip.isPreviewHeadless() ? " file preview" : "";
+        BOUND_PORTS.put(port, chipName + preview + " " + role);
+    }
+
+    private void notePortReleased(int port) {
+        BOUND_PORTS.remove(port);
+    }
+
+    private void notePortBindFailure(String what, int port, IOException e) {
+        String owner = describePortOwner(port);
+        lastError = e.toString() + (owner.isEmpty() ? "" : "; " + owner);
+        log.warning("could not start " + what + " publisher on 127.0.0.1:" + port + ": " + lastError);
+        warnPortBindFailed(what, port, owner, e);
+    }
+
+    static String describePortOwner(int port) {
+        String inProcess = BOUND_PORTS.get(port);
+        LocalPortOwner.Owner os = LocalPortOwner.findTcpListener(port);
+        StringBuilder sb = new StringBuilder();
+        if (inProcess != null) {
+            sb.append("held in this jAER by ").append(inProcess);
+        }
+        if (os.found()) {
+            if (sb.length() > 0) {
+                sb.append("; ");
+            }
+            sb.append(os.detail);
+        } else if (sb.length() == 0 && os.detail != null && !os.detail.isEmpty()) {
+            sb.append(os.detail);
+        }
+        return sb.toString();
+    }
+
+    private void warnPortBindFailed(String what, int port, String owner, IOException e) {
+        if (chip == null || chip.getAeViewer() == null || GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long previous = LAST_PORT_WARNING_MS.put(port, now);
+        if (previous != null && now - previous < PORT_WARNING_GAP_MS) {
+            return;
+        }
+        AEViewer viewer = chip.getAeViewer();
+        String ownerHtml = owner == null || owner.isEmpty()
+                ? "The process holding that port could not be identified."
+                : escapeHtml(owner);
+        String html = "<html>" + escapeHtml(what) + " could not bind <code>127.0.0.1:" + port
+                + "</code>.<br>" + escapeHtml(e.toString())
+                + "<br><br>" + ownerHtml
+                + "<br><br>Python and other consumers will not receive frames until that port is free."
+                + "<br>File preview must not hold these ports. Close the other program, or stop"
+                + " DNN shared memory in the other jAER window.</html>";
+        Runnable show = () -> JOptionPane.showMessageDialog(viewer, html,
+                "DNN shared memory port in use", JOptionPane.WARNING_MESSAGE);
+        if (SwingUtilities.isEventDispatchThread()) {
+            show.run();
+        } else {
+            SwingUtilities.invokeLater(show);
+        }
+    }
+
+    private static String escapeHtml(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 }

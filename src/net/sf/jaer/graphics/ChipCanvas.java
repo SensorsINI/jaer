@@ -248,10 +248,12 @@ public class ChipCanvas implements GLEventListener, Observer {
 
     public static void beginPreviewHeadless() {
         PREVIEW_HEADLESS.set(Boolean.TRUE);
+        Chip2D.beginPreviewHeadlessConstruction();
     }
 
     public static void endPreviewHeadless() {
         PREVIEW_HEADLESS.remove();
+        Chip2D.endPreviewHeadlessConstruction();
     }
 
     public static boolean isPreviewHeadless() {
