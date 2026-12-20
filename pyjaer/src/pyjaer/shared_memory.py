@@ -155,17 +155,46 @@ def read_mmap(path: str | Path, buffer_index: int | None = None, retries: int = 
             mapped.close()
 
 
-def _read_once(mapped: mmap.mmap, buffer_index: int | None) -> bytes:
+def _slot_layout(mapped: mmap.mmap) -> tuple[int, int]:
+    """Return ``(slot_size, num_buffers)`` from the file size and slot-0 header."""
     size = mapped.size()
-    if size < HEADER_BYTES * 2 or size % 2 != 0:
-        raise ValueError("mmap is not a double buffer")
-    slot_size = size // 2
+    if size < HEADER_BYTES:
+        raise ValueError("mmap is shorter than a header")
+    if mapped[:4] != MAGIC:
+        if size % 2 != 0 or size < HEADER_BYTES * 2:
+            raise ValueError("mmap is not a shared-memory file")
+        return size // 2, 2
+    dtype = struct.unpack_from("<H", mapped, 26)[0]
+    width = struct.unpack_from("<I", mapped, 12)[0]
+    height = struct.unpack_from("<I", mapped, 16)[0]
+    if dtype == DTYPE_U8:
+        slot_size = HEADER_BYTES + width * height
+    elif dtype == DTYPE_U16:
+        slot_size = HEADER_BYTES + width * height * 2
+    elif dtype == DTYPE_EVENT:
+        max_events = struct.unpack_from("<I", mapped, 36)[0]
+        slot_size = HEADER_BYTES + max_events * EVENT_BYTES
+    else:
+        raise ValueError(f"unknown mmap dtype {dtype}")
+    if slot_size <= 0 or size % slot_size != 0:
+        if size % 2 == 0:
+            return size // 2, 2
+        raise ValueError("mmap size does not match the slot header")
+    return slot_size, size // slot_size
+
+
+def _read_once(mapped: mmap.mmap, buffer_index: int | None) -> bytes:
+    slot_size, num_buffers = _slot_layout(mapped)
     if buffer_index is None:
-        seq0 = struct.unpack_from("<I", mapped, 8)[0]
-        seq1 = struct.unpack_from("<I", mapped, slot_size + 8)[0]
-        buffer_index = 0 if seq0 >= seq1 else 1
-    if buffer_index not in (0, 1):
-        raise ValueError("buffer_index must be 0 or 1")
+        best_seq = -1
+        buffer_index = 0
+        for index in range(num_buffers):
+            seq = struct.unpack_from("<I", mapped, index * slot_size + 8)[0]
+            if seq >= best_seq:
+                best_seq = seq
+                buffer_index = index
+    if buffer_index < 0 or buffer_index >= num_buffers:
+        raise ValueError(f"buffer_index must be 0..{num_buffers - 1}")
     base = buffer_index * slot_size
     seq_a = struct.unpack_from("<I", mapped, base + 8)[0]
     blob = bytes(mapped[base : base + slot_size])
@@ -173,6 +202,37 @@ def _read_once(mapped: mmap.mmap, buffer_index: int | None) -> bytes:
     if seq_a != seq_b or blob[:4] != MAGIC:
         raise ValueError("slot changed while it was read")
     return blob
+
+
+def _oldest_unread(mapped: mmap.mmap, last: int | None) -> tuple[bytes, int] | None:
+    """Oldest published slot newer than ``last``. Newest slot when ``last`` is None.
+
+    A publisher that starts its sequence over (every remaining seq is smaller
+    than ``last``) counts as new, and the oldest of those slots is returned.
+    """
+    slot_size, num_buffers = _slot_layout(mapped)
+    valid: list[tuple[int, bytes]] = []
+    for index in range(num_buffers):
+        base = index * slot_size
+        seq_a = struct.unpack_from("<I", mapped, base + 8)[0]
+        blob = bytes(mapped[base : base + slot_size])
+        seq_b = struct.unpack_from("<I", mapped, base + 8)[0]
+        if seq_a != seq_b or blob[:4] != MAGIC or seq_a == 0:
+            continue
+        valid.append((seq_a, blob))
+    if not valid:
+        return None
+    if last is None:
+        seq, blob = max(valid, key=lambda item: item[0])
+        return blob, seq
+    newer = [(seq, blob) for seq, blob in valid if seq > last]
+    if newer:
+        seq, blob = min(newer, key=lambda item: item[0])
+        return blob, seq
+    if max(seq for seq, _blob in valid) < last:
+        seq, blob = min(valid, key=lambda item: item[0])
+        return blob, seq
+    return None
 
 
 def wait_frame_ready(host: str, port: int, timeout: float) -> dict | None:
@@ -257,13 +317,13 @@ def read_event_frame_mmap(
 _delivered_seq: dict[str, int] = {}
 
 
-def _read_newest_blob(path: Path) -> bytes | None:
-    """Newest valid slot, or None when the file is missing or mid-write."""
+def _read_next_blob(path: Path, last: int | None) -> tuple[bytes, int] | None:
+    """Next unread slot, or None when the file is missing or mid-write."""
     try:
         with path.open("rb") as handle:
             mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
             try:
-                return _read_once(mapped, None)
+                return _oldest_unread(mapped, last)
             finally:
                 mapped.close()
     except (OSError, ValueError):
@@ -273,23 +333,24 @@ def _read_newest_blob(path: Path) -> bytes | None:
 def _wait_for_new_blob(
     path: str | Path, tcp_port: int, timeout: float, host: str, what: str
 ) -> tuple[bytes, int, str]:
-    """Newest slot with a ``seq`` different from the last blob returned for this path.
+    """Oldest unread slot for this path.
 
     Returns ``(blob, seq, path key)``. The caller records ``seq`` after a
-    successful decode. A publisher restart counts as new, because the newest
-    seq moved backwards. Raises TimeoutError when no such slot appears within
-    ``timeout`` seconds.
+    successful decode. The first call returns the newest slot already in the
+    file. Later calls return the oldest slot whose ``seq`` is still greater
+    than the last one handed back, so a burst of DVS frames is not skipped.
+    A publisher restart (every remaining seq is smaller) counts as new.
+    Raises TimeoutError when no such slot appears within ``timeout`` seconds.
     """
     file_path = Path(path)
     key = str(file_path.resolve())
     last = _delivered_seq.get(key)
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
-        blob = _read_newest_blob(file_path)
-        if blob is not None:
-            seq = struct.unpack_from("<I", blob, 8)[0]
-            if last is None or seq != last:
-                return blob, seq, key
+        found = _read_next_blob(file_path, last)
+        if found is not None:
+            blob, seq = found
+            return blob, seq, key
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break

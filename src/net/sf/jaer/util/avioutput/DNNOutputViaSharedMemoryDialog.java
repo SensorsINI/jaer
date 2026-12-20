@@ -94,11 +94,18 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
             filter.setShowOutput(showOutputButton.isSelected());
             syncShowOutputButton();
         });
-        showOutputSync = evt -> SwingUtilities.invokeLater(this::syncShowOutputButton);
+        showOutputSync = evt -> {
+            if (SwingUtilities.isEventDispatchThread()) {
+                syncShowOutputButton();
+            } else {
+                SwingUtilities.invokeLater(this::syncShowOutputButton);
+            }
+        };
         syncShowOutputButton();
         filter.getSupport().addPropertyChangeListener("showOutput", showOutputSync);
         filter.getSupport().addPropertyChangeListener("showFrames", showOutputSync);
         filter.getSupport().addPropertyChangeListener("outputMode", showOutputSync);
+        filter.getSupport().addPropertyChangeListener("doToggleOffShowOutput", showOutputSync);
 
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
@@ -107,6 +114,7 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
                 filter.getSupport().removePropertyChangeListener("showOutput", showOutputSync);
                 filter.getSupport().removePropertyChangeListener("showFrames", showOutputSync);
                 filter.getSupport().removePropertyChangeListener("outputMode", showOutputSync);
+                filter.getSupport().removePropertyChangeListener("doToggleOffShowOutput", showOutputSync);
             }
         });
 

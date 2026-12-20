@@ -440,7 +440,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         helpMenu = new javax.swing.JMenu();
         jaerFilterHelpMI = new javax.swing.JMenuItem();
 
-        setDefaultCloseOperation(javax.swing.WindowConstants.DISPOSE_ON_CLOSE);
+        setDefaultCloseOperation(javax.swing.WindowConstants.HIDE_ON_CLOSE);
         setTitle("FilterControl");
         addComponentListener(new java.awt.event.ComponentAdapter() {
             public void componentMoved(java.awt.event.ComponentEvent evt) {
@@ -1010,7 +1010,8 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
 	}//GEN-LAST:event_formComponentMoved
 
 	private void formWindowClosed(java.awt.event.WindowEvent evt) {//GEN-FIRST:event_formWindowClosed
-            filterChain.cleanup();
+            // Chip switch / viewer exit dispose this frame and clean up the chain
+            // from AEChip / AEViewer. Closing the Filters window only hides it.
 	}//GEN-LAST:event_formWindowClosed
 
 	private void updateIntervalFieldActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_updateIntervalFieldActionPerformed

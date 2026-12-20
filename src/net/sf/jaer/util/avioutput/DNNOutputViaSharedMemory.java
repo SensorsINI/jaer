@@ -23,9 +23,9 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 
 import net.sf.jaer.Description;
@@ -107,7 +107,9 @@ Windows: <code>%TEMP%\\jaer\\jaer_dvs_frames.mmap</code>.</p>
 the training set (OpenCV / top-left origin). Default is off (jAER lower-left).</p>
 <p>Pixels are rectified event counts clipped at <code>dvsGrayScale</code> and
 scaled to 0–255 (same as dextra-roshambo-python <code>producer.py</code>), not
-the 3-sigma display pixmap. Each slot is little-endian. Slot size =
+the 3-sigma display pixmap. Every completed histogram is published.
+A slow consumer misses overwritten slots. Each slot is little-endian.
+The file holds 32 slots. Slot size =
 64 + width&times;height bytes. Magic <code>JAER</code>, <code>channels=1</code>,
 <code>dtype=U8</code>. Byte at <code>(x, y)</code> is at
 <code>offset = 64 + y * width + x</code>.
@@ -169,12 +171,14 @@ from that frame's min and max), and <code>timestamp_us</code> (frame end).
 (<code>image</code> uint8, plus start and end timestamps), not this picture.</p>
 <hr>
 <h3>Protocol (shared)</h3>
-<p>EventCountFrames and EventWindows share one <b>double-buffered mmap</b> and one
-localhost <b>TCP control channel</b>. APS frames use a second file and a second
-port. Both speak JSON lines on <code>127.0.0.1</code>: <code>HELLO</code> on
-connect, <code>FRAME_READY</code> per buffer. If TCP is unused, the consumer can
-poll slot headers for a new sequence number. The APS <code>FRAME_READY</code>
-sets <code>dtype</code> to <code>U16</code>.</p>
+<p>EventCountFrames and EventWindows share one mmap and one localhost
+<b>TCP control channel</b>. EventCountFrames uses a 32-slot ring so every
+histogram is published. EventWindows and APS stay double-buffered. APS frames
+use a second file and a second port. Both speak JSON lines on
+<code>127.0.0.1</code>: <code>HELLO</code> on connect, one <code>FRAME_READY</code>
+per published frame. The consumer reads the next unread <code>seq</code> as
+quickly as it can. The APS <code>FRAME_READY</code> sets <code>dtype</code> to
+<code>U16</code>.</p>
 <p>jAER does not load TensorFlow or PyTorch; CNN weights stay in the Python project.</p>
 </body>
 </html>
@@ -185,6 +189,13 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     public static final int PROTOCOL_VERSION = 1;
     public static final int HEADER_BYTES = 64;
     public static final int NUM_BUFFERS = 2;
+    /**
+     * Event-count frames use a deeper ring so every histogram from one AEViewer
+     * packet can sit in shared memory until the consumer reads it. A slow
+     * consumer still drops the oldest slots; offline replay comes later.
+     */
+    public static final int NUM_BUFFERS_FRAMES = 32;
+    private static final int NOTIFY_QUEUE_LIMIT = 256;
     public static final int EVENT_BYTES = 16;
     public static final int DTYPE_U8 = 1;
     public static final int DTYPE_EVENT = 2;
@@ -260,7 +271,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private Thread notifyThread;
     private final CopyOnWriteArrayList<Socket> clients = new CopyOnWriteArrayList<>();
     private final AtomicBoolean publisherRunning = new AtomicBoolean(false);
-    private final AtomicReference<String> pendingNotify = new AtomicReference<>();
+    private final ConcurrentLinkedQueue<String> pendingNotify = new ConcurrentLinkedQueue<>();
     private final Object notifyLock = new Object();
     private volatile String lastError;
 
@@ -275,7 +286,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private Thread apsNotifyThread;
     private final CopyOnWriteArrayList<Socket> apsClients = new CopyOnWriteArrayList<>();
     private final AtomicBoolean apsPublisherRunning = new AtomicBoolean(false);
-    private final AtomicReference<String> apsPendingNotify = new AtomicReference<>();
+    private final ConcurrentLinkedQueue<String> apsPendingNotify = new ConcurrentLinkedQueue<>();
     private final Object apsNotifyLock = new Object();
 
     public DNNOutputViaSharedMemory(AEChip chip) {
@@ -305,6 +316,8 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         setPropertyTooltip(GROUP_FRAMES, "normalizeFrame", "3-sigma normalize (Roshambo default off)");
         setPropertyTooltip(GROUP_FRAMES, "showOutput",
                 "Show or hide the EventCountFrames DVS histogram window. EventWindows has no DVS frame preview");
+        setPropertyTooltip(GROUP_FRAMES, "renderAllDvsFrames",
+                "Paint every completed DVS histogram in the preview window. Off (default) draws only the last frame of each AEViewer packet");
         setPropertyTooltip(GROUP_CROPPING, "frameCutTop", "pixels to cut from the top of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutBottom", "pixels to cut from the bottom of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutLeft", "pixels to cut from the left of the original image before downsampling");
@@ -413,7 +426,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     public static int fileSizeU8(int width, int height) {
-        return NUM_BUFFERS * slotSizeU8(width, height);
+        return NUM_BUFFERS_FRAMES * slotSizeU8(width, height);
     }
 
     public static int slotSizeEvents(int maxEvents) {
@@ -714,6 +727,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     synchronized void stopPublisher() {
         publisherRunning.set(false);
+        pendingNotify.clear();
         stopControlServer();
         unmap(deleteMmapOnCleanup);
         resetEventWindow();
@@ -730,7 +744,8 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         mapFile(fileSizeU8(width, height), width, height, 0);
         writeEmptyU8Headers();
         if (mapped != null) {
-            log.info(String.format("mapped %s (%d bytes, 2 x %dx%d uint8)", mmapPath, fileSizeU8(width, height), width, height));
+            log.info(String.format("mapped %s (%d bytes, %d x %dx%d uint8)",
+                    mmapPath, fileSizeU8(width, height), NUM_BUFFERS_FRAMES, width, height));
         }
     }
 
@@ -775,7 +790,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         if (mapped == null) {
             return;
         }
-        for (int slot = 0; slot < NUM_BUFFERS; slot++) {
+        for (int slot = 0; slot < NUM_BUFFERS_FRAMES; slot++) {
             writeU8Header(slot, 0, mappedWidth, mappedHeight, 0, 0);
         }
         mapped.force();
@@ -836,8 +851,8 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         if (mapped == null) {
             return;
         }
-        int slot = (nextSeq & 1);
         int seq = nextSeq++;
+        int slot = seq % NUM_BUFFERS_FRAMES;
         int gray = Math.max(1, getDvsGrayScale());
         int n = width * height;
         int pixelBase = slot * slotSizeU8(width, height) + HEADER_BYTES;
@@ -934,7 +949,10 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     private void queueNotify(String json) {
-        pendingNotify.set(json);
+        pendingNotify.add(json);
+        while (pendingNotify.size() > NOTIFY_QUEUE_LIMIT) {
+            pendingNotify.poll();
+        }
         synchronized (notifyLock) {
             notifyLock.notifyAll();
         }
@@ -1023,17 +1041,18 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     private void notifyLoop() {
         while (!Thread.currentThread().isInterrupted()) {
-            String msg;
-            synchronized (notifyLock) {
-                msg = pendingNotify.getAndSet(null);
-                if (msg == null) {
-                    try {
-                        notifyLock.wait(200);
-                    } catch (InterruptedException e) {
-                        break;
+            String msg = pendingNotify.poll();
+            if (msg == null) {
+                synchronized (notifyLock) {
+                    if (pendingNotify.isEmpty()) {
+                        try {
+                            notifyLock.wait(200);
+                        } catch (InterruptedException e) {
+                            break;
+                        }
                     }
-                    continue;
                 }
+                continue;
             }
             broadcast(msg);
         }
@@ -1075,7 +1094,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         }
         return String.format(
                 "{\"type\":\"HELLO\",\"version\":%d,\"path\":\"%s\",\"width\":%d,\"height\":%d,\"header_bytes\":%d,\"num_buffers\":%d,\"channels\":1,\"dtype\":\"U8\"}",
-                PROTOCOL_VERSION, jsonEscape(mmapPath), getOutputImageWidth(), getOutputImageHeight(), HEADER_BYTES, NUM_BUFFERS);
+                PROTOCOL_VERSION, jsonEscape(mmapPath), getOutputImageWidth(), getOutputImageHeight(), HEADER_BYTES, NUM_BUFFERS_FRAMES);
     }
 
     private static String jsonEscape(String s) {
@@ -1151,6 +1170,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     synchronized void stopApsPublisher() {
         apsPublisherRunning.set(false);
+        apsPendingNotify.clear();
         stopApsControlServer();
         unmapAps(deleteMmapOnCleanup);
     }
@@ -1270,7 +1290,10 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     private void queueApsNotify(String json) {
-        apsPendingNotify.set(json);
+        apsPendingNotify.add(json);
+        while (apsPendingNotify.size() > NOTIFY_QUEUE_LIMIT) {
+            apsPendingNotify.poll();
+        }
         synchronized (apsNotifyLock) {
             apsNotifyLock.notifyAll();
         }
@@ -1359,17 +1382,18 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     private void apsNotifyLoop() {
         while (!Thread.currentThread().isInterrupted()) {
-            String msg;
-            synchronized (apsNotifyLock) {
-                msg = apsPendingNotify.getAndSet(null);
-                if (msg == null) {
-                    try {
-                        apsNotifyLock.wait(200);
-                    } catch (InterruptedException e) {
-                        break;
+            String msg = apsPendingNotify.poll();
+            if (msg == null) {
+                synchronized (apsNotifyLock) {
+                    if (apsPendingNotify.isEmpty()) {
+                        try {
+                            apsNotifyLock.wait(200);
+                        } catch (InterruptedException e) {
+                            break;
+                        }
                     }
-                    continue;
                 }
+                continue;
             }
             Iterator<Socket> it = apsClients.iterator();
             while (it.hasNext()) {

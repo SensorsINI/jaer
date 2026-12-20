@@ -267,6 +267,42 @@ class MmapTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 read_next_event_frame(frames, tcp_port=9, timeout=0.05)
 
+    def test_event_frame_reads_each_ring_slot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ring.mmap"
+            path.write_bytes(_u8_ring([(1, 11)]))
+            first = read_next_event_frame(path, tcp_port=9, timeout=0.0)
+            self.assertEqual(int(first.image[0, 0]), 11)
+            path.write_bytes(_u8_ring([(1, 11), (2, 22), (3, 33), (4, 44)]))
+            got = [
+                int(read_next_event_frame(path, tcp_port=9, timeout=0.0).image[0, 0])
+                for _ in range(3)
+            ]
+            self.assertEqual(got, [22, 33, 44])
+            with self.assertRaises(TimeoutError):
+                read_next_event_frame(path, tcp_port=9, timeout=0.05)
+
+
+def _u8_ring(published: list[tuple[int, int]], num_slots: int = 4) -> bytes:
+    """U8 mmap with ``num_slots`` slots. Each item is ``(seq, pixel)``."""
+    width = 2
+    height = 2
+    slot_size = 64 + width * height
+    slots = [bytearray(slot_size) for _ in range(num_slots)]
+    for slot in slots:
+        slot[0:4] = b"JAER"
+        struct.pack_into("<I", slot, 12, width)
+        struct.pack_into("<I", slot, 16, height)
+        struct.pack_into("<H", slot, 24, 1)
+        struct.pack_into("<H", slot, 26, 1)
+    for seq, pixel in published:
+        slot = slots[seq % num_slots]
+        struct.pack_into("<I", slot, 8, seq)
+        struct.pack_into("<Q", slot, 28, seq * 10)
+        struct.pack_into("<Q", slot, 36, seq)
+        slot[64] = pixel
+    return b"".join(bytes(slot) for slot in slots)
+
 
 if __name__ == "__main__":
     unittest.main()

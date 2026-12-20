@@ -138,7 +138,7 @@ On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and
 
 `events()` returns the next raw window. It waits up to 2 seconds.
 
-`event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the next slot whose sequence number this process has not already handed back. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the frame already in the file. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
+`event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the oldest unread slot, the next sequence number this process has not already handed back. Event-count frames use a 32-slot ring, so a burst from one jAER packet is not skipped when the reader keeps up. A slow reader still misses slots that were overwritten. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the newest frame already in the file. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
 
 ## Examples
 

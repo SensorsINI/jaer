@@ -123,7 +123,7 @@ Not an `outputMode`. **publishAps** writes each grayscale `FramePacket` while Ev
 
 Slot layout matches the other modes: two slots, 64-byte little-endian header, magic `JAER`, `seq` written last. `dtype` is `U16` (3). The sample at `(x, y)` is a uint16 at `offset = 64 + (y * width + x) * 2`. **apsFlipY** defaults off. Full header fields: in-app **Show Help** on this filter.
 
-Byte layout of the EventCountFrames and EventWindows slots (double-buffered; `seq` is the publication fence): in-app **Show Help**.
+Byte layout of the EventCountFrames and EventWindows slots (`seq` is the publication fence): in-app **Show Help**. EventCountFrames is a 32-slot ring. Every completed histogram is published. The reader takes the oldest unread `seq`. A slow reader misses overwritten slots.
 
 ---
 

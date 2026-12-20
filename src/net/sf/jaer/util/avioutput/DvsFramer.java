@@ -97,8 +97,19 @@ abstract public class DvsFramer extends EventFilter2D {
     protected int startTimestamp = 0;
 
     private boolean showFrames = getBoolean("showFrames", false);
+    /**
+     * When false (default), the preview window draws only the last DVS frame
+     * completed in a packet. When true, every completed frame is painted.
+     */
+    private boolean renderAllDvsFrames = getBoolean("renderAllDvsFrames", false);
     private JFrame activationsFrame = null;
     private ImageDisplay imageDisplay;
+    private float[] pendingPreviewPixmap;
+    private int pendingPreviewWidth;
+    private int pendingPreviewHeight;
+    private boolean previewFlushScheduled;
+    /** True while code is disposing the preview; user close still clears showFrames. */
+    private boolean disposingShowFramesWindow;
     protected DvsFrame lastDvsFrame = null;
 
     /**
@@ -153,6 +164,8 @@ abstract public class DvsFramer extends EventFilter2D {
         }
         setPropertyTooltip("dvsEventsPerFrame", "Used with timeSliceMethod TimeInterval: number of DVS events accumulated to subsampled ROI to fill the frame");
         setPropertyTooltip("showFrames", "shows the fully exposed (accumulated with events) frames in a separate window");
+        setPropertyTooltip("renderAllDvsFrames",
+                "Paint every completed DVS frame in the preview window. Off (default) draws only the last frame of each packet so rendering stays cheap");
         setPropertyTooltip("dvsGrayScale", "sets the full scale value for the DVS frame rendering");
         setPropertyTooltip("rectifyPolarities", "whether DVS events have their polarity ignored.");
         setPropertyTooltip("doNotNormalize", "Supresses post-accumulation 3-sigma normalization so that gray levels are simply accumulated using +/-1/dvsGrayScale per event");
@@ -194,6 +207,7 @@ abstract public class DvsFramer extends EventFilter2D {
                 addEvent((PolarityEvent) e);
             }
         }
+        flushPendingPreviewFrame();
         return in;
     }
 
@@ -358,10 +372,17 @@ abstract public class DvsFramer extends EventFilter2D {
         activationsFrame.setPreferredSize(new Dimension(400, 400));
         activationsFrame.addWindowListener(new WindowAdapter() {
             @Override
+            public void windowClosing(WindowEvent e) {
+                if (!disposingShowFramesWindow && showFrames) {
+                    setShowFrames(false);
+                }
+            }
+
+            @Override
             public void windowClosed(WindowEvent e) {
                 activationsFrame = null;
                 imageDisplay = null;
-                if (showFrames) {
+                if (!disposingShowFramesWindow && showFrames) {
                     setShowFrames(false);
                 }
             }
@@ -614,10 +635,7 @@ abstract public class DvsFramer extends EventFilter2D {
                 normalizeFrame();
                 lastDvsFrame = this;
                 if (isShowFramesPreviewActive()) {
-                    final float[] pixmapCopy = Arrays.copyOf(pixmap, pixmap.length);
-                    final int w = width;
-                    final int h = height;
-                    SwingUtilities.invokeLater(() -> drawCopied(w, h, pixmapCopy));
+                    queuePreviewFrame(width, height, pixmap);
                 }
                 getSupport().firePropertyChange(EVENT_NEW_FRAME_AVAILABLE, null, this); // TODO check if duplicated event fired
                 processDvsFrame(this);
@@ -930,6 +948,78 @@ abstract public class DvsFramer extends EventFilter2D {
         return showFrames;
     }
 
+    public boolean isRenderAllDvsFrames() {
+        return renderAllDvsFrames;
+    }
+
+    public void setRenderAllDvsFrames(boolean renderAllDvsFrames) {
+        boolean old = this.renderAllDvsFrames;
+        this.renderAllDvsFrames = renderAllDvsFrames;
+        putBoolean("renderAllDvsFrames", renderAllDvsFrames);
+        getSupport().firePropertyChange("renderAllDvsFrames", old, renderAllDvsFrames);
+    }
+
+    /**
+     * Queue a preview paint. Default {@code renderAllDvsFrames=false} keeps only
+     * the latest pixmap so one packet produces one window update. When true,
+     * every completed frame is painted immediately so Swing does not coalesce
+     * them into the last image.
+     */
+    private void queuePreviewFrame(int width, int height, float[] pixmap) {
+        final float[] pixmapCopy = Arrays.copyOf(pixmap, pixmap.length);
+        if (renderAllDvsFrames) {
+            // paintImmediately so Swing/JOGL cannot coalesce this frame into the next.
+            // Do not invokeAndWait: filterPacket holds the filter lock, and the EDT
+            // may need that lock to render the chip view.
+            Runnable paint = () -> drawCopied(width, height, pixmapCopy, true);
+            if (SwingUtilities.isEventDispatchThread()) {
+                paint.run();
+            } else {
+                SwingUtilities.invokeLater(paint);
+            }
+            return;
+        }
+        synchronized (this) {
+            pendingPreviewPixmap = pixmapCopy;
+            pendingPreviewWidth = width;
+            pendingPreviewHeight = height;
+        }
+        schedulePreviewFlush();
+    }
+
+    private void schedulePreviewFlush() {
+        synchronized (this) {
+            if (previewFlushScheduled) {
+                return;
+            }
+            previewFlushScheduled = true;
+        }
+        SwingUtilities.invokeLater(this::flushPendingPreviewFrameOnEdt);
+    }
+
+    private void flushPendingPreviewFrame() {
+        if (renderAllDvsFrames || !isShowFramesPreviewActive()) {
+            return;
+        }
+        schedulePreviewFlush();
+    }
+
+    private void flushPendingPreviewFrameOnEdt() {
+        float[] pixmap;
+        int w;
+        int h;
+        synchronized (this) {
+            pixmap = pendingPreviewPixmap;
+            w = pendingPreviewWidth;
+            h = pendingPreviewHeight;
+            pendingPreviewPixmap = null;
+            previewFlushScheduled = false;
+        }
+        if (pixmap != null) {
+            drawCopied(w, h, pixmap, false);
+        }
+    }
+
     /**
      * Whether the EventCountFrames ImageDisplay preview should exist.
      * Subclasses can return false to drop the window (e.g. EventWindows mode).
@@ -955,7 +1045,12 @@ abstract public class DvsFramer extends EventFilter2D {
         activationsFrame = null;
         imageDisplay = null;
         if (frame != null) {
-            frame.dispose();
+            disposingShowFramesWindow = true;
+            try {
+                frame.dispose();
+            } finally {
+                disposingShowFramesWindow = false;
+            }
         }
     }
 
@@ -1011,18 +1106,26 @@ abstract public class DvsFramer extends EventFilter2D {
      * @param pixmapCopy gray values 0-1, length width*height
      */
     protected void drawCopied(int width, int height, float[] pixmapCopy) {
+        drawCopied(width, height, pixmapCopy, renderAllDvsFrames);
+    }
+
+    private void drawCopied(int width, int height, float[] pixmapCopy, boolean paintNow) {
         if (!isShowFramesPreviewActive()) {
             return;
         }
         if (!SwingUtilities.isEventDispatchThread()) {
             final float[] copy = pixmapCopy;
-            SwingUtilities.invokeLater(() -> drawCopied(width, height, copy));
+            SwingUtilities.invokeLater(() -> drawCopied(width, height, copy, paintNow));
             return;
         }
         ensureShowFramesWindowVisible();
         imageDisplay.setImageSize(width, height);
         imageDisplay.setPixmapFromGrayArray(pixmapCopy);
-        imageDisplay.repaint();
+        if (paintNow && imageDisplay.getWidth() > 0 && imageDisplay.getHeight() > 0) {
+            imageDisplay.paintImmediately(0, 0, imageDisplay.getWidth(), imageDisplay.getHeight());
+        } else {
+            imageDisplay.repaint();
+        }
     }
 
     /**
