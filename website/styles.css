@@ -65,8 +65,20 @@ h1 {
 .cta {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 0.75rem;
   margin-bottom: 0.75rem;
+}
+
+.cta-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.cta-slot .meta {
+  margin: 0;
+  text-align: center;
 }
 
 .cta.downloads {
