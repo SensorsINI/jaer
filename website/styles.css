@@ -164,7 +164,7 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem 1rem;
-  margin: 0.75rem 0 2rem;
+  margin: 0 0 1rem;
   padding: 0;
   list-style: none;
   font-size: 0.92rem;
@@ -177,7 +177,7 @@ h1 {
 }
 
 .hero {
-  margin: 0;
+  margin: 1.25rem 0 0;
 }
 
 .hero img {
