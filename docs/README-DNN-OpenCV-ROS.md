@@ -14,7 +14,7 @@ jAER can be used as a live or recorded-data server for downstream applications. 
 | A **webcam-like** stream for OpenCV, YOLO, Zoom, Meet | [OpenCV live camera](#opencv-live-camera) | `cv2.VideoCapture` or a Linux v4l2 device |
 | **Lowest-latency events or frames** into a local DNN | [DNN shared memory](#dnn-shared-memory) | Python `mmap` + localhost TCP. **See also [`pyjaer`](/pyjaer/README.md)** |
 | Frames on a **robot** or in **Foxglove** | [ROS2 and Foxglove](#ros2-and-foxglove) | `ros2 topic` or Foxglove Studio |
-| **Train / evaluate offline** on recordings | [Python dataloaders](#python-dataloaders) | `aedat`, `h5py`, or CSV |
+| **Train / evaluate offline** on recordings | [Python dataloaders](#python-dataloaders) | `pyjaer.reader`, `aedat`, `h5py`, or CSV |
 
 Same **File → Remote** sinks work on a **live USB camera** and on **File → Open** playback. Playback is a repeatable “camera” for debugging the consumer.
 
@@ -176,6 +176,17 @@ t, x, y, p = np.loadtxt("clip.txt", unpack=True)
 ```
 
 Optional IN/OUT markers clip the export. Optional **Apply EventFilters** writes the filtered stream.
+
+### Read `.aedat4` in pyjaer, including LBEV
+
+[`pyjaer.reader`](../pyjaer/README.md#recordings-on-disk) opens the file in this tree. It reads DV `EVTS` / `FRME` / `IMUS` packets and expands jAER **LBEV** lossy time bins. Install `pyjaer[reader]` for LZ4 and ZSTD.
+
+```python
+from pyjaer.reader import read_events, read_frames
+
+events = read_events("recording.aedat4")  # t, x, y, p
+frames = read_frames("recording.aedat4")  # DAVIS APS uint16
+```
 
 ### Read `.aedat4` directly: `pip install aedat`
 

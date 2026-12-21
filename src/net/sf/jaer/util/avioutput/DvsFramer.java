@@ -122,6 +122,11 @@ abstract public class DvsFramer extends EventFilter2D {
     private static final int PREVIEW_LIVE_DELAY_MS = 16;
     /** True while code is disposing the preview; user close still clears showFrames. */
     private boolean disposingShowFramesWindow;
+    /**
+     * Set by {@link #cleanup()} when the AEChip is disposed. Pending EDT paints
+     * must not recreate the ImageDisplay after that.
+     */
+    private volatile boolean filterCleanedUp;
     protected DvsFrame lastDvsFrame = null;
 
     /**
@@ -338,7 +343,19 @@ abstract public class DvsFramer extends EventFilter2D {
 
     @Override
     public void initFilter() {
+        filterCleanedUp = false;
         allocateMemory();
+    }
+
+    /**
+     * Disposes the showFrames ImageDisplay. AEChip cleanup calls this on every
+     * chip switch so the previous chip cannot leave an orphan preview window.
+     */
+    @Override
+    synchronized public void cleanup() {
+        filterCleanedUp = true;
+        disposeShowFramesWindow();
+        super.cleanup();
     }
 
     /**
@@ -991,6 +1008,9 @@ abstract public class DvsFramer extends EventFilter2D {
      * into the last image.
      */
     private void queuePreviewFrame(int width, int height, float[] pixmap) {
+        if (filterCleanedUp) {
+            return;
+        }
         final float[] pixmapCopy = Arrays.copyOf(pixmap, pixmap.length);
         if (renderAllDvsFrames) {
             synchronized (this) {
@@ -1100,18 +1120,26 @@ abstract public class DvsFramer extends EventFilter2D {
      * Subclasses can return false to drop the window (e.g. EventWindows mode).
      */
     protected boolean isShowFramesPreviewActive() {
-        return showFrames;
+        return showFrames && !filterCleanedUp;
     }
 
     /**
      * Disposes the showFrames ImageDisplay window so it can be recreated later.
+     * Chip dispose must finish this before the next AEChip opens its own preview.
      */
     protected void disposeShowFramesWindow() {
         Runnable r = this::disposeShowFramesWindowNow;
         if (SwingUtilities.isEventDispatchThread()) {
             r.run();
-        } else {
+            return;
+        }
+        try {
+            SwingUtilities.invokeAndWait(r);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             SwingUtilities.invokeLater(r);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            log.warning("disposing DvsFramer preview: " + e.getCause());
         }
     }
 
@@ -1144,6 +1172,10 @@ abstract public class DvsFramer extends EventFilter2D {
      * new DVS frame has arrived yet.
      */
     protected void applyShowFramesWindow() {
+        if (filterCleanedUp) {
+            disposeShowFramesWindow();
+            return;
+        }
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(this::applyShowFramesWindow);
             return;
@@ -1163,6 +1195,9 @@ abstract public class DvsFramer extends EventFilter2D {
     }
 
     private void ensureShowFramesWindowVisible() {
+        if (filterCleanedUp) {
+            return;
+        }
         checkActivationsFrame();
         if (imageDisplay == null || !imageDisplay.isDisplayable()) {
             imageDisplay = null;
@@ -1195,7 +1230,7 @@ abstract public class DvsFramer extends EventFilter2D {
     }
 
     private void drawCopied(int width, int height, float[] pixmapCopy, boolean paintNow) {
-        if (!isShowFramesPreviewActive()) {
+        if (filterCleanedUp || !isShowFramesPreviewActive()) {
             return;
         }
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -1227,6 +1262,10 @@ abstract public class DvsFramer extends EventFilter2D {
         // Recreate or dispose immediately when the user toggles the flag.
         // Construction-time setter calls happen before the filter is enabled
         // and before any frame exists, so they do not pop an empty window.
+        if (filterCleanedUp) {
+            disposeShowFramesWindow();
+            return;
+        }
         if (!showFrames || isFilterEnabled() || lastDvsFrame != null || activationsFrame != null) {
             applyShowFramesWindow();
         }

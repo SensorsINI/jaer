@@ -206,6 +206,7 @@ import net.sf.jaer.eventprocessing.EventFilter;
 import net.sf.jaer.eventprocessing.EventFilter2D;
 import net.sf.jaer.eventprocessing.FilterChain;
 import net.sf.jaer.eventprocessing.FilterFrame;
+import net.sf.jaer.eventprocessing.filter.AreaEventCountExposer;
 import net.sf.jaer.hardwareinterface.BlankDeviceException;
 import net.sf.jaer.hardwareinterface.DeviceTimestampDrift;
 import net.sf.jaer.hardwareinterface.HardwareInterface;
@@ -428,6 +429,14 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     public final String REMOTE_PAUSE = "pause";
     public final String REMOTE_PLAY = "play";
     public final String REMOTE_REWIND = "rewind";
+    /** One acquisition / playback slice, then pause. */
+    public final String REMOTE_SINGLE_STEP = "singlestep";
+    /** {@code constant-duration}|{@code CD}, {@code constant-count}|{@code CC}, {@code area-event-count}|{@code AEC}. */
+    public final String REMOTE_SET_ACCUMULATION_MODE = "setaccumulationmode";
+    /** CountDuration slice length in seconds. */
+    public final String REMOTE_SET_ACCUMULATION_DURATION = "setaccumulationduration";
+    /** ConstantCount packet size, or AreaEventCount events per area. */
+    public final String REMOTE_SET_ACCUMULATION_COUNT = "setaccumulationcount";
     public final String REMOTE_SET_MARK_IN = "setmarkin";
     public final String REMOTE_SET_MARK_OUT = "setmarkout";
     /** Load an NRV {@code .txt} register script and write it to the open camera. */
@@ -1641,13 +1650,20 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     remoteControl.addCommandListener(this, REMOTE_PAUSE, "pause player");
                     remoteControl.addCommandListener(this, REMOTE_PLAY, "resume player");
                     remoteControl.addCommandListener(this, REMOTE_REWIND, "rewind player");
+                    remoteControl.addCommandListener(this, REMOTE_SINGLE_STEP, "advance one slice, then pause");
+                    remoteControl.addCommandListener(this, REMOTE_SET_ACCUMULATION_MODE + " <constant-duration|CD|constant-count|CC|area-event-count|AEC>",
+                            "set event accumulation mode");
+                    remoteControl.addCommandListener(this, REMOTE_SET_ACCUMULATION_DURATION + " <seconds>",
+                            "set CountDuration accumulation in seconds");
+                    remoteControl.addCommandListener(this, REMOTE_SET_ACCUMULATION_COUNT + " <events>",
+                            "set ConstantCount packet size, or AreaEventCount events per area");
                     remoteControl.addCommandListener(this, REMOTE_SET_MARK_IN + " <timestamp_us>", "set mark IN timestamp");
                     remoteControl.addCommandListener(this, REMOTE_SET_MARK_OUT + " <timestamp_us>", "set mark OUT timestamp");
                     remoteControl.addCommandListener(this, REMOTE_LOAD_NRV_SETTINGS + " <filename>", "load an NRV settings .txt and write it to the camera");
                     remoteControl.addCommandListener(this, REMOTE_SET_NRV_REG + " <addr> <value>", "write one NRV I2C register (hex or decimal); does not pulse other registers");
                     remoteControl.addCommandListener(this, REMOTE_QUIT, "quit jAER");
-                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " <on|off> <EventWindows|EventCountFrames> | aps <on|off>",
-                            "enable or disable DNN shared memory. aps on publishes DAVIS frames beside the current outputMode");
+                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " <on|off> <EventWindows|EventCountFrames> | aps <on|off> | window <EventCount|TimeIntervalUs> [n]",
+                            "enable or disable DNN shared memory. aps on publishes DAVIS frames beside the current outputMode. window sets how EventWindows closes");
                     RemoteControlDiscovery.register(remoteControl, "viewer", "");
                     log.info("created " + remoteControl + " for remote control of some AEViewer functions");
                 }
@@ -14753,6 +14769,19 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     return RemoteResult.ok("Rewound playback");
                 }
                 return RemoteResult.fail("No file is playing, cannot rewind");
+            } else if (command.getCmdName().equals(REMOTE_SINGLE_STEP)) {
+                if (getAePlayer() != null) {
+                    getAePlayer().doSingleStep();
+                } else {
+                    doSingleStep();
+                }
+                return RemoteResult.ok("Single stepped");
+            } else if (command.getCmdName().equals(REMOTE_SET_ACCUMULATION_MODE)) {
+                return setAccumulationModeFromRemote(tokens);
+            } else if (command.getCmdName().equals(REMOTE_SET_ACCUMULATION_DURATION)) {
+                return setAccumulationDurationFromRemote(tokens);
+            } else if (command.getCmdName().equals(REMOTE_SET_ACCUMULATION_COUNT)) {
+                return setAccumulationCountFromRemote(tokens);
             } else if (command.getCmdName().equals(REMOTE_SET_MARK_IN)
                     || command.getCmdName().equals(REMOTE_SET_MARK_OUT)) {
                 if (getAePlayer() == null) {
@@ -14775,6 +14804,108 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         return RemoteResult.ok(null);
     }
 
+    private RemoteResult setAccumulationModeFromRemote(String[] tokens) {
+        if (tokens.length < 2) {
+            return RemoteResult.fail("not enough arguments, need constant-duration, constant-count, or area-event-count");
+        }
+        AbstractAEPlayer player = getAePlayer();
+        if (player == null) {
+            return RemoteResult.fail("No player, cannot set accumulation mode");
+        }
+        String mode = tokens[1].trim();
+        AbstractAEPlayer.PlaybackMode requested;
+        if (mode.equalsIgnoreCase("constant-duration") || mode.equalsIgnoreCase("CD")
+                || mode.equalsIgnoreCase("CountDuration")) {
+            requested = AbstractAEPlayer.PlaybackMode.FixedTimeSlice;
+        } else if (mode.equalsIgnoreCase("constant-count") || mode.equalsIgnoreCase("CC")
+                || mode.equalsIgnoreCase("ConstantCount")) {
+            requested = AbstractAEPlayer.PlaybackMode.FixedPacketSize;
+        } else if (mode.equalsIgnoreCase("area-event-count") || mode.equalsIgnoreCase("AEC")
+                || mode.equalsIgnoreCase("AreaEventCount")) {
+            requested = AbstractAEPlayer.PlaybackMode.AreaEventCount;
+        } else {
+            return RemoteResult.fail("unknown accumulation mode " + mode
+                    + "; use constant-duration (CD), constant-count (CC), or area-event-count (AEC)");
+        }
+        player.setPlaybackMode(requested);
+        if (player.getPlaybackMode() != requested) {
+            return RemoteResult.fail("accumulation mode stayed " + player.getPlaybackMode()
+                    + "; requested " + requested);
+        }
+        return RemoteResult.ok("accumulation mode " + accumulationModeName(requested));
+    }
+
+    private RemoteResult setAccumulationDurationFromRemote(String[] tokens) {
+        if (tokens.length < 2) {
+            return RemoteResult.fail("not enough arguments, need duration in seconds");
+        }
+        AbstractAEPlayer player = getAePlayer();
+        if (player == null) {
+            return RemoteResult.fail("No player, cannot set accumulation duration");
+        }
+        final double seconds;
+        try {
+            seconds = Double.parseDouble(tokens[1]);
+        } catch (NumberFormatException e) {
+            return RemoteResult.fail("duration must be a number of seconds");
+        }
+        if (!(seconds > 0.0) || !Double.isFinite(seconds)) {
+            return RemoteResult.fail("duration must be a positive number of seconds");
+        }
+        long us = Math.round(seconds * 1_000_000.0);
+        if (us < 1L) {
+            us = 1L;
+        }
+        if (us > Integer.MAX_VALUE) {
+            return RemoteResult.fail("duration is too large");
+        }
+        player.setTimesliceUs((int) us);
+        return RemoteResult.ok("accumulation duration " + seconds + " s (" + player.getTimesliceUs() + " us)");
+    }
+
+    private RemoteResult setAccumulationCountFromRemote(String[] tokens) {
+        if (tokens.length < 2) {
+            return RemoteResult.fail("not enough arguments, need event count");
+        }
+        AbstractAEPlayer player = getAePlayer();
+        if (player == null) {
+            return RemoteResult.fail("No player, cannot set accumulation count");
+        }
+        final int count;
+        try {
+            count = Integer.parseInt(tokens[1]);
+        } catch (NumberFormatException e) {
+            return RemoteResult.fail("event count must be an integer");
+        }
+        if (count < 1) {
+            return RemoteResult.fail("event count must be at least 1");
+        }
+        if (player.isAreaEventCountEnabled()) {
+            AreaEventCountExposer exposer = player.getAreaEventCountExposer();
+            if (exposer == null) {
+                return RemoteResult.fail("AreaEventCount exposer is not available");
+            }
+            exposer.setEventCount(count);
+            return RemoteResult.ok("accumulation count " + exposer.getEventCount() + " events/area");
+        }
+        player.setPacketSizeEvents(count);
+        return RemoteResult.ok("accumulation count " + player.getPacketSizeEvents() + " events");
+    }
+
+    private static String accumulationModeName(AbstractAEPlayer.PlaybackMode mode) {
+        switch (mode) {
+            case FixedPacketSize:
+                return "constant-count";
+            case AreaEventCount:
+                return "area-event-count";
+            case RealTime:
+                return "real-time";
+            case FixedTimeSlice:
+            default:
+                return "constant-duration";
+        }
+    }
+
     /** Reply first, then the normal File → Exit path. The datagram is not a shell command. */
     private void quitFromRemote() {
         Thread t = new Thread(() -> {
@@ -14790,9 +14921,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
-     * {@code sharedmemory on EventWindows}, {@code sharedmemory off}, or
-     * {@code sharedmemory aps on}. Does not take a filesystem path.
-     * {@code aps} does not change {@code outputMode}.
+     * {@code sharedmemory on EventWindows}, {@code sharedmemory off},
+     * {@code sharedmemory aps on}, or
+     * {@code sharedmemory window TimeIntervalUs 20000}. Does not take a
+     * filesystem path. {@code aps} does not change {@code outputMode}.
+     * {@code window} sets how EventWindows slices close.
      */
     private RemoteResult sharedMemoryFromRemote(String line) {
         String rest = line.length() > REMOTE_SHARED_MEMORY.length()
@@ -14820,6 +14953,38 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 return RemoteResult.fail(msg);
             }
             return apsBox[0] == null ? RemoteResult.fail("APS shared memory command failed") : apsBox[0];
+        }
+        if (tok.length >= 1 && tok[0].equalsIgnoreCase("window")) {
+            if (tok.length < 2) {
+                return RemoteResult.fail("usage: sharedmemory window <EventCount|TimeIntervalUs> [n]");
+            }
+            final String method = tok[1];
+            final Integer windowValue;
+            if (tok.length >= 3) {
+                try {
+                    windowValue = Integer.valueOf(tok[2]);
+                } catch (NumberFormatException e) {
+                    return RemoteResult.fail("window value must be an integer");
+                }
+            } else {
+                windowValue = null;
+            }
+            final RemoteResult[] windowBox = new RemoteResult[1];
+            Runnable windowJob = () -> windowBox[0] = applyEventWindow(method, windowValue);
+            try {
+                if (SwingUtilities.isEventDispatchThread()) {
+                    windowJob.run();
+                } else {
+                    SwingUtilities.invokeAndWait(windowJob);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return RemoteResult.fail("interrupted");
+            } catch (Exception e) {
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                return RemoteResult.fail(msg);
+            }
+            return windowBox[0] == null ? RemoteResult.fail("event window command failed") : windowBox[0];
         }
         if (tok.length < 1) {
             return RemoteResult.fail("usage: sharedmemory <on|off> [EventWindows|EventCountFrames]");
@@ -14890,6 +15055,40 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         value.put("mmap", dnn.getMmapPath() == null ? "" : dnn.getMmapPath());
         value.put("tcp", Integer.valueOf(dnn.getControlPort()));
         return RemoteResult.ok(value);
+    }
+
+    /** {@code sharedmemory window TimeIntervalUs 20000} sets how EventWindows closes. */
+    private RemoteResult applyEventWindow(String method, Integer value) {
+        if (!(chip instanceof net.sf.jaer.chip.AEChip aeChip)) {
+            return RemoteResult.fail("no chip");
+        }
+        DNNOutputViaSharedMemory.ensurePresent(aeChip);
+        DNNOutputViaSharedMemory dnn = DNNOutputViaSharedMemory.find(aeChip);
+        if (dnn == null) {
+            return RemoteResult.fail("DNN shared memory filter is not available");
+        }
+        final DNNOutputViaSharedMemory.EventWindowTimeSliceMethod slice;
+        try {
+            slice = DNNOutputViaSharedMemory.EventWindowTimeSliceMethod.valueOf(method);
+        } catch (IllegalArgumentException e) {
+            return RemoteResult.fail("window method must be EventCount or TimeIntervalUs");
+        }
+        dnn.setEventWindowTimeSliceMethod(slice);
+        if (value != null) {
+            if (value < 1) {
+                return RemoteResult.fail("window value must be at least 1");
+            }
+            if (slice == DNNOutputViaSharedMemory.EventWindowTimeSliceMethod.TimeIntervalUs) {
+                dnn.setEventWindowDurationUs(value);
+            } else {
+                dnn.setEventsPerWindow(value);
+            }
+        }
+        Map<String, Object> reply = new LinkedHashMap<>();
+        reply.put("method", dnn.getEventWindowTimeSliceMethod().name());
+        reply.put("durationUs", Integer.valueOf(dnn.getEventWindowDurationUs()));
+        reply.put("eventsPerWindow", Integer.valueOf(dnn.getEventsPerWindow()));
+        return RemoteResult.ok(reply);
     }
 
     /** {@code sharedmemory aps on} publishes grayscale frames without changing outputMode. */

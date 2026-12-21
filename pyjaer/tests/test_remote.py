@@ -18,6 +18,7 @@ from pyjaer.remote import (
     JaerRemote,
     JaerTimeout,
     _require_jaer_build,
+    normalize_accumulation_mode,
     parse_discovery,
     resolve_launcher,
 )
@@ -28,6 +29,7 @@ from pyjaer.shared_memory import (
     read_mmap,
     read_next_aps,
     read_next_event_frame,
+    read_next_events,
     scale_to_uint8,
 )
 
@@ -101,6 +103,50 @@ class RemoteTests(unittest.TestCase):
             replies["json quit"] = json.dumps({"ok": True, "value": "exiting"}).encode("utf-8")
             remote = JaerRemote(host="127.0.0.1", viewer_port=port, chip_port=None, timeout=1.0)
             self.assertEqual(remote.viewer.quit(), "exiting")
+            remote.viewer.close()
+        finally:
+            stop.set()
+            sock.close()
+
+    def test_accumulation_mode_synonyms(self) -> None:
+        self.assertEqual(normalize_accumulation_mode("CD"), "constant-duration")
+        self.assertEqual(normalize_accumulation_mode("constant-duration"), "constant-duration")
+        self.assertEqual(normalize_accumulation_mode("cc"), "constant-count")
+        self.assertEqual(normalize_accumulation_mode("Constant-Count"), "constant-count")
+        self.assertEqual(normalize_accumulation_mode("AEC"), "area-event-count")
+        self.assertEqual(normalize_accumulation_mode("area_event_count"), "area-event-count")
+        with self.assertRaises(ValueError):
+            normalize_accumulation_mode("realtime")
+
+    def test_single_step_and_accumulation_commands(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        replies = {
+            "json singlestep": json.dumps({"ok": True, "value": "Single stepped"}).encode("utf-8"),
+            "json setaccumulationmode constant-duration": json.dumps(
+                {"ok": True, "value": "accumulation mode constant-duration"}
+            ).encode("utf-8"),
+            "json setaccumulationmode constant-count": json.dumps(
+                {"ok": True, "value": "accumulation mode constant-count"}
+            ).encode("utf-8"),
+            "json setaccumulationduration 0.02": json.dumps(
+                {"ok": True, "value": "accumulation duration 0.02 s"}
+            ).encode("utf-8"),
+            "json setaccumulationcount 30000": json.dumps(
+                {"ok": True, "value": "accumulation count 30000 events"}
+            ).encode("utf-8"),
+        }
+        stop = threading.Event()
+        thread = threading.Thread(target=_serve, args=(sock, replies, stop), daemon=True)
+        thread.start()
+        try:
+            remote = JaerRemote(host="127.0.0.1", viewer_port=port, chip_port=None, timeout=1.0)
+            self.assertEqual(remote.viewer.single_step(), "Single stepped")
+            self.assertIn("constant-duration", remote.viewer.set_accumulation_mode("CD"))
+            self.assertIn("constant-count", remote.viewer.set_accumulation_mode("constant-count"))
+            self.assertIn("0.02", remote.viewer.set_accumulation_duration(0.02))
+            self.assertIn("30000", remote.viewer.set_accumulation_count(30000))
             remote.viewer.close()
         finally:
             stop.set()
@@ -238,6 +284,14 @@ class MmapTests(unittest.TestCase):
             self.assertEqual(int(pixels[1, 0]), 100)
             self.assertEqual(int(pixels[1, 1]), 1023)
             self.assertEqual(timestamp_us, 123456789)
+            window = read_next_events(_event_file(folder), tcp_port=9, timeout=0.0)
+            self.assertEqual(int(window.events["t"][0]), 10)
+            self.assertEqual(int(window.events["x"][0]), 3)
+            self.assertEqual(window.width, 346)
+            self.assertEqual(window.height, 260)
+            self.assertEqual(window.seq, 4)
+            with self.assertRaises(TimeoutError):
+                read_next_events(_event_file(folder), tcp_port=9, timeout=0.05)
             image = scale_to_uint8(pixels)
             self.assertEqual(image.dtype, np.uint8)
             self.assertEqual(image.shape, (2, 2))

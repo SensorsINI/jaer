@@ -1,13 +1,14 @@
 # pyjaer
 
-`pyjaer` launches [jAER](https://jaerproject.org), sends its remote-control commands, and reads the events jAER publishes as NumPy arrays.
+`pyjaer` launches [jAER](https://jaerproject.org), sends its remote-control commands, and reads the events jAER publishes as NumPy arrays. `pyjaer.reader` opens an `.aedat4` recording, including jAER LBEV event bins.
 
-jAER stays a desktop app. This package does not include jAER and does not import PyTorch. Install jAER **3.9.0** or newer first ([install guide](https://jaerproject.org/install/)). Python 3.11 or newer. The only dependency is NumPy.
+jAER stays a desktop app. This package does not include jAER and does not import PyTorch. Install jAER **3.9.0** or newer first ([install guide](https://jaerproject.org/install/)). Python 3.11 or newer. The live client depends on NumPy. Compressed recordings need `pyjaer[reader]`.
 
 ## Install
 
 ```bash
 uv pip install pyjaer
+uv pip install pyjaer[reader]
 ```
 
 ## Try it

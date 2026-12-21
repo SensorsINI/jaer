@@ -56,6 +56,25 @@ class EventFrame:
 
 
 @dataclass(frozen=True)
+class EventWindow:
+    """One EventWindows publication.
+
+    ``events`` is a structured array with fields ``t``, ``x``, ``y``, ``p``.
+    EventWindows default ``flipY`` exports ``y=0`` at the top.
+    ``timestamp_start_us`` is the first event. ``timestamp_end_us`` is the last.
+    jAER stores those times as the low 32 bits of the microsecond clock.
+    ``width`` and ``height`` are the chip size. ``seq`` is the mmap publication number.
+    """
+
+    events: np.ndarray
+    timestamp_start_us: int
+    timestamp_end_us: int
+    width: int
+    height: int
+    seq: int = 0
+
+
+@dataclass(frozen=True)
 class ApsFrame:
     """One DAVIS grayscale frame.
 
@@ -404,6 +423,45 @@ def read_next_event_frame(
         image=image,
         timestamp_start_us=int(timestamp_start_us),
         timestamp_end_us=int(timestamp_end_us),
+        seq=int(seq),
+    )
+
+
+def read_next_events(
+    path: str | Path,
+    tcp_port: int,
+    timeout: float = 0.3,
+    host: str = "127.0.0.1",
+    first: str = "newest",
+) -> EventWindow:
+    """Next EventWindows slot that this process has not already returned.
+
+    ``timeout`` is seconds to wait for a new slot. The default is 0.3. The same
+    mmap slot is not returned again. Raises TimeoutError when nothing new arrives.
+    ``first`` is ``"newest"`` or ``"oldest"`` and applies only to the first call.
+    """
+    blob, seq, key = _wait_for_new_blob(
+        path, tcp_port, timeout, host, "event window", first=first,
+    )
+    events = decode_slot(blob)
+    if events.dtype.names is None or "t" not in events.dtype.names:
+        raise ValueError("not an EventWindows slot")
+    _delivered_seq[key] = seq
+    width = struct.unpack_from("<I", blob, 12)[0]
+    height = struct.unpack_from("<I", blob, 16)[0]
+    timestamp_end_us = struct.unpack_from("<Q", blob, 28)[0]
+    if len(events):
+        timestamp_start_us = int(events["t"][0])
+        if timestamp_end_us == 0:
+            timestamp_end_us = int(events["t"][-1])
+    else:
+        timestamp_start_us = int(timestamp_end_us)
+    return EventWindow(
+        events=events,
+        timestamp_start_us=int(timestamp_start_us),
+        timestamp_end_us=int(timestamp_end_us),
+        width=int(width),
+        height=int(height),
         seq=int(seq),
     )
 

@@ -17,11 +17,38 @@ from pathlib import Path
 from pyjaer.shared_memory import (
     ApsFrame,
     EventFrame,
+    EventWindow,
     default_mmap_path,
     read_next,
     read_next_aps,
     read_next_event_frame,
+    read_next_events,
 )
+
+_ACCUMULATION_MODES = {
+    "constant-duration": "constant-duration",
+    "countduration": "constant-duration",
+    "cd": "constant-duration",
+    "constant-count": "constant-count",
+    "constantcount": "constant-count",
+    "cc": "constant-count",
+    "area-event-count": "area-event-count",
+    "areaeventcount": "area-event-count",
+    "aec": "area-event-count",
+}
+
+
+def normalize_accumulation_mode(mode: str) -> str:
+    """Map CD / CC / AEC and the long names to the remote-command spelling."""
+    key = mode.strip().lower().replace("_", "-")
+    compact = key.replace("-", "")
+    canonical = _ACCUMULATION_MODES.get(key) or _ACCUMULATION_MODES.get(compact)
+    if canonical is None:
+        raise ValueError(
+            "mode must be constant-duration (CD), constant-count (CC), or area-event-count (AEC)"
+        )
+    return canonical
+
 
 DISCOVERY_PORT = 8994
 DISCOVERY_PROBE = b"jaer-discover"
@@ -141,6 +168,27 @@ class Viewer(RemotePort):
     def rewind(self) -> str:
         return self.command("rewind")
 
+    def single_step(self) -> str:
+        """Advance one accumulation slice, then pause."""
+        return self.command("singlestep")
+
+    def set_accumulation_mode(self, mode: str) -> str:
+        """Set CD / CC / AEC. ``mode`` is case-insensitive; CD, CC, and AEC are accepted."""
+        return self.command("setaccumulationmode " + normalize_accumulation_mode(mode))
+
+    def set_accumulation_duration(self, seconds: float) -> str:
+        """Set the CountDuration slice length in seconds."""
+        if not (seconds > 0):
+            raise ValueError("seconds must be positive")
+        return self.command(f"setaccumulationduration {seconds}")
+
+    def set_accumulation_count(self, event_count: int) -> str:
+        """Set ConstantCount packet size, or AreaEventCount events per area."""
+        count = int(event_count)
+        if count < 1:
+            raise ValueError("event_count must be at least 1")
+        return self.command(f"setaccumulationcount {count}")
+
     def zero_timestamps(self) -> str:
         return self.command("zerotimestamps")
 
@@ -164,6 +212,25 @@ class Viewer(RemotePort):
         if not isinstance(value, dict):
             raise CommandError(f"unexpected sharedmemory reply: {value!r}")
         return value
+
+    def set_event_window(self, method: str, value: int | None = None) -> dict:
+        """Close EventWindows after a time interval or an event count.
+
+        ``method`` is ``TimeIntervalUs`` or ``EventCount``. ``value`` is
+        microseconds or events. Omit ``value`` to keep the saved number.
+        """
+        if method not in ("EventCount", "TimeIntervalUs"):
+            raise ValueError("method must be EventCount or TimeIntervalUs")
+        line = "sharedmemory window " + method
+        if value is not None:
+            count = int(value)
+            if count < 1:
+                raise ValueError("value must be at least 1")
+            line += f" {count}"
+        reply = self.command(line)
+        if not isinstance(reply, dict):
+            raise CommandError(f"unexpected sharedmemory reply: {reply!r}")
+        return reply
 
     def disable_shared_memory(self) -> dict:
         value = self.command("sharedmemory off")
@@ -235,6 +302,31 @@ class JaerRemote:
             info = self.enable_shared_memory("EventWindows")
         return read_next(info["mmap"], int(info["tcp"]), timeout)
 
+    def event_window(self, timeout: float = 0.3, first: str = "newest") -> EventWindow:
+        """Next EventWindows packet this process has not already returned.
+
+        ``timeout`` is seconds to wait for a slot this process has not already
+        returned. The default is 0.3. Raises TimeoutError when nothing new
+        arrives. The previous slot is not returned again. ``first`` is
+        ``"newest"`` or ``"oldest"`` and applies only to the first call.
+
+        ``events`` is the raw ``(t, x, y, p)`` window. EventWindows is
+        double-buffered, so a slow reader can miss a slot. ``events()`` still
+        returns the array alone and does not track ``seq``.
+        """
+        info = self._memory
+        if not info or info.get("mode") != "EventWindows":
+            info = self.enable_shared_memory("EventWindows")
+        try:
+            return read_next_events(info["mmap"], int(info["tcp"]), timeout, first=first)
+        except TimeoutError:
+            # Chip switch or a GUI mode change can replace the mmap and TCP port
+            # while this process still holds the first sharedmemory reply.
+            if timeout <= 0:
+                raise
+            info = self.enable_shared_memory("EventWindows")
+            return read_next_events(info["mmap"], int(info["tcp"]), timeout, first=first)
+
     def event_frame(self, timeout: float = 0.3, first: str = "newest") -> EventFrame:
         """Next EventCountFrames histogram.
 
@@ -276,7 +368,13 @@ class JaerRemote:
         info = self._aps
         if not info or not info.get("aps"):
             info = self.enable_aps_frames()
-        return read_next_aps(info["mmap"], int(info["tcp"]), timeout, first=first)
+        try:
+            return read_next_aps(info["mmap"], int(info["tcp"]), timeout, first=first)
+        except TimeoutError:
+            if timeout <= 0:
+                raise
+            info = self.enable_aps_frames()
+            return read_next_aps(info["mmap"], int(info["tcp"]), timeout, first=first)
 
     def quit(self, timeout: float = 8.0) -> None:
         """Ask jAER to exit. If this object started the process, wait and then terminate it."""

@@ -11,13 +11,21 @@ from pyjaer.remote import (
     discover,
     launch,
 )
-from pyjaer.shared_memory import ApsFrame, EventFrame, default_mmap_path, read_mmap, read_next
+from pyjaer.shared_memory import (
+    ApsFrame,
+    EventFrame,
+    EventWindow,
+    default_mmap_path,
+    read_mmap,
+    read_next,
+)
 
 __all__ = [
     "CHIP_PORT_DEFAULT",
     "VIEWER_PORT_DEFAULT",
     "ApsFrame",
     "EventFrame",
+    "EventWindow",
     "CommandError",
     "CommandSpec",
     "JaerRemote",

@@ -17,10 +17,13 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.awt.GraphicsEnvironment;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -560,9 +563,10 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     @Override
     synchronized public void cleanup() {
+        // AEChip.cleanup() calls this on every chip switch. Close TCP first so
+        // the next chip can bind 14100/14101/14102, then dispose the preview.
         stopPublisher();
         stopApsPublisher();
-        disposeShowFramesWindow();
         super.cleanup();
     }
 
@@ -628,7 +632,13 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     @Override
     synchronized public EventPacket<? extends BasicEvent> filterPacket(EventPacket<? extends BasicEvent> in) {
-        if (!isFilterEnabled() || in == null || !publisherRunning.get()) {
+        if (!isFilterEnabled() || in == null) {
+            return in;
+        }
+        if (!publisherRunning.get() || mapped == null) {
+            startPublisher();
+        }
+        if (!publisherRunning.get()) {
             return in;
         }
         if (outputMode == OutputMode.EventCountFrames) {
@@ -711,8 +721,13 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     synchronized void startPublisher() {
-        if (publisherRunning.get()) {
+        if (publisherRunning.get() && mapped != null) {
             return;
+        }
+        if (publisherRunning.get()) {
+            publisherRunning.set(false);
+            stopControlServer();
+            unmap(false);
         }
         if (skipPreviewPublish()) {
             return;
@@ -729,6 +744,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                 remapEvents(chipWidth(), chipHeight(), cap);
             } else {
                 remapU8(getOutputImageWidth(), getOutputImageHeight());
+            }
+            if (mapped == null) {
+                stopControlServer();
+                lastError = "could not map " + mmapPath;
+                return;
             }
             publisherRunning.set(true);
             lastError = null;
@@ -774,7 +794,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         if (width <= 0 || height <= 0 || maxEv <= 0) {
             return;
         }
-        if (mapped != null && mappedWidth == width && mappedHeight == height && mappedMaxEvents == maxEv) {
+        if (mapped != null && mappedWidth == width && mappedHeight == height && mappedMaxEvents >= maxEv) {
             return;
         }
         unmap(false);
@@ -782,7 +802,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         writeEmptyEventHeaders();
         if (mapped != null) {
             log.info(String.format("mapped %s (%d bytes, 2 x %d events, %dx%d)",
-                    mmapPath, fileSizeEvents(maxEv), maxEv, width, height));
+                    mmapPath, fileSizeEvents(mappedMaxEvents), mappedMaxEvents, width, height));
         }
     }
 
@@ -794,16 +814,85 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                 parent.mkdirs();
             }
             mmapFile = new RandomAccessFile(f, "rw");
-            mmapFile.setLength(size);
+            long mapSize = size;
+            int mapMaxEv = maxEv;
+            try {
+                if (mmapFile.length() != size) {
+                    mmapFile.setLength(size);
+                }
+            } catch (IOException resizeFailed) {
+                // Windows refuses setLength while any mapping of this file is
+                // still open. Keep a larger existing EventWindows file rather
+                // than dropping the publisher.
+                long existing = mmapFile.length();
+                int existingMax = maxEventsForFileSize(existing);
+                if (maxEv > 0 && existingMax >= maxEv) {
+                    mapSize = existing;
+                    mapMaxEv = existingMax;
+                    log.fine("keeping existing " + mmapPath + " (" + existing
+                            + " bytes) after resize failed: " + resizeFailed);
+                } else {
+                    throw resizeFailed;
+                }
+            }
             mmapChannel = mmapFile.getChannel();
-            mapped = mmapChannel.map(FileChannel.MapMode.READ_WRITE, 0, size);
+            mapped = mmapChannel.map(FileChannel.MapMode.READ_WRITE, 0, mapSize);
             mapped.order(ByteOrder.LITTLE_ENDIAN);
             mappedWidth = width;
             mappedHeight = height;
-            mappedMaxEvents = maxEv;
+            mappedMaxEvents = mapMaxEv;
         } catch (IOException e) {
             log.warning("could not map " + mmapPath + ": " + e);
             unmap(false);
+        }
+    }
+
+    private static int maxEventsForFileSize(long size) {
+        if (size < (long) NUM_BUFFERS * HEADER_BYTES || size % NUM_BUFFERS != 0) {
+            return 0;
+        }
+        long slot = size / NUM_BUFFERS;
+        long payload = slot - HEADER_BYTES;
+        if (payload < EVENT_BYTES || payload % EVENT_BYTES != 0) {
+            return 0;
+        }
+        long maxEv = payload / EVENT_BYTES;
+        return maxEv > Integer.MAX_VALUE ? 0 : (int) maxEv;
+    }
+
+    /**
+     * Windows keeps the file locked until the MappedByteBuffer cleaner runs.
+     * Closing the channel alone leaves "user-mapped section open" on the next
+     * setLength.
+     */
+    private static void closeMappedBuffer(ByteBuffer buffer) {
+        if (buffer == null || !buffer.isDirect()) {
+            return;
+        }
+        boolean isOldJDK = System.getProperty("java.specification.version", "99").startsWith("1.");
+        try {
+            if (isOldJDK) {
+                Method cleaner = buffer.getClass().getMethod("cleaner");
+                cleaner.setAccessible(true);
+                Method clean = Class.forName("sun.misc.Cleaner").getMethod("clean");
+                clean.setAccessible(true);
+                clean.invoke(cleaner.invoke(buffer));
+            } else {
+                Class<?> unsafeClass;
+                try {
+                    unsafeClass = Class.forName("sun.misc.Unsafe");
+                } catch (Exception ex) {
+                    unsafeClass = Class.forName("jdk.internal.misc.Unsafe");
+                }
+                Method clean = unsafeClass.getMethod("invokeCleaner", ByteBuffer.class);
+                clean.setAccessible(true);
+                Field theUnsafeField = unsafeClass.getDeclaredField("theUnsafe");
+                theUnsafeField.setAccessible(true);
+                Object theUnsafe = theUnsafeField.get(null);
+                clean.invoke(theUnsafe, buffer);
+            }
+        } catch (Exception ex) {
+            // Best effort. A later GC may still release the mapping.
         }
     }
 
@@ -828,6 +917,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     private void unmap(boolean deleteFile) {
+        closeMappedBuffer(mapped);
         mapped = null;
         mappedWidth = 0;
         mappedHeight = 0;
@@ -999,12 +1089,15 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         ServerSocket ss = serverSocket;
         serverSocket = null;
         if (ss != null) {
-            notePortReleased(controlPort);
+            int bound = ss.getLocalPort();
+            notePortReleased(bound > 0 ? bound : controlPort);
             try {
                 ss.close();
             } catch (IOException e) {
                 log.fine("closing control server: " + e);
             }
+            log.info("DNNOutputViaSharedMemory control server closed on 127.0.0.1:"
+                    + (bound > 0 ? bound : controlPort));
         }
         Thread acc = acceptThread;
         acceptThread = null;
@@ -1299,6 +1392,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     private void unmapAps(boolean deleteFile) {
+        closeMappedBuffer(apsMapped);
         apsMapped = null;
         apsMappedWidth = 0;
         apsMappedHeight = 0;
@@ -1356,12 +1450,15 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         ServerSocket ss = apsServerSocket;
         apsServerSocket = null;
         if (ss != null) {
-            notePortReleased(apsControlPort);
+            int bound = ss.getLocalPort();
+            notePortReleased(bound > 0 ? bound : apsControlPort);
             try {
                 ss.close();
             } catch (IOException e) {
                 log.fine("closing APS control server: " + e);
             }
+            log.info("DNNOutputViaSharedMemory APS control server closed on 127.0.0.1:"
+                    + (bound > 0 ? bound : apsControlPort));
         }
         Thread acc = apsAcceptThread;
         apsAcceptThread = null;
@@ -1486,14 +1583,17 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         int oldPort = controlPort;
         boolean oldFlip = flipY;
         loadSettingsForMode();
+        // Bind the new port before the FilterPanel writes controlPort back.
+        // A property-change setter used to start the server while the publisher
+        // was still stopped, then startPublisher bound the same port again.
+        if (wasRunning) {
+            startPublisher();
+        }
         getSupport().firePropertyChange("outputMode", old, outputMode);
         getSupport().firePropertyChange("mmapPath", oldPath, mmapPath);
         getSupport().firePropertyChange("controlPort", oldPort, controlPort);
         getSupport().firePropertyChange("flipY", oldFlip, flipY);
         applyShowFramesWindow();
-        if (wasRunning) {
-            startPublisher();
-        }
     }
 
     @Override
@@ -1569,7 +1669,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         getSupport().firePropertyChange("controlPort", old, this.controlPort);
         boolean listening = serverSocket != null && !serverSocket.isClosed()
                 && serverSocket.getLocalPort() == this.controlPort;
-        if (isFilterEnabled() && !listening) {
+        if (publisherRunning.get() && !listening) {
             try {
                 startControlServer();
             } catch (IOException e) {
@@ -1652,7 +1752,12 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         putInt("maxEvents", this.maxEvents);
         getSupport().firePropertyChange("maxEvents", old, this.maxEvents);
         if (outputMode == OutputMode.EventWindows && publisherRunning.get()) {
-            remapEvents(chipWidth(), chipHeight(), Math.max(this.maxEvents, targetEventsPerWindow()));
+            int cap = Math.max(this.maxEvents, targetEventsPerWindow());
+            if (mapped != null && mappedMaxEvents >= cap
+                    && mappedWidth == chipWidth() && mappedHeight == chipHeight()) {
+                return;
+            }
+            remapEvents(chipWidth(), chipHeight(), cap);
         }
     }
 
@@ -1703,7 +1808,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         getSupport().firePropertyChange("apsControlPort", old, this.apsControlPort);
         boolean listening = apsServerSocket != null && !apsServerSocket.isClosed()
                 && apsServerSocket.getLocalPort() == this.apsControlPort;
-        if (publishAps && isFilterEnabled() && !listening) {
+        if (apsPublisherRunning.get() && !listening) {
             try {
                 startApsControlServer();
             } catch (IOException e) {

@@ -16,6 +16,9 @@ classifiers = [
 ]
 dependencies = ["numpy"]
 
+[project.optional-dependencies]
+reader = ["lz4>=4.0", "zstandard>=0.22"]
+
 [project.urls]
 Homepage = "https://github.com/SensorsINI/jaer"
 Documentation = "https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md"

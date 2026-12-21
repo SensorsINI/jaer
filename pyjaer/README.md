@@ -3,14 +3,15 @@
 `pyjaer` is a lightweight python package that controls jAER and reads camera output over a very fast local shared memory interface. It targets driving a local neural network from sensor output, either recorded or live.
 
 
-`pyjaer` launches jAER, sends its UDP remote-control commands, and reads what **File → Remote → DNN shared memory** publishes: raw `(t, x, y, p)` windows, uint8 event-count images, or DAVIS grayscale frames.
+`pyjaer` launches jAER, sends its UDP remote-control commands, and reads what **File → Remote → DNN shared memory** publishes: raw `(t, x, y, p)` windows, uint8 event-count images, or DAVIS grayscale frames. `pyjaer.reader` opens an `.aedat4` file on disk, including jAER LBEV lossy event bins.
 
-jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, and offline AEDAT / HDF5 / CSV readers stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
+jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, HDF5, and CSV stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
 
-Install from **[PyPI](https://pypi.org/project/pyjaer/)**. Python 3.11 or newer. The only dependency is NumPy.
+Install from **[PyPI](https://pypi.org/project/pyjaer/)**. Python 3.11 or newer. The live client depends on NumPy. Compressed AEDAT-4 files also need the `reader` extra (`lz4`, `zstandard`).
 
 ```shell
 uv pip install pyjaer
+uv pip install pyjaer[reader]
 ```
 
 [`uv`](https://docs.astral.sh/uv/) is the most modern, super fast way (in 2026) to manage python environments. It writes into the active environment, including a Conda environment. When `uv` is not installed, use `python -m pip install pyjaer`.
@@ -60,7 +61,7 @@ jaer = pyjaer.JaerRemote("127.0.0.1", viewer_port=8997, chip_port=8995)
 
 There are two sockets.
 
-- **Viewer** — recording, playback, open file, pause, timestamps, NRV settings, quit, shared memory.
+- **Viewer** — recording, playback, open file, pause, single step, accumulation, timestamps, NRV settings, quit, shared memory.
 - **Chip** — biases and whatever that chip registered. The names depend on the camera.
 
 Ask either socket what it has:
@@ -82,6 +83,10 @@ jaer.viewer.open_file(r"C:\data\run.aedat4")
 jaer.viewer.pause()
 jaer.viewer.play()
 jaer.viewer.rewind()
+jaer.viewer.single_step()
+jaer.viewer.set_accumulation_mode("constant-duration")  # CD; also constant-count / CC, area-event-count / AEC
+jaer.viewer.set_accumulation_duration(0.02)             # seconds, CountDuration
+jaer.viewer.set_accumulation_count(30000)               # events; AEC uses events per area
 jaer.viewer.zero_timestamps()
 jaer.viewer.toggle_synchronized_recording()
 jaer.viewer.load_nrv_settings(r"C:\data\nrv.txt")
@@ -106,6 +111,7 @@ Three reads. Shared memory is on this computer only (a file plus TCP on `127.0.0
 
 ```python
 events = jaer.events()                 # raw (t, x, y, p) windows
+window = jaer.event_window()          # same windows, with seq and timestamps
 frame = jaer.event_frame()            # uint8 image plus start and end timestamps
 aps = jaer.aps_frame(timeout=0.3)     # DAVIS grayscale: pixels uint16, image uint8
 ```
@@ -140,7 +146,32 @@ On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and
 
 `events()` returns the next raw window. It waits up to 2 seconds.
 
+`event_window(timeout=0.3)` returns that same EventWindows packet as an `EventWindow`: `events`, `timestamp_start_us`, `timestamp_end_us`, `width`, `height`, and `seq`. It tracks `seq` the way `event_frame()` does, so a drain loop can pass `timeout=0` and `first="oldest"`. EventWindows is double-buffered. `jaer.viewer.set_event_window("TimeIntervalUs", 20000)` closes a window after 20 ms even when the event rate is low. The default EventWindows slice is an event count.
+
 `event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the oldest unread slot, the next sequence number this process has not already handed back. Event-count frames use a 32-slot ring, so a burst from one jAER packet is not skipped when the reader keeps up. A slow reader still misses slots that were overwritten. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the newest frame already in the file. Pass `first="oldest"` to take the oldest slot already in the file instead. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
+
+## Recordings on disk
+
+`pyjaer.reader` reads an `.aedat4` file without starting jAER. It decodes DV `EVTS`, `FRME`, and `IMUS` packets, LZ4 and ZSTD compression, and jAER `LBEV` lossy time bins. `aedat` and `dv-processing` stop on those `LBEV` packets.
+
+```python
+from pyjaer.reader import open_aedat4, read_events, read_frames
+
+events = read_events("clip.aedat4")          # t, x, y, p
+frames = read_frames("clip.aedat4")          # DAVIS APS: pixels uint16
+
+with open_aedat4("clip.aedat4") as recording:
+    print(recording.compression_name, recording.size_x, recording.size_y)
+    for packet in recording.packets():
+        if packet.events is not None:
+            ...
+        elif packet.frame is not None:
+            image = packet.frame.image
+```
+
+Events use the same structured dtype as `events()`: `t` microseconds, `x`, `y`, `p` 0 or 1. A DAVIS frame matches `aps_frame()`: `pixels` uint16 `(height, width)`, `image` uint8 scaled from that frame, `timestamp_us` the frame end. Default `coordinates="jaer"` keeps jAER-written files in chip-view coordinates (`y=0` at the bottom). DV / iniVation files store OpenCV `y=0` at the top; the reader flips those into jAER coordinates. Pass `coordinates="file"` to keep the bytes as stored.
+
+Install the extra before opening a compressed file: `uv pip install pyjaer[reader]`, or from this checkout `uv pip install -e "pyjaer[reader]"`.
 
 ## Examples
 
@@ -150,9 +181,12 @@ Runnable scripts are in [`examples/`](examples/). From the jAER repository, with
 python pyjaer/examples/show_event_frames.py
 python pyjaer/examples/plot_event_rate.py
 python pyjaer/examples/show_davis_output.py
+python pyjaer/examples/play_davis_recording.py "jaerSampleData/DAVIS240C 2016  Tobi juggling.aedat4"
 ```
 
-Each script attaches to a jAER that is already playing. If nothing answers discovery, it starts the installed jAER. Ctrl-C stops the plot. jAER exits only when that script started it. Matplotlib is separate (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.
+The first three scripts attach to a jAER that is already playing. If nothing answers discovery, they start the installed jAER. Ctrl-C stops the plot. jAER exits only when that script started it. Matplotlib is separate (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.
+
+[`play_davis_recording.py`](examples/play_davis_recording.py) reads the file with `pyjaer.reader` and does not start jAER.
 
 ### Event-count frames
 
@@ -178,6 +212,10 @@ Here is a run with a DELTA10 NRV camera and a hand waving:
 
 [`show_davis_output.py`](examples/show_davis_output.py) opens two windows: the DAVIS grayscale picture (`aps_frame().image`, uint8 scaled from that frame) and the event-count image. It exits immediately when the chip class reported by discovery does not contain `Davis`. That covers a live DAVIS and a DAVIS recording. `aps_frame().pixels` is the uint16 capture. `timestamp_us` is the frame end in microseconds.
 
+### Play a DAVIS recording
+
+[`play_davis_recording.py`](examples/play_davis_recording.py) takes an `.aedat4` path. It plays the first 10 seconds by default (`--seconds`). DVS events are accumulated in 20 ms CountDuration slices (`--slice-ms`) in one window. If the file has APS frames, those appear in a second window. Playback follows recording timestamps. Close the windows or Ctrl-C to stop. Needs `pyjaer[reader]` and matplotlib.
+
 ## Network trust
 
 Remote control is off unless the preference is on or this process was started with `-Djaer.remoteControl=true`. The sockets listen on every interface. Any host that can send UDP to them can run the registered commands. Reaching those ports from outside your LAN is the job of the host firewall. There is no password. Discovery on UDP 8994 only lists ports; it does not run a command.
@@ -199,7 +237,7 @@ The shared-memory TCP server stays on `127.0.0.1`.
 
 ## What this package does not do
 
-It does not upload itself to PyPI, speak mDNS, or open the older UDP event-stream transport. Maintainers upload a release with `ant pyjaer-publish` ([README-pyjaer-pypi.md](README-pyjaer-pypi.md)). Live events here are EventWindows from shared memory.
+It does not upload itself to PyPI, speak mDNS, or open the older UDP event-stream transport. Maintainers upload a release with `ant pyjaer-publish` ([README-pyjaer-pypi.md](README-pyjaer-pypi.md)). Live events here are EventWindows from shared memory. Disk reads are `pyjaer.reader`.
 
 ## Virtual environment with uv
 
