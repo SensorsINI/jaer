@@ -22,7 +22,6 @@ import net.sf.jaer.util.chart.XYChart;
 import ch.unizh.ini.jaer.chip.cochlea.CochleaAMS1cADCSamples.ChannelBuffer;
 import ch.unizh.ini.jaer.chip.cochlea.CochleaAMS1cADCSamples.DataBuffer;
 import com.jogamp.opengl.GLAutoDrawable;
-import com.jogamp.opengl.awt.GLJPanel;
 
 /**
  * Displays data from CochleaAMS1c using RollingCochleaGramDisplayMethod with
@@ -64,7 +63,7 @@ public class CochleaAMS1cRollingCochleagramADCDisplayMethod extends RollingCochl
      * Trace color
      */
     public static final Color[] colors = {Color.RED, Color.GREEN, Color.BLUE, Color.getHSBColor(60f / 360, .5f, .8f)};
-    GLJPanel activityPan; // holds ADC chart and controls
+    JPanel activityPan; // holds ADC chart and controls
     private final int NCHAN = 4;
     private CochleaAMS1cRollingCochleagramADCDisplayMethodGainGUI[] gainGuis = new CochleaAMS1cRollingCochleagramADCDisplayMethodGainGUI[NCHAN];
     DisplayControl[] displayControl = new DisplayControl[NCHAN];
@@ -216,7 +215,7 @@ public class CochleaAMS1cRollingCochleagramADCDisplayMethod extends RollingCochl
             for (int i = 0; i < CochleaAMS1cADCSamples.NUM_CHANNELS; i++) {
                 activityChart.addCategory(activityCategories[i]);
             }
-            activityPan = new GLJPanel(); // holds chart and controls
+            activityPan = new JPanel(); // holds chart and controls
             activityPan.setLayout(new BorderLayout());
             activityPan.setBackground(Color.black);
             activityPan.add(activityChart, BorderLayout.CENTER);

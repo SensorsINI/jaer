@@ -18,6 +18,7 @@ import com.jogamp.opengl.glu.GLU;
 import java.awt.AWTEvent;
 import java.awt.Dimension;
 import java.awt.Font;
+import java.awt.Graphics;
 import java.awt.Toolkit;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Point2D;
@@ -194,6 +195,8 @@ public class ImageDisplay extends GLJPanel implements GLEventListener {
     private Borders borders = new Borders();
     private String xLabel = null, yLabel = null, titleLabel = null;
     boolean reshapePending = false;
+    /** Last time a hidden-window paint was logged, so wake does not spam the log. */
+    private long lastContextWarningMs;
     private HashMap<Integer, String> xticks, yticks;
     private float[] textColor = new float[]{1, 1, 1};
     private ArrayList<Legend> legends = new ArrayList();
@@ -272,6 +275,51 @@ public class ImageDisplay extends GLJPanel implements GLEventListener {
             repaint();
         }
         Toolkit.getDefaultToolkit().sync();
+    }
+
+    /**
+     * A paint while the window is hidden, including the first paint after sleep,
+     * throws from JOGL before {@link #display(GLAutoDrawable)} runs. Skip that
+     * paint. The next visible paint draws again.
+     */
+    @Override
+    public void paintComponent(Graphics g) {
+        try {
+            super.paintComponent(g);
+        } catch (GLException ex) {
+            warnContext(ex);
+        }
+    }
+
+    /**
+     * {@link GLJPanel#display()} makes the context current itself. The same
+     * hidden-window failure as {@link #paintComponent(Graphics)} must not escape
+     * the event thread.
+     */
+    @Override
+    public void display() {
+        try {
+            super.display();
+        } catch (GLException ex) {
+            warnContext(ex);
+        }
+    }
+
+    private void warnContext(GLException ex) {
+        long now = System.currentTimeMillis();
+        if (now - lastContextWarningMs < 30_000L) {
+            return;
+        }
+        lastContextWarningMs = now;
+        String message = ex.getMessage() == null ? ex.toString() : ex.getMessage();
+        int line = message.indexOf('\n');
+        if (line > 0) {
+            message = message.substring(0, line);
+        }
+        if (message.length() > 180) {
+            message = message.substring(0, 180) + "...";
+        }
+        log.warning("ImageDisplay skipped a paint after sleep or while the window was hidden: " + message);
     }
 
     /**
