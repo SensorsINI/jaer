@@ -282,9 +282,15 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 		if (moduleAddr == CypressFX3.FPGA_IMU) {
 			return;
 		}
+		// The compressed stream carries no frames: leave it before the first frame starts, return to it after the last.
+		final boolean framesSwitched = (moduleAddr == CypressFX3.FPGA_APS) && (paramAddr == SciDVSFX10StreamControl.PARAM_APS_RUN)
+			&& (streamFormat != 0);
+		if (framesSwitched && (param != 0)) {
+			selectStreamFormat(true);
+		}
 		super.spiConfigSend(moduleAddr, paramAddr, param);
-		if ((moduleAddr == CypressFX3.FPGA_APS) && (paramAddr == SciDVSFX10StreamControl.PARAM_APS_RUN) && (streamFormat != 0)) {
-			selectStreamFormat(param != 0);
+		if (framesSwitched && (param == 0)) {
+			selectStreamFormat(false);
 		}
 	}
 
