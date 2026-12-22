@@ -290,6 +290,65 @@ public final class SciDVSFX10DecoderSelfTest {
 			"first APS sample position and value");
 	}
 
+	/**
+	 * Compressed stream captured from the camera (words.bin, 32-bit little-endian) against the events of the
+	 * reference decoder evcodec.py (events.bin: 32-bit time, row, column, polarity per event, time from the first
+	 * absolute time token): same events and same times, in random chunk sizes.
+	 */
+	static void testCompressed(final File dir) throws Exception {
+		final byte[] blob = Files.readAllBytes(new File(dir, "words.bin").toPath());
+		final ByteBuffer e = ByteBuffer.wrap(Files.readAllBytes(new File(dir, "events.bin").toPath())).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+		final int n = e.capacity() / 16;
+		final SciDVSFX10WordConverter conv = new SciDVSFX10WordConverter();
+		final short[] lib = convertChunked(conv, blob, new Random(7), 40000);
+		final java.util.HashMap<Long, Integer> want = new java.util.HashMap<>(n * 2);
+		final int t0 = e.getInt(0);
+		for (int i = 0; i < n; i++) {
+			want.merge((((long) (e.getInt(i * 16) - t0)) << 16) | (e.getInt((i * 16) + 4) << 8) | (e.getInt((i * 16) + 12) << 7)
+				| e.getInt((i * 16) + 8), 1, Integer::sum);
+		}
+		long wraps = 0, t = 0, first = -1, count = 0, wrong = 0, back = 0, last = 0;
+		int row = 0;
+		for (final short s : lib) {
+			final int w = s & 0xFFFF;
+			if ((w & 0x8000) != 0) {
+				t = (wraps << 15) + (w & 0x7FFF);
+			}
+			else if ((w & 0xF000) == 0x7000) {
+				wraps += w & 0xFFF;
+				t = wraps << 15;
+			}
+			else if ((w & 0xF000) == 0x1000) {
+				row = w & 0xFF;
+			}
+			else if ((w & 0xE000) == 0x2000) {
+				if (first < 0) {
+					first = t;
+				}
+				if (t < last) {
+					back++;
+				}
+				last = t;
+				for (int b = 0; b < 8; b++) {
+					if ((w & (1 << b)) != 0) {
+						count++;
+						final long key = ((t - first) << 16) | (row << 8) | ((b >> 2) << 7) | ((((w >> 8) & 31) * 4) + (b & 3));
+						final Integer k = want.get(key);
+						if ((k == null) || (k == 0)) {
+							wrong++;
+						}
+						else {
+							want.put(key, k - 1);
+						}
+					}
+				}
+			}
+		}
+		check((count == n) && (wrong == 0) && (back == 0) && (conv.malformedWords == 0) && (conv.compressedBreaks == 0),
+			"compressed capture: " + count + " of " + n + " events, " + wrong + " wrong, " + back + " backwards, " + conv.compressedBreaks
+				+ " breaks, " + conv.malformedWords + " malformed");
+	}
+
 	static void testPythonVectors(final File dir) throws Exception {
 		final byte[] raw = Files.readAllBytes(new File(dir, "fx10_raw.bin").toPath());
 		final byte[] lib = Files.readAllBytes(new File(dir, "fx10_libcaer.bin").toPath());
@@ -353,6 +412,9 @@ public final class SciDVSFX10DecoderSelfTest {
 		for (final String a : args) {
 			if ("--bench".equals(a)) {
 				bench = true;
+			}
+			else if (a.startsWith("--compressed=")) {
+				testCompressed(new File(a.substring(13)));
 			}
 			else {
 				testPythonVectors(new File(a));
