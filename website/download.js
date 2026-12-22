@@ -116,17 +116,31 @@
     });
   }
 
-  function versionNode(tag, htmlUrl) {
+  function releasedTip(iso) {
+    const tip = formatBuiltTip(iso);
+    return tip ? "Released " + tip : "";
+  }
+
+  function versionNode(tag, htmlUrl, publishedAt) {
     const href = htmlUrl || notesHref(tag);
     if (!tag) {
       return null;
     }
+    const dateTip = releasedTip(publishedAt);
     if (!href) {
-      return document.createTextNode(tag);
+      if (!dateTip) {
+        return document.createTextNode(tag);
+      }
+      const span = document.createElement("span");
+      span.textContent = tag;
+      span.title = dateTip;
+      return span;
     }
     const a = document.createElement("a");
     a.href = href;
-    a.title = "Release notes for " + tag;
+    a.title = dateTip
+      ? "Release notes for " + tag + " · " + dateTip
+      : "Release notes for " + tag;
     a.textContent = tag;
     return a;
   }
@@ -137,6 +151,8 @@
     }
     const asset = detected.key && release && release[detected.key] ? release[detected.key] : null;
     const tag = release && release.tag_name ? release.tag_name : "";
+    const publishedAt = release && release.published_at ? release.published_at : "";
+    const dateTip = releasedTip(publishedAt);
 
     if (asset && asset.url) {
       btn.href = asset.url;
@@ -145,12 +161,15 @@
     }
 
     btn.textContent = label;
+    if (dateTip && !btn.title) {
+      btn.title = dateTip;
+    }
 
     if (!meta) {
       return;
     }
     const parts = [];
-    const ver = versionNode(tag, notesHref(tag));
+    const ver = versionNode(tag, notesHref(tag), publishedAt);
     if (ver) {
       parts.push(ver);
     }
