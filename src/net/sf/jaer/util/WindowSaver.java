@@ -32,6 +32,12 @@ import net.sf.jaer.JaerConstants;
  * {@link #saveOneFrame} so close/reopen does not wait for process exit.
  * Shutdown still calls {@link #saveSettings} for anything still in
  * {@link #framemap}.
+ * <p>
+ * {@code WINDOW_OPENED} is posted only after the native window is on screen, and
+ * at startup the EDT does not get to it until every session AEViewer has been
+ * constructed. AEViewer, FilterFrame and BiasgenFrame therefore call
+ * {@link #restoreBeforeShow} just before {@code setVisible(true)}, so they first
+ * appear at the saved bounds; {@code WINDOW_OPENED} then skips them.
  *
  * <h2>Preference keys</h2>
  * Key is {@link JFrame#getName()} with spaces stripped ({@code AEViewer-0},
@@ -94,6 +100,10 @@ public class WindowSaver implements AWTEventListener {
     /** Inset from the usable-screen origin for a first-run AEViewer. */
     public static final int FIRST_RUN_MARGIN = 10;
     private HashMap<String, JFrame> framemap = new HashMap(); // last frame per windowKey
+    /** Root pane client property set once {@link #restoreNow} has handled a frame. */
+    private static final String RESTORED_KEY = "WindowSaver.restoredBeforeShow";
+    /** The JVM-wide instance used by {@link #restoreBeforeShow}; null until {@link #install}. */
+    private static volatile WindowSaver installed = null;
 
     /**
      * Creates a new instance of WindowSaver.
@@ -103,6 +113,55 @@ public class WindowSaver implements AWTEventListener {
      */
     public WindowSaver(Object o, Preferences preferences) {
         this.preferences = preferences.node("WindowSaver");
+    }
+
+    /**
+     * Register as the JVM-wide window event listener and as the instance used by
+     * {@link #restoreBeforeShow}.
+     */
+    public void install() {
+        installed = this;
+        Toolkit.getDefaultToolkit().addAWTEventListener(this, AWTEvent.WINDOW_EVENT_MASK);
+    }
+
+    /**
+     * Apply saved bounds to a frame that is about to be shown for the first
+     * time. Call after {@code pack()} and any default placement, immediately
+     * before {@code setVisible(true)}. Does nothing if the frame is already
+     * visible or was restored before (hide/show keeps the user's bounds), or if
+     * no WindowSaver is installed.
+     */
+    public static void restoreBeforeShow(JFrame frame) {
+        WindowSaver saver = installed;
+        if (saver != null) {
+            saver.restoreNow(frame);
+        }
+    }
+
+    /** Instance form of {@link #restoreBeforeShow}. */
+    public void restoreNow(JFrame frame) {
+        if (frame == null || frame.isVisible() || isRestored(frame)) {
+            return;
+        }
+        try {
+            loadSettings(frame, true);
+            frame.getRootPane().putClientProperty(RESTORED_KEY, Boolean.TRUE);
+        } catch (Exception ex) {
+            log.warning("could not restore bounds before showing " + describe(frame) + ": " + ex);
+        }
+    }
+
+    private static boolean isRestored(JFrame frame) {
+        return Boolean.TRUE.equals(frame.getRootPane().getClientProperty(RESTORED_KEY));
+    }
+
+    /** Run {@code r} now (frame not shown yet) or on a later EDT turn (already on screen). */
+    private static void apply(boolean now, Runnable r) {
+        if (now) {
+            r.run();
+        } else {
+            SwingUtilities.invokeLater(r);
+        }
     }
 
     /**
@@ -126,7 +185,9 @@ public class WindowSaver implements AWTEventListener {
                         describe(frame),
                         frame instanceof DontResize,
                         frame.getX(), frame.getY(), frame.getWidth(), frame.getHeight()));
-                loadSettings(frame);
+                if (!isRestored(frame)) {
+                    loadSettings(frame);
+                }
             } else if (evt.getID() == WindowEvent.WINDOW_CLOSING) {
                 saveOneFrame(frame);
             }
@@ -214,9 +275,14 @@ public class WindowSaver implements AWTEventListener {
      * the caller's location and size (do not default to 10,10 / 500x500),
      * except an {@code AEViewer} which gets {@link #firstRunAeViewerBounds()}.
      * A saved size that does not fit the usable screen is capped and the origin
-     * is clamped; the window is not slammed to 0,0.
+     * is clamped; the window is not slammed to 0,0. Bounds are applied on a
+     * later EDT turn; see {@link #restoreNow} for a frame not yet shown.
      */
     public void loadSettings(final JFrame frame) throws IOException {
+        loadSettings(frame, false);
+    }
+
+    private void loadSettings(final JFrame frame, final boolean now) throws IOException {
         if (frame instanceof DontRestore) {
             log.info("DontRestore, not loading settings for " + describe(frame));
             return;
@@ -234,12 +300,12 @@ public class WindowSaver implements AWTEventListener {
 
         if (!isPreference(loadKey + ".x")) {
             if (isAeViewerFrame(frame)) {
-                applyFirstRunAeViewerBounds(frame, name);
+                applyFirstRunAeViewerBounds(frame, name, now);
                 return;
             }
             log.fine(String.format("no saved origin for %s key=%s; leaving %d,%d %dx%d",
                     describe(frame), loadKey, frame.getX(), frame.getY(), frame.getWidth(), frame.getHeight()));
-            rememberFrame(name, frame);
+            apply(now, () -> framemap.put(name, frame));
             return;
         }
 
@@ -250,7 +316,7 @@ public class WindowSaver implements AWTEventListener {
         log.fine(String.format("loadSettings %s key=%s prefs %d,%d %dx%d DontResize=%s",
                 describe(frame), loadKey, x, y, w, h, frame instanceof DontResize));
         if (frame instanceof DontResize) {
-            restoreOriginOnly(frame, name, x, y);
+            restoreOriginOnly(frame, name, x, y, now);
             return;
         }
 
@@ -306,7 +372,7 @@ public class WindowSaver implements AWTEventListener {
 
         final boolean resize2 = resize;
         final int w2 = w, h2 = h, x2 = x, y2 = y;
-        SwingUtilities.invokeLater(() -> {
+        apply(now, () -> {
             log.fine(String.format("apply %s location %d,%d size %dx%d (capped=%s)",
                     describe(frame), x2, y2, w2, h2, resize2));
             frame.setSize(new Dimension(w2, h2));
@@ -314,10 +380,6 @@ public class WindowSaver implements AWTEventListener {
             framemap.put(name, frame);
             frame.validate();
         });
-    }
-
-    private void rememberFrame(String name, JFrame frame) {
-        SwingUtilities.invokeLater(() -> framemap.put(name, frame));
     }
 
     /**
@@ -358,7 +420,7 @@ public class WindowSaver implements AWTEventListener {
         return new Rectangle(x, y, w, h);
     }
 
-    private void applyFirstRunAeViewerBounds(JFrame frame, String name) {
+    private void applyFirstRunAeViewerBounds(JFrame frame, String name, boolean now) {
         Rectangle b = firstRunAeViewerBounds();
         int x = b.x;
         int y = b.y;
@@ -373,7 +435,7 @@ public class WindowSaver implements AWTEventListener {
         log.info(String.format("no saved size for %s; first-run %d,%d %dx%d",
                 describe(frame), x, y, b.width, b.height));
         final int x2 = x, y2 = y, w2 = b.width, h2 = b.height;
-        SwingUtilities.invokeLater(() -> {
+        apply(now, () -> {
             frame.setSize(new Dimension(w2, h2));
             frame.setLocation(x2, y2);
             framemap.put(name, frame);
@@ -386,7 +448,7 @@ public class WindowSaver implements AWTEventListener {
      * only: a stale saved height (from a previous stretch) must not trigger
      * off-screen snapping to 0,0 or a resize log.
      */
-    private void restoreOriginOnly(JFrame frame, String name, int x, int y) {
+    private void restoreOriginOnly(JFrame frame, String name, int x, int y, boolean now) {
         Dimension sd = Toolkit.getDefaultToolkit().getScreenSize();
         Rectangle usable = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         int maxX = usable != null ? usable.x + usable.width : sd.width;
@@ -414,7 +476,7 @@ public class WindowSaver implements AWTEventListener {
         log.fine(String.format("DontResize %s restore origin only to %d,%d (ignoring saved size)", name, x, y));
         final int x2 = x;
         final int y2 = y;
-        SwingUtilities.invokeLater(() -> {
+        apply(now, () -> {
             log.fine(String.format("DontResize %s setLocation %d,%d (size stays %dx%d)",
                     name, x2, y2, frame.getWidth(), frame.getHeight()));
             frame.setLocation(x2, y2);

@@ -3,6 +3,7 @@ package net.sf.jaer.graphics;
 import java.awt.Dimension;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
+import java.awt.event.WindowEvent;
 import java.lang.reflect.Method;
 import java.util.UUID;
 import java.util.prefs.Preferences;
@@ -47,6 +48,7 @@ public final class UsbTuningFrameDemo {
         testResizableStaleHeightClampsNotOrigin();
         testPlaceAdjacentPutsChildBesideOwner();
         testCloseSavesBoundsForReopen();
+        testRestoreNowAppliesBeforeShowOnce();
         System.out.println("USB_TUNING_LAYOUT ASSERTIONS=" + assertions);
         System.out.println("USB_TUNING_LAYOUT PASS");
     }
@@ -328,6 +330,57 @@ public final class UsbTuningFrameDemo {
             root.removeNode();
         }
     }
+
+    /** Saved bounds are in place before setVisible, and WINDOW_OPENED does not apply them again. */
+    private static void testRestoreNowAppliesBeforeShowOnce() throws Exception {
+        String id = UUID.randomUUID().toString();
+        Preferences root = Preferences.userRoot().node("jaer-test/UsbTuningFrameDemo/" + id);
+        try {
+            WindowSaver saver = new WindowSaver(null, root);
+            Preferences ws = root.node("WindowSaver");
+            ws.putInt("AEViewer-0.x", 210);
+            ws.putInt("AEViewer-0.y", 110);
+            ws.putInt("AEViewer-0.w", 430);
+            ws.putInt("AEViewer-0.h", 350);
+            SwingUtilities.invokeAndWait(() -> {
+                JFrame frame = new JFrame("AEViewer");
+                frame.setName("AEViewer-0");
+                try {
+                    frame.pack();
+                    saver.restoreNow(frame);
+                    require(!frame.isVisible(), "restoreNow must not show the frame");
+                    require(frame.getBounds().equals(new Rectangle(210, 110, 430, 350)),
+                            "restoreNow must apply saved bounds in the same EDT turn, was " + frame.getBounds());
+                    frame.setVisible(true);
+                    require(frame.getBounds().equals(new Rectangle(210, 110, 430, 350)),
+                            "frame must be shown at saved bounds, was " + frame.getBounds());
+                    frame.setVisible(false);
+                    frame.setLocation(260, 150);
+                    saver.restoreNow(frame);
+                    require(frame.getX() == 260 && frame.getY() == 150,
+                            "hide/show must keep the current origin, was " + frame.getX() + "," + frame.getY());
+                    saver.eventDispatched(new WindowEvent(frame, WindowEvent.WINDOW_OPENED));
+                } finally {
+                    SwingUtilities.invokeLater(() -> {
+                        try {
+                            require(frame.getX() == 260 && frame.getY() == 150,
+                                    "WINDOW_OPENED must not restore a second time, was "
+                                            + frame.getX() + "," + frame.getY());
+                            openedCheckPassed = true;
+                        } finally {
+                            frame.dispose();
+                        }
+                    });
+                }
+            });
+            flushEdt();
+            require(openedCheckPassed, "WINDOW_OPENED must skip a frame restored before show");
+        } finally {
+            root.removeNode();
+        }
+    }
+
+    private static volatile boolean openedCheckPassed;
 
     private static void assertPackedFitsScreen(JFrame frame, String label) {
         Rectangle usable = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();

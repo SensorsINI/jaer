@@ -194,7 +194,7 @@ public class JAERViewer {
         windowSaver = new WindowSaver(this, prefs);
         UiInteractionLog.syncFromPrefs();
         // WindowSaver calls for determining screen insets (e.g. Windows Taskbar) could cause problems on different OS's
-        Toolkit.getDefaultToolkit().addAWTEventListener(windowSaver, AWTEvent.WINDOW_EVENT_MASK); // adds windowSaver as JVM-wide event handler for window events
+        windowSaver.install(); // JVM-wide event handler for window events, and used by WindowSaver.restoreBeforeShow
         JaerWindowGroupRaiser.install();
 
         SwingUtilities.invokeLater(new RunningThread());

@@ -1534,6 +1534,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             return;
         }
         setStatusMessage("Starting sensor / OpenGL…");
+        WindowSaver.restoreBeforeShow(this); // addViewer already assigned the AEViewer-N name
         setVisible(true);
         StartupProfiler.mark("AEViewer.setVisible(true) early");
     }
@@ -12010,6 +12011,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         }
 
         if (filterFrame != null) {
+            if (yes) {
+                WindowSaver.restoreBeforeShow(filterFrame);
+            }
             filterFrame.setVisible(yes);
             if (yes) {
                 filterFrame.setState(Frame.NORMAL);
@@ -12176,6 +12180,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 WindowSaver.placeAdjacent(okaerConfigFrame != null && okaer != null ? okaerConfigFrame : this, biasgenFrame);
             }
             if (getBiasgenFrame() != null) {
+                WindowSaver.restoreBeforeShow(getBiasgenFrame());
                 getBiasgenFrame().setVisible(true);
             }
             biasesToggleButton.setSelected(true);
