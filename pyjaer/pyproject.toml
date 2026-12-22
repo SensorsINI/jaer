@@ -1,7 +1,37 @@
+# pyjaer: Python client for jAER event cameras.
+#
+# Purpose
+#   Launch the installed jAER desktop app, send its UDP RemoteControl
+#   commands, and read what File -> Remote -> DNN shared memory publishes:
+#   raw (t, x, y, p) EventPackets, uint8 EventFrames, and DAVIS APS frames.
+#   pyjaer.reader also opens an .aedat4 file on disk, including jAER LBEV
+#   lossy event bins and IMU samples, without starting jAER.
+#   This package does not include jAER and does not import PyTorch.
+#
+# Usage
+#   From PyPI:
+#     uv pip install pyjaer
+#     uv pip install pyjaer[reader]    # LZ4 / ZSTD compressed recordings
+#   From this checkout, with the venv active, at the jAER repo root:
+#     uv pip install -e pyjaer
+#     uv pip install -e "pyjaer[reader]"
+#   Live camera (jAER 3.9.0 or newer must already be installed):
+#     import pyjaer
+#     jaer = pyjaer.launch()
+#     events = jaer.events()          # NumPy array, fields t, x, y, p
+#     jaer.quit()
+#   Recording on disk:
+#     from pyjaer.reader import read_events, read_frames, read_imu
+#     events = read_events("clip.aedat4")
+#   Docs: pyjaer/README.md
+#   PyPI upload: bump version below, then ant pyjaer-publish
+#   (see pyjaer/README-pyjaer-pypi.md). PyPI will not replace a version.
+
 [project]
 name = "pyjaer"
 version = "0.1.0"
 description = "Launch jAER, send RemoteControl commands, and read shared-memory events"
+# Short PyPI page. The full guide is Documentation below.
 readme = "packaging/README.md"
 requires-python = ">=3.11"
 license = "LGPL-2.1-only"
@@ -14,9 +44,11 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering",
 ]
+# Live shared-memory reads need NumPy only.
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
+# Compressed AEDAT-4 (LZ4, ZSTD). Uncompressed files work without this extra.
 reader = ["lz4>=4.0", "zstandard>=0.22"]
 
 [project.urls]

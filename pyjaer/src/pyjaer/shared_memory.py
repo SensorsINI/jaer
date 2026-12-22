@@ -57,10 +57,10 @@ class EventFrame:
 
 @dataclass(frozen=True)
 class EventWindow:
-    """One EventWindows publication.
+    """One EventPackets publication.
 
     ``events`` is a structured array with fields ``t``, ``x``, ``y``, ``p``.
-    EventWindows default ``flipY`` exports ``y=0`` at the top.
+    EventPackets default ``flipY`` exports ``y=0`` at the top.
     ``timestamp_start_us`` is the first event. ``timestamp_end_us`` is the last.
     jAER stores those times as the low 32 bits of the microsecond clock.
     ``width`` and ``height`` are the chip size. ``seq`` is the mmap publication number.
@@ -93,7 +93,7 @@ class ApsFrame:
 
 def default_mmap_path(mode: str) -> Path:
     """Default path jAER uses for this output mode."""
-    if mode == "EventWindows":
+    if mode in ("EventPackets", "EventWindows"):
         name = "jaer_dvs_events.mmap"
     elif mode == "ApsFrames":
         name = "jaer_aps_frames.mmap"
@@ -105,7 +105,7 @@ def default_mmap_path(mode: str) -> Path:
 
 
 def default_tcp_port(mode: str) -> int:
-    if mode == "EventWindows":
+    if mode in ("EventPackets", "EventWindows"):
         return 14101
     if mode == "ApsFrames":
         return 14102
@@ -434,7 +434,7 @@ def read_next_events(
     host: str = "127.0.0.1",
     first: str = "newest",
 ) -> EventWindow:
-    """Next EventWindows slot that this process has not already returned.
+    """Next EventPackets slot that this process has not already returned.
 
     ``timeout`` is seconds to wait for a new slot. The default is 0.3. The same
     mmap slot is not returned again. Raises TimeoutError when nothing new arrives.
@@ -445,7 +445,7 @@ def read_next_events(
     )
     events = decode_slot(blob)
     if events.dtype.names is None or "t" not in events.dtype.names:
-        raise ValueError("not an EventWindows slot")
+        raise ValueError("not an EventPackets slot")
     _delivered_seq[key] = seq
     width = struct.unpack_from("<I", blob, 12)[0]
     height = struct.unpack_from("<I", blob, 16)[0]

@@ -86,7 +86,7 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
         showOutputButton.setAlignmentX(JComponent.LEFT_ALIGNMENT);
         showOutputButton.setMnemonic(KeyEvent.VK_S);
         showOutputButton.setToolTipText(
-                "Show or hide the EventCountFrames DVS histogram window. EventWindows has no DVS frame preview.");
+                "Show or hide the EventFrames DVS histogram window. EventPackets has no DVS frame preview.");
         showOutputButton.setUI(new BasicToggleButtonUI());
         showOutputButton.setOpaque(true);
         showOutputButton.setContentAreaFilled(true);
@@ -125,15 +125,15 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
                 + "\">docs/README-DNN-OpenCV-ROS.md</a>");
         MessageWithLink howTo = new MessageWithLink(
                 "<ul style=\"margin:4px 0 0 16px;padding:0;\">"
-                + "<li><b>EventCountFrames</b> — 64&times;64 uint8 histograms for "
+                + "<li><b>EventFrames</b> — 64&times;64 uint8 frames for "
                 + "<a href=\"https://github.com/SensorsINI/dextra-roshambo-python\">dextra-roshambo-python</a><br>"
-                + "<code>consumer.py --jaer-mmap</code> (TCP 14100).</li>"
-                + "<li><b>EventWindows</b> — packed <code>(t,x,y,p)</code> windows for "
+                + "<code>consumer.py --jaer-mmap</code> (TCP 14100). Constant count, duration, or area count.</li>"
+                + "<li><b>EventPackets</b> — packed <code>(t,x,y,p)</code> packets for "
                 + "<a href=\"https://github.com/SensorsINI/rpg_e2vid\">rpg_e2vid / FireNet</a><br>"
-                + "<code>live_reconstruction.py</code> (TCP 14101).</li>"
+                + "<code>live_reconstruction.py</code> (TCP 14101). Constant count or duration.</li>"
                 + "</ul>");
         JPanel helpRow = showHelpRow(filter,
-                "Roshambo EventCountFrames and FireNet EventWindows setup");
+                "Roshambo EventFrames and FireNet EventPackets setup");
 
         JPanel north = new JPanel();
         north.setLayout(new BoxLayout(north, BoxLayout.Y_AXIS));
@@ -228,14 +228,14 @@ public class DNNOutputViaSharedMemoryDialog extends JFrame implements WindowSave
     }
 
     private void syncShowOutputButton() {
-        boolean framesMode = filter.getOutputMode() == DNNOutputViaSharedMemory.OutputMode.EventCountFrames;
+        boolean framesMode = filter.getOutputMode() == DNNOutputViaSharedMemory.OutputMode.EventFrames;
         boolean on = filter.isShowOutput();
         showOutputButton.setEnabled(framesMode);
         if (showOutputButton.isSelected() != on) {
             showOutputButton.setSelected(on);
         }
         if (!framesMode) {
-            showOutputButton.setText("Show output (EventCountFrames only)");
+            showOutputButton.setText("Show output (EventFrames only)");
             showOutputButton.setBackground(Color.LIGHT_GRAY);
         } else if (on) {
             showOutputButton.setText("Showing DVS frames. Click to hide");

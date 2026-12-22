@@ -54,15 +54,15 @@ import net.sf.jaer.eventprocessing.FilterChain;
 /**
  * Publishes DVS data to a memory-mapped file plus localhost TCP for a local
  * Python DNN consumer. Two payload modes share one HELLO / FRAME_READY
- * control path: 64×64 uint8 event-count frames (Roshambo) or packed
- * {@code (t, x, y, p)} event windows (FireNet / E2VID). DAVIS APS frames
+ * control path: 64×64 uint8 event frames (Roshambo) or packed
+ * {@code (t, x, y, p)} event packets (FireNet / E2VID). DAVIS APS frames
  * are a second mmap and TCP port beside that stream. They do not replace it.
  * <p>
  * Open from File → Remote → DNN shared memory output…
  *
  * @author tobi
  */
-@Description("Publishes DVS histograms, event windows, or DAVIS APS frames to mmap + localhost TCP for a Python DNN")
+@Description("Publishes DVS event frames, event packets, or DAVIS APS frames to mmap + localhost TCP for a Python DNN")
 @Help("""
 <html>
 <body>
@@ -73,12 +73,14 @@ import net.sf.jaer.eventprocessing.FilterChain;
 <b>TCP JSON-lines</b> control channel so a local Python process can run a DNN.
 Choose <code>outputMode</code> for the consumer:</p>
 <ul>
-<li><b>EventCountFrames</b> — 64&times;64 uint8 event-count histograms for
+<li><b>EventFrames</b> — 64&times;64 uint8 event-count frames for
 <a href="https://github.com/SensorsINI/dextra-roshambo-python">dextra-roshambo-python</a>
-(replaces <code>producer.py</code> / pyaer).</li>
-<li><b>EventWindows</b> — packed <code>(t, x, y, p)</code> windows for
+(replaces <code>producer.py</code> / pyaer). A frame can close after a
+constant event count, a constant duration, or an area event count.</li>
+<li><b>EventPackets</b> — packed <code>(t, x, y, p)</code> packets for
 <a href="https://github.com/SensorsINI/rpg_e2vid">rpg_e2vid / FireNet</a>
-frame reconstruction.</li>
+frame reconstruction. A packet can close after a constant event count or a
+constant duration.</li>
 <li><b>APS frames</b> — the DAVIS grayscale camera picture (uint16), on its own
 mmap and TCP port. Not an <code>outputMode</code>. <code>publishAps</code> runs
 beside whichever mode is selected. pyjaer <code>aps_frame()</code> returns
@@ -92,9 +94,9 @@ and <code>timestamp_us</code>.
 See the <a href="https://sensors.ini.ch/research/projects/dextra">Dextra project</a>
 and <a href="https://github.com/SensorsINI/jaer">jAER</a>.</p>
 <hr>
-<h3>EventCountFrames (Roshambo)</h3>
+<h3>EventFrames (Roshambo)</h3>
 <ol>
-<li>Set <code>outputMode</code> to <b>EventCountFrames</b>. Defaults: output
+<li>Set <code>outputMode</code> to <b>EventFrames</b>. Defaults: output
 <b>64&times;64</b>, <code>dvsGrayScale=16</code>, <code>rectifyPolarities=true</code>,
 <code>normalizeFrame=false</code>, <code>showOutput=true</code>, TCP port
 <code>14100</code>. Use the <b>Show output</b> toggle to pop up or hide the DVS histogram window.</li>
@@ -129,12 +131,13 @@ Both are the 32-bit jAER timestamp, zero-extended.
 pyjaer <code>event_frame()</code> returns <code>image</code> (uint8),
 <code>timestamp_start_us</code>, and <code>timestamp_end_us</code>.</p>
 <hr>
-<h3>EventWindows (FireNet / E2VID)</h3>
+<h3>EventPackets (FireNet / E2VID)</h3>
 <ol>
-<li>Set <code>outputMode</code> to <b>EventWindows</b>. Leave
+<li>Set <code>outputMode</code> to <b>EventPackets</b>. Leave
 <code>eventsPerWindow=0</code> to use
 <code>width &times; height &times; numEventsPerPixel</code> (0.35, same as E2VID).
-Default TCP port is <code>14101</code>.</li>
+<code>eventWindowTimeSliceMethod</code> can be <code>EventCount</code> or
+<code>TimeIntervalUs</code>. Default TCP port is <code>14101</code>.</li>
 <li>Leave <code>flipY</code> checked (default on in this mode): jAER
 <code>y=0</code> is lower-left; Python / OpenCV / FireNet use upper-left, so
 exported <code>y</code> is <code>height-1-y</code>.</li>
@@ -157,7 +160,7 @@ Default TCP is <code>127.0.0.1:{controlPort}</code>.</li>
 <h3>APS frames (DAVIS grayscale)</h3>
 <ol>
 <li>Check <b>publishAps</b>. This does not change <code>outputMode</code>, so
-EventWindows or EventCountFrames keeps its own file and port.</li>
+EventPackets or EventFrames keeps its own file and port.</li>
 <li>Remote command <code>sharedmemory aps on</code> (and <code>sharedmemory aps off</code>).
 pyjaer <code>jaer.aps_frame()</code> sends <code>aps on</code> on the first call.
 <code>sharedmemory off</code> stops APS as well as the DVS publisher.</li>
@@ -181,9 +184,11 @@ from that frame's min and max), and <code>timestamp_us</code> (frame end).
 (<code>image</code> uint8, plus start and end timestamps), not this picture.</p>
 <hr>
 <h3>Protocol (shared)</h3>
-<p>EventCountFrames and EventWindows share one mmap and one localhost
-<b>TCP control channel</b>. EventCountFrames uses a 32-slot ring so every
-histogram is published. EventWindows and APS stay double-buffered. APS frames
+<p>Remote commands and saved preferences still accept the former names
+<code>EventWindows</code> and <code>EventCountFrames</code>.</p>
+<p>EventFrames and EventPackets share one mmap and one localhost
+<b>TCP control channel</b>. EventFrames uses a 32-slot ring so every
+histogram is published. EventPackets and APS stay double-buffered. APS frames
 use a second file and a second port. Both speak JSON lines on
 <code>127.0.0.1</code>: <code>HELLO</code> on connect, one <code>FRAME_READY</code>
 per published frame. The consumer reads the next unread <code>seq</code> as
@@ -223,8 +228,8 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private static final long PORT_WARNING_GAP_MS = 15_000L;
 
     public static final String GROUP_OUTPUT = "1. Output";
-    public static final String GROUP_EVENTS = "2. Event windows (FireNet)";
-    public static final String GROUP_FRAMES = "3. Frames (Roshambo)";
+    public static final String GROUP_EVENTS = "2. Event packets (e.g. FireNet)";
+    public static final String GROUP_FRAMES = "3. Event frames (e.g. Roshambo)";
     public static final String GROUP_CROPPING = "4. Cropping";
     public static final String GROUP_APS = "5. APS frames";
 
@@ -232,20 +237,19 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
      * Payload written to each mmap slot.
      */
     public enum OutputMode {
-        EventCountFrames,
-        EventWindows
+        EventFrames,
+        EventPackets
     }
 
     /**
-     * How EventWindows slices are closed (independent of DvsFramer frame slicing).
+     * How EventPackets slices are closed (independent of DvsFramer frame slicing).
      */
     public enum EventWindowTimeSliceMethod {
         EventCount,
         TimeIntervalUs
     }
 
-    private OutputMode outputMode = OutputMode.valueOf(
-            getString("outputMode", OutputMode.EventCountFrames.name()));
+    private OutputMode outputMode = restoredOutputMode();
     private String mmapPath;
     private int controlPort;
     private boolean flipY;
@@ -317,12 +321,16 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         hideProperty("showFrames");
         hideProperty("showOutput");
         setShowOutput(getBoolean("showOutput", getBoolean("showFrames", true)));
+        setGroupTooltip(GROUP_EVENTS,
+                "Packed (t,x,y,p) packets for FireNet / E2VID. A packet closes after a constant event count or a constant duration.");
+        setGroupTooltip(GROUP_FRAMES,
+                "Uint8 event-count frames for Roshambo. A frame closes after a constant event count, a constant duration, or an area event count.");
         setPropertyTooltipBold(GROUP_OUTPUT, "outputMode",
-                "EventCountFrames: 64x64 uint8 histograms (Roshambo). EventWindows: packed (t,x,y,p) (FireNet / E2VID)");
+                "EventFrames: 64x64 uint8 frames (Roshambo). EventPackets: packed (t,x,y,p) (FireNet / E2VID)");
         setPropertyTooltip(GROUP_OUTPUT, "mmapPath", "memory-mapped file path shared with the Python consumer");
         setPropertyTooltip(GROUP_OUTPUT, "controlPort", "localhost TCP port for JSON-lines HELLO / FRAME_READY (127.0.0.1 only)");
         setPropertyTooltip(GROUP_OUTPUT, "flipY",
-                "EventCountFrames: write row 0 as sensor y=height-1 (OpenCV). EventWindows: export y with 0 at the top (default on)");
+                "EventFrames: write row 0 as sensor y=height-1 (OpenCV). EventPackets: export y with 0 at the top (default on)");
         setPropertyTooltip(GROUP_OUTPUT, "deleteMmapOnCleanup", "delete the mmap file when the filter is disabled or jAER exits");
         setPropertyTooltip(GROUP_FRAMES, "outputImageWidth",
                 "histogram width, at most the sensor width (Roshambo default 64)");
@@ -330,23 +338,23 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                 "histogram height, at most the sensor height (Roshambo default 64)");
         setPropertyTooltip(GROUP_FRAMES, "dvsGrayScale", "full-scale event count; pixels scaled to 0-255");
         setPropertyTooltip(GROUP_FRAMES, "dvsEventsPerFrame", "events accumulated per histogram frame");
-        setPropertyTooltip(GROUP_FRAMES, "timeSliceMethod", "close a histogram after N events or after timeDurationUsPerFrame");
-        setPropertyTooltip(GROUP_FRAMES, "timeDurationUsPerFrame", "histogram duration when timeSliceMethod is TimeIntervalUs");
+        setPropertyTooltip(GROUP_FRAMES, "timeSliceMethod", "close a frame after N events, after timeDurationUsPerFrame, or after an area event count");
+        setPropertyTooltip(GROUP_FRAMES, "timeDurationUsPerFrame", "frame duration when timeSliceMethod is TimeIntervalUs");
         setPropertyTooltip(GROUP_FRAMES, "rectifyPolarities", "ignore ON/OFF sign (Roshambo default on)");
         setPropertyTooltip(GROUP_FRAMES, "normalizeFrame", "3-sigma normalize (Roshambo default off)");
         setPropertyTooltip(GROUP_FRAMES, "showOutput",
-                "Show or hide the EventCountFrames DVS histogram window. EventWindows has no DVS frame preview");
+                "Show or hide the EventFrames DVS histogram window. EventPackets has no DVS frame preview");
         setPropertyTooltip(GROUP_FRAMES, "renderAllDvsFrames",
                 "Play every completed DVS histogram in the preview window. Single-step then shows a short video of that packet. Off (default) draws only the last frame");
         setPropertyTooltip(GROUP_CROPPING, "frameCutTop", "pixels to cut from the top of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutBottom", "pixels to cut from the bottom of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutLeft", "pixels to cut from the left of the original image before downsampling");
         setPropertyTooltip(GROUP_CROPPING, "frameCutRight", "pixels to cut from the right of the original image before downsampling");
-        setPropertyTooltip(GROUP_EVENTS, "eventsPerWindow", "events per window when EventCount; 0 = width*height*numEventsPerPixel");
+        setPropertyTooltip(GROUP_EVENTS, "eventsPerWindow", "events per packet when EventCount; 0 = width*height*numEventsPerPixel");
         setPropertyTooltip(GROUP_EVENTS, "numEventsPerPixel", "used when eventsPerWindow=0 (E2VID default 0.35)");
-        setPropertyTooltip(GROUP_EVENTS, "eventWindowTimeSliceMethod", "close a window after N events or after eventWindowDurationUs");
-        setPropertyTooltip(GROUP_EVENTS, "eventWindowDurationUs", "window duration in microseconds when TimeIntervalUs");
-        setPropertyTooltip(GROUP_EVENTS, "maxEvents", "mmap slot capacity (must be >= events per window)");
+        setPropertyTooltip(GROUP_EVENTS, "eventWindowTimeSliceMethod", "close a packet after N events or after eventWindowDurationUs");
+        setPropertyTooltip(GROUP_EVENTS, "eventWindowDurationUs", "packet duration in microseconds when TimeIntervalUs");
+        setPropertyTooltip(GROUP_EVENTS, "maxEvents", "mmap slot capacity (must be >= events per packet)");
         setPropertyTooltip(GROUP_APS, "publishAps",
                 "Publish each grayscale DAVIS frame on its own mmap and TCP port. Does not change outputMode");
         setPropertyTooltip(GROUP_APS, "apsMmapPath", "mmap file for uint16 APS frames");
@@ -424,13 +432,52 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         return className;
     }
 
+    /**
+     * Parses {@code EventPackets} or {@code EventFrames}.
+     * Accepts the former names {@code EventWindows} and {@code EventCountFrames}.
+     *
+     * @return the mode, or null if the name is unknown
+     */
+    public static OutputMode parseOutputMode(String name) {
+        if (name == null) {
+            return null;
+        }
+        String n = name.trim();
+        if (n.equalsIgnoreCase(OutputMode.EventPackets.name())
+                || n.equalsIgnoreCase("EventWindows")) {
+            return OutputMode.EventPackets;
+        }
+        if (n.equalsIgnoreCase(OutputMode.EventFrames.name())
+                || n.equalsIgnoreCase("EventCountFrames")) {
+            return OutputMode.EventFrames;
+        }
+        return null;
+    }
+
+    private static String legacyOutputModeName(OutputMode mode) {
+        return mode == OutputMode.EventPackets ? "EventWindows" : "EventCountFrames";
+    }
+
+    private OutputMode restoredOutputMode() {
+        String saved = getString("outputMode", OutputMode.EventFrames.name());
+        OutputMode parsed = parseOutputMode(saved);
+        if (parsed == null) {
+            log.warning("Unknown DNN outputMode " + saved + "; using EventFrames");
+            parsed = OutputMode.EventFrames;
+        }
+        if (!parsed.name().equals(saved)) {
+            putString("outputMode", parsed.name());
+        }
+        return parsed;
+    }
+
     public static String defaultMmapPath(OutputMode mode) {
-        String name = mode == OutputMode.EventWindows ? "jaer_dvs_events.mmap" : "jaer_dvs_frames.mmap";
+        String name = mode == OutputMode.EventPackets ? "jaer_dvs_events.mmap" : "jaer_dvs_frames.mmap";
         return new File(net.sf.jaer.util.JaerTmpdir.get(), name).getAbsolutePath();
     }
 
     public static int defaultControlPort(OutputMode mode) {
-        return mode == OutputMode.EventWindows ? DEFAULT_CONTROL_PORT_EVENTS : DEFAULT_CONTROL_PORT_FRAMES;
+        return mode == OutputMode.EventPackets ? DEFAULT_CONTROL_PORT_EVENTS : DEFAULT_CONTROL_PORT_FRAMES;
     }
 
     public static String defaultApsMmapPath() {
@@ -438,7 +485,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     public static boolean defaultFlipY(OutputMode mode) {
-        return mode == OutputMode.EventWindows;
+        return mode == OutputMode.EventPackets;
     }
 
     public static int slotSizeU8(int width, int height) {
@@ -478,9 +525,28 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     private void loadSettingsForMode() {
-        mmapPath = getString(mmapPathKey(), defaultMmapPath(outputMode));
-        controlPort = getInt(controlPortKey(), defaultControlPort(outputMode));
-        flipY = getBoolean(flipYKey(), defaultFlipY(outputMode));
+        String legacy = legacyOutputModeName(outputMode);
+        String pathKey = mmapPathKey();
+        String portKey = controlPortKey();
+        String flipKey = flipYKey();
+        if (!isPreferenceStored(pathKey) && isPreferenceStored("mmapPath." + legacy)) {
+            mmapPath = getString("mmapPath." + legacy, defaultMmapPath(outputMode));
+            putString(pathKey, mmapPath);
+        } else {
+            mmapPath = getString(pathKey, defaultMmapPath(outputMode));
+        }
+        if (!isPreferenceStored(portKey) && isPreferenceStored("controlPort." + legacy)) {
+            controlPort = getInt("controlPort." + legacy, defaultControlPort(outputMode));
+            putInt(portKey, controlPort);
+        } else {
+            controlPort = getInt(portKey, defaultControlPort(outputMode));
+        }
+        if (!isPreferenceStored(flipKey) && isPreferenceStored("flipY." + legacy)) {
+            flipY = getBoolean("flipY." + legacy, defaultFlipY(outputMode));
+            putBoolean(flipKey, flipY);
+        } else {
+            flipY = getBoolean(flipKey, defaultFlipY(outputMode));
+        }
     }
 
     private int chipWidth() {
@@ -599,7 +665,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     synchronized public void setOutputImageWidth(int width) {
         int sensor = chip != null ? chip.getSizeX() : 0;
         super.setOutputImageWidth(clipOutputDim(width, sensor));
-        if (outputMode == OutputMode.EventCountFrames && publisherRunning.get()) {
+        if (outputMode == OutputMode.EventFrames && publisherRunning.get()) {
             remapU8(getOutputImageWidth(), getOutputImageHeight());
         }
     }
@@ -608,7 +674,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     synchronized public void setOutputImageHeight(int height) {
         int sensor = chip != null ? chip.getSizeY() : 0;
         super.setOutputImageHeight(clipOutputDim(height, sensor));
-        if (outputMode == OutputMode.EventCountFrames && publisherRunning.get()) {
+        if (outputMode == OutputMode.EventFrames && publisherRunning.get()) {
             remapU8(getOutputImageWidth(), getOutputImageHeight());
         }
     }
@@ -642,7 +708,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         if (!publisherRunning.get()) {
             return in;
         }
-        if (outputMode == OutputMode.EventCountFrames) {
+        if (outputMode == OutputMode.EventFrames) {
             return super.filterPacket(in);
         }
         return filterEventWindows(in);
@@ -650,7 +716,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     @Override
     protected void processDvsFrame(DvsFrame frame) {
-        if (outputMode != OutputMode.EventCountFrames) {
+        if (outputMode != OutputMode.EventFrames) {
             return;
         }
         publishU8Frame(frame);
@@ -737,7 +803,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             // Bind before mapping. A failed bind must not rewrite or delete the
             // mmap file that the process already holding the port is using.
             startControlServer();
-            if (outputMode == OutputMode.EventWindows) {
+            if (outputMode == OutputMode.EventPackets) {
                 int target = targetEventsPerWindow();
                 int cap = Math.max(maxEvents, target);
                 maxEvents = cap;
@@ -753,11 +819,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             }
             publisherRunning.set(true);
             lastError = null;
-            if (outputMode == OutputMode.EventWindows) {
-                log.info(String.format("DNNOutputViaSharedMemory EventWindows mmap=%s  TCP=127.0.0.1:%d  %dx%d  maxEvents=%d  N=%d",
+            if (outputMode == OutputMode.EventPackets) {
+                log.info(String.format("DNNOutputViaSharedMemory EventPackets mmap=%s  TCP=127.0.0.1:%d  %dx%d  maxEvents=%d  N=%d",
                         mmapPath, controlPort, chipWidth(), chipHeight(), mappedMaxEvents, targetEventsPerWindow()));
             } else {
-                log.info(String.format("DNNOutputViaSharedMemory EventCountFrames mmap=%s  TCP=127.0.0.1:%d  %dx%d",
+                log.info(String.format("DNNOutputViaSharedMemory EventFrames mmap=%s  TCP=127.0.0.1:%d  %dx%d",
                         mmapPath, controlPort, getOutputImageWidth(), getOutputImageHeight()));
             }
         } catch (IOException e) {
@@ -823,7 +889,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                 }
             } catch (IOException resizeFailed) {
                 // Windows refuses setLength while any mapping of this file is
-                // still open. Keep a larger existing EventWindows file rather
+                // still open. Keep a larger existing EventPackets file rather
                 // than dropping the publisher.
                 long existing = mmapFile.length();
                 int existingMax = maxEventsForFileSize(existing);
@@ -1203,7 +1269,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     private String helloJson() {
-        if (outputMode == OutputMode.EventWindows) {
+        if (outputMode == OutputMode.EventPackets) {
             return String.format(
                     "{\"type\":\"HELLO\",\"version\":%d,\"kind\":\"event_window\",\"path\":\"%s\",\"width\":%d,\"height\":%d,\"header_bytes\":%d,\"num_buffers\":%d,\"event_bytes\":%d,\"max_events\":%d,\"dtype\":\"EVENT\"}",
                     PROTOCOL_VERSION, jsonEscape(mmapPath), chipWidth(), chipHeight(), HEADER_BYTES, NUM_BUFFERS,
@@ -1236,7 +1302,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             if (lastError != null && !lastError.isEmpty()) {
                 sb.append("  ").append(lastError);
             }
-        } else if (outputMode == OutputMode.EventWindows) {
+        } else if (outputMode == OutputMode.EventPackets) {
             sb.append(Math.max(0, nextSeq - 1)).append(" windows  ");
             sb.append(chipWidth()).append('x').append(chipHeight());
             sb.append("  TCP :").append(controlPort);
@@ -1599,11 +1665,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     @Override
     protected boolean isShowFramesPreviewActive() {
-        return super.isShowFramesPreviewActive() && outputMode == OutputMode.EventCountFrames;
+        return super.isShowFramesPreviewActive() && outputMode == OutputMode.EventFrames;
     }
 
     /**
-     * EventCountFrames preview. Same flag as {@link #isShowFrames()}, exposed
+     * EventFrames preview. Same flag as {@link #isShowFrames()}, exposed
      * as {@code showOutput} so the control window can toggle the DVS histogram.
      */
     public boolean isShowOutput() {
@@ -1615,12 +1681,12 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         putBoolean("showOutput", showOutput);
     }
 
-    /** FilterPanel toggle: pop up the EventCountFrames DVS histogram. */
+    /** FilterPanel toggle: pop up the EventFrames DVS histogram. */
     public void doToggleOnShowOutput() {
         setShowOutput(true);
     }
 
-    /** FilterPanel toggle: hide the EventCountFrames DVS histogram. */
+    /** FilterPanel toggle: hide the EventFrames DVS histogram. */
     public void doToggleOffShowOutput() {
         setShowOutput(false);
     }
@@ -1648,7 +1714,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         putString(mmapPathKey(), mmapPath);
         getSupport().firePropertyChange("mmapPath", old, mmapPath);
         if (publisherRunning.get()) {
-            if (outputMode == OutputMode.EventWindows) {
+            if (outputMode == OutputMode.EventPackets) {
                 mappedWidth = 0;
                 remapEvents(chipWidth(), chipHeight(), Math.max(maxEvents, targetEventsPerWindow()));
             } else {
@@ -1752,7 +1818,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         this.maxEvents = Math.max(1, maxEvents);
         putInt("maxEvents", this.maxEvents);
         getSupport().firePropertyChange("maxEvents", old, this.maxEvents);
-        if (outputMode == OutputMode.EventWindows && publisherRunning.get()) {
+        if (outputMode == OutputMode.EventPackets && publisherRunning.get()) {
             int cap = Math.max(this.maxEvents, targetEventsPerWindow());
             if (mapped != null && mappedMaxEvents >= cap
                     && mappedWidth == chipWidth() && mappedHeight == chipHeight()) {

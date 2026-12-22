@@ -3455,8 +3455,14 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
         }
 
         private void fixTooltip() {
-            setToolTipText(String.format("Group %s (click title to %s)",
-                    getName(), collapsed ? "expand" : "collapse"));
+            String collapse = String.format("Group %s (click title to %s)",
+                    getName(), collapsed ? "expand" : "collapse");
+            String extra = getFilter() == null ? null : getFilter().getGroupTooltip(getName());
+            if (extra != null && !extra.isEmpty()) {
+                setToolTipText("<html>" + extra + "<br>" + collapse + "</html>");
+            } else {
+                setToolTipText(collapse);
+            }
         }
 
         public boolean isPopulated() {

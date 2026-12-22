@@ -7,6 +7,7 @@ bins that DV readers reject. Live camera reads stay on ``JaerRemote``.
 from pyjaer.reader.aedat4 import (
     Aedat4Error,
     Aedat4File,
+    IMU_OUT,
     Packet,
     RecordingFrame,
     StreamInfo,
@@ -14,11 +15,13 @@ from pyjaer.reader.aedat4 import (
     open_aedat4,
     read_events,
     read_frames,
+    read_imu,
 )
 
 __all__ = [
     "Aedat4Error",
     "Aedat4File",
+    "IMU_OUT",
     "Packet",
     "RecordingFrame",
     "StreamInfo",
@@ -26,4 +29,5 @@ __all__ = [
     "open_aedat4",
     "read_events",
     "read_frames",
+    "read_imu",
 ]

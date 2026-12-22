@@ -1663,8 +1663,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     remoteControl.addCommandListener(this, REMOTE_LOAD_NRV_SETTINGS + " <filename>", "load an NRV settings .txt and write it to the camera");
                     remoteControl.addCommandListener(this, REMOTE_SET_NRV_REG + " <addr> <value>", "write one NRV I2C register (hex or decimal); does not pulse other registers");
                     remoteControl.addCommandListener(this, REMOTE_QUIT, "quit jAER");
-                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " <on|off> <EventWindows|EventCountFrames> | aps <on|off> | window <EventCount|TimeIntervalUs> [n]",
-                            "enable or disable DNN shared memory. aps on publishes DAVIS frames beside the current outputMode. window sets how EventWindows closes");
+                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " <on|off> <EventPackets|EventFrames> | aps <on|off> | window <EventCount|TimeIntervalUs> [n]",
+                            "enable or disable DNN shared memory. aps on publishes DAVIS frames beside the current outputMode. window sets how EventPackets close. Former names EventWindows and EventCountFrames still work");
                     RemoteControlDiscovery.register(remoteControl, "viewer", "");
                     log.info("created " + remoteControl + " for remote control of some AEViewer functions");
                 }
@@ -14926,11 +14926,12 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
-     * {@code sharedmemory on EventWindows}, {@code sharedmemory off},
+     * {@code sharedmemory on EventPackets}, {@code sharedmemory off},
      * {@code sharedmemory aps on}, or
      * {@code sharedmemory window TimeIntervalUs 20000}. Does not take a
      * filesystem path. {@code aps} does not change {@code outputMode}.
-     * {@code window} sets how EventWindows slices close.
+     * {@code window} sets how EventPackets slices close.
+     * Former names {@code EventWindows} and {@code EventCountFrames} still work.
      */
     private RemoteResult sharedMemoryFromRemote(String line) {
         String rest = line.length() > REMOTE_SHARED_MEMORY.length()
@@ -14992,7 +14993,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             return windowBox[0] == null ? RemoteResult.fail("event window command failed") : windowBox[0];
         }
         if (tok.length < 1) {
-            return RemoteResult.fail("usage: sharedmemory <on|off> [EventWindows|EventCountFrames]");
+            return RemoteResult.fail("usage: sharedmemory <on|off> [EventPackets|EventFrames]");
         }
         final boolean on;
         if (tok[0].equalsIgnoreCase("on")) {
@@ -15000,17 +15001,16 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         } else if (tok[0].equalsIgnoreCase("off")) {
             on = false;
         } else {
-            return RemoteResult.fail("usage: sharedmemory <on|off> [EventWindows|EventCountFrames]");
+            return RemoteResult.fail("usage: sharedmemory <on|off> [EventPackets|EventFrames]");
         }
         final DNNOutputViaSharedMemory.OutputMode mode;
         if (on) {
             if (tok.length < 2) {
-                return RemoteResult.fail("usage: sharedmemory on <EventWindows|EventCountFrames>");
+                return RemoteResult.fail("usage: sharedmemory on <EventPackets|EventFrames>");
             }
-            try {
-                mode = DNNOutputViaSharedMemory.OutputMode.valueOf(tok[1]);
-            } catch (IllegalArgumentException e) {
-                return RemoteResult.fail("mode must be EventWindows or EventCountFrames");
+            mode = DNNOutputViaSharedMemory.parseOutputMode(tok[1]);
+            if (mode == null) {
+                return RemoteResult.fail("mode must be EventPackets or EventFrames");
             }
         } else {
             mode = null;
@@ -15062,7 +15062,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         return RemoteResult.ok(value);
     }
 
-    /** {@code sharedmemory window TimeIntervalUs 20000} sets how EventWindows closes. */
+    /** {@code sharedmemory window TimeIntervalUs 20000} sets how EventPackets close. */
     private RemoteResult applyEventWindow(String method, Integer value) {
         if (!(chip instanceof net.sf.jaer.chip.AEChip aeChip)) {
             return RemoteResult.fail("no chip");

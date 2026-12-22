@@ -25,6 +25,13 @@ from pyjaer.shared_memory import (
     read_next_events,
 )
 
+_SHARED_MEMORY_MODES = {
+    "eventpackets": "EventPackets",
+    "eventwindows": "EventPackets",
+    "eventframes": "EventFrames",
+    "eventcountframes": "EventFrames",
+}
+
 _ACCUMULATION_MODES = {
     "constant-duration": "constant-duration",
     "countduration": "constant-duration",
@@ -36,6 +43,25 @@ _ACCUMULATION_MODES = {
     "areaeventcount": "area-event-count",
     "aec": "area-event-count",
 }
+
+
+def canonical_shared_memory_mode(mode: str) -> str:
+    """Map EventPackets / EventFrames and the former names to the current spelling."""
+    if not isinstance(mode, str):
+        raise ValueError("mode must be EventPackets or EventFrames")
+    canonical = _SHARED_MEMORY_MODES.get(mode.strip().lower())
+    if canonical is None:
+        raise ValueError("mode must be EventPackets or EventFrames")
+    return canonical
+
+
+def _memory_mode_is(info: dict | None, canonical: str) -> bool:
+    if not info:
+        return False
+    try:
+        return canonical_shared_memory_mode(str(info.get("mode", ""))) == canonical
+    except ValueError:
+        return False
 
 
 def normalize_accumulation_mode(mode: str) -> str:
@@ -205,16 +231,15 @@ class Viewer(RemotePort):
         """Send the viewer command ``quit``. jAER then takes the normal File → Exit path."""
         return self.command("quit")
 
-    def enable_shared_memory(self, mode: str = "EventWindows") -> dict:
-        if mode not in ("EventWindows", "EventCountFrames"):
-            raise ValueError("mode must be EventWindows or EventCountFrames")
+    def enable_shared_memory(self, mode: str = "EventPackets") -> dict:
+        mode = canonical_shared_memory_mode(mode)
         value = self.command("sharedmemory on " + mode)
         if not isinstance(value, dict):
             raise CommandError(f"unexpected sharedmemory reply: {value!r}")
         return value
 
     def set_event_window(self, method: str, value: int | None = None) -> dict:
-        """Close EventWindows after a time interval or an event count.
+        """Close EventPackets after a time interval or an event count.
 
         ``method`` is ``TimeIntervalUs`` or ``EventCount``. ``value`` is
         microseconds or events. Omit ``value`` to keep the saved number.
@@ -290,33 +315,33 @@ class JaerRemote:
             self._chip = ChipPort(self.host, self.chip_port, self.timeout)
         return self._chip
 
-    def enable_shared_memory(self, mode: str = "EventWindows") -> dict:
+    def enable_shared_memory(self, mode: str = "EventPackets") -> dict:
         info = self.viewer.enable_shared_memory(mode)
         self._memory = info
         return info
 
     def events(self, timeout: float = 2.0):
-        """Next EventWindows array with fields ``t``, ``x``, ``y``, ``p``."""
+        """Next EventPackets array with fields ``t``, ``x``, ``y``, ``p``."""
         info = self._memory
-        if not info or info.get("mode") != "EventWindows":
-            info = self.enable_shared_memory("EventWindows")
+        if not _memory_mode_is(info, "EventPackets"):
+            info = self.enable_shared_memory("EventPackets")
         return read_next(info["mmap"], int(info["tcp"]), timeout)
 
     def event_window(self, timeout: float = 0.3, first: str = "newest") -> EventWindow:
-        """Next EventWindows packet this process has not already returned.
+        """Next EventPackets packet this process has not already returned.
 
         ``timeout`` is seconds to wait for a slot this process has not already
         returned. The default is 0.3. Raises TimeoutError when nothing new
         arrives. The previous slot is not returned again. ``first`` is
         ``"newest"`` or ``"oldest"`` and applies only to the first call.
 
-        ``events`` is the raw ``(t, x, y, p)`` window. EventWindows is
+        ``events`` is the raw ``(t, x, y, p)`` packet. EventPackets is
         double-buffered, so a slow reader can miss a slot. ``events()`` still
         returns the array alone and does not track ``seq``.
         """
         info = self._memory
-        if not info or info.get("mode") != "EventWindows":
-            info = self.enable_shared_memory("EventWindows")
+        if not _memory_mode_is(info, "EventPackets"):
+            info = self.enable_shared_memory("EventPackets")
         try:
             return read_next_events(info["mmap"], int(info["tcp"]), timeout, first=first)
         except TimeoutError:
@@ -324,11 +349,11 @@ class JaerRemote:
             # while this process still holds the first sharedmemory reply.
             if timeout <= 0:
                 raise
-            info = self.enable_shared_memory("EventWindows")
+            info = self.enable_shared_memory("EventPackets")
             return read_next_events(info["mmap"], int(info["tcp"]), timeout, first=first)
 
     def event_frame(self, timeout: float = 0.3, first: str = "newest") -> EventFrame:
-        """Next EventCountFrames histogram.
+        """Next EventFrames histogram.
 
         ``timeout`` is seconds to wait for a slot this process has not already
         returned. The default is 0.3. Raises TimeoutError when nothing new
@@ -341,8 +366,8 @@ class JaerRemote:
         ``seq`` is the mmap publication number.
         """
         info = self._memory
-        if not info or info.get("mode") != "EventCountFrames":
-            info = self.enable_shared_memory("EventCountFrames")
+        if not _memory_mode_is(info, "EventFrames"):
+            info = self.enable_shared_memory("EventFrames")
         return read_next_event_frame(info["mmap"], int(info["tcp"]), timeout, first=first)
 
     def enable_aps_frames(self) -> dict:

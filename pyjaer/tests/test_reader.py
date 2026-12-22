@@ -9,12 +9,13 @@ from pathlib import Path
 
 import numpy as np
 
-from pyjaer.reader import expand_lbev, open_aedat4, read_events, read_frames
-from pyjaer.reader.aedat4 import VERSION_LINE, decode_events, decode_frame
+from pyjaer.reader import IMU_OUT, expand_lbev, open_aedat4, read_events, read_frames, read_imu
+from pyjaer.reader.aedat4 import VERSION_LINE, decode_events, decode_frame, decode_imu
 from pyjaer.shared_memory import EVENT_OUT
 
 _JAER = Path(__file__).resolve().parents[2]
 _SAMPLE = _JAER / "jaerSampleData" / "DAVIS240C 2016  Tobi juggling.aedat4"
+_STEADICAM = _JAER / "jaerSampleData" / "Davis346blue 2026 Steadicam test 6mm lens.aedat4"
 _STCF = (
     _JAER
     / "tmp"
@@ -133,6 +134,16 @@ class _Builder:
         self._pending_offsets = pending
         return table
 
+    def reserve_offset_vector(self, count: int) -> tuple[int, list[int]]:
+        self._align(4)
+        start = len(self.buf)
+        self.buf.extend(struct.pack("<I", count))
+        slots = []
+        for _ in range(count):
+            slots.append(len(self.buf))
+            self.buf.extend(struct.pack("<I", 0))
+        return start, slots
+
     def patch_offsets(self) -> None:
         for pos, target in getattr(self, "_pending_offsets", []):
             struct.pack_into("<I", self.buf, pos, target - pos)
@@ -153,6 +164,9 @@ def _info_node(*, jaer: bool, size_x: int, size_y: int, lossy: bool) -> str:
         f'<attr key="source" type="string">{source}</attr>'
         f'<attr key="sizeX" type="int">{size_x}</attr>'
         f'<attr key="sizeY" type="int">{size_y}</attr>'
+        f'<attr key="originalModuleName" type="string">{module}</attr></node>'
+        f'<node name="2"><attr key="typeIdentifier" type="string">IMUS</attr>'
+        f'<attr key="source" type="string">{source}</attr>'
         f'<attr key="originalModuleName" type="string">{module}</attr></node>'
         "</node>"
     )
@@ -206,6 +220,32 @@ def _frame_packet(pixels: np.ndarray, timestamp: int) -> bytes:
     vec = builder.create_bytes_vector(raw)
     builder._pending_offsets = [(builder._pending_offsets[0][0], vec)]
     return builder.finish_size_prefixed(root, b"FRME")
+
+
+def _imu_packet(samples: np.ndarray) -> bytes:
+    builder = _Builder()
+    root = builder.create_table({0: ("offset", 0)})
+    root_slot = builder._pending_offsets[-1][0]
+    vec, slots = builder.reserve_offset_vector(len(samples))
+    builder._pending_offsets[-1] = (root_slot, vec)
+    for sample, slot in zip(samples, slots):
+        table = builder.create_table(
+            {
+                0: ("i64", int(sample["t"])),
+                1: ("f32", float(sample["temperature"])),
+                2: ("f32", float(sample["accel_x"])),
+                3: ("f32", float(sample["accel_y"])),
+                4: ("f32", float(sample["accel_z"])),
+                5: ("f32", float(sample["gyro_x"])),
+                6: ("f32", float(sample["gyro_y"])),
+                7: ("f32", float(sample["gyro_z"])),
+                8: ("f32", float(sample["mag_x"])),
+                9: ("f32", float(sample["mag_y"])),
+                10: ("f32", float(sample["mag_z"])),
+            }
+        )
+        builder._pending_offsets.append((slot, table))
+    return builder.finish_size_prefixed(root, b"IMUS")
 
 
 def _write_aedat4(path: Path, packets: list[tuple[int, bytes]], info: str) -> None:
@@ -306,6 +346,28 @@ class SyntheticFileTests(unittest.TestCase):
             self.assertEqual(int(jaer_events["y"][0]), 2)
             np.testing.assert_array_equal(frames[0].pixels, np.flipud(pixels))
 
+    def test_reads_imu_samples(self) -> None:
+        samples = np.array(
+            [
+                (1000, 28.5, 0.1, -0.9, 0.0, 1.5, -2.0, 0.25, 0.0, 0.0, 0.0),
+                (2000, 28.6, 0.2, -0.8, 0.1, 1.6, -2.1, 0.35, 0.0, 0.0, 0.0),
+            ],
+            dtype=IMU_OUT,
+        )
+        info = _info_node(jaer=True, size_x=346, size_y=260, lossy=False)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "imu.aedat4"
+            _write_aedat4(path, [(2, _imu_packet(samples))], info)
+            got = read_imu(path)
+            with open_aedat4(path) as recording:
+                packets = list(recording.packets())
+                collected = recording.imu()
+        np.testing.assert_array_equal(got, samples)
+        np.testing.assert_array_equal(collected, samples)
+        self.assertEqual(len(packets), 1)
+        self.assertEqual(packets[0].kind, "imu")
+        np.testing.assert_array_equal(packets[0].imu, samples)
+
 
 class DecoderSmokeTests(unittest.TestCase):
     def test_decode_helpers_roundtrip_synthetic_packets(self) -> None:
@@ -315,6 +377,12 @@ class DecoderSmokeTests(unittest.TestCase):
         pixels = np.array([[10, 20], [30, 40]], dtype=np.uint16)
         frame = decode_frame(_frame_packet(pixels, 7), flip_y=False)
         np.testing.assert_array_equal(frame.pixels, pixels)
+        samples = np.array(
+            [(42, 30.0, 0.0, -1.0, 0.0, 0.5, 0.0, -0.5, 0.0, 0.0, 0.0)],
+            dtype=IMU_OUT,
+        )
+        decoded_imu = decode_imu(_imu_packet(samples))
+        np.testing.assert_array_equal(decoded_imu, samples)
 
 
 @unittest.skipUnless(_SAMPLE.is_file(), "sample DAVIS recording is missing")
@@ -339,6 +407,17 @@ class SampleFileTests(unittest.TestCase):
         self.assertIsNotNone(first)
         self.assertEqual(first.pixels.shape, (180, 240))
         self.assertEqual(first.pixels.dtype, np.uint16)
+
+
+@unittest.skipUnless(_STEADICAM.is_file(), "Steadicam recording is missing")
+class SteadicamImuTests(unittest.TestCase):
+    def test_steadicam_recording_has_imu(self) -> None:
+        imu = read_imu(_STEADICAM)
+        self.assertGreater(len(imu), 0)
+        self.assertEqual(imu.dtype, IMU_OUT)
+        self.assertGreater(int(imu["t"][0]), 0)
+        self.assertTrue(np.isfinite(imu["accel_y"][0]))
+        self.assertTrue(np.isfinite(imu["gyro_x"][0]))
 
 
 @unittest.skipUnless(_STCF.is_file(), "back-corner STCF recording is missing")

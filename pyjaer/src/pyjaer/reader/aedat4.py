@@ -1,4 +1,4 @@
-"""Sequential AEDAT-4 reader for DV packets and jAER LBEV event bins."""
+"""Sequential AEDAT-4 reader for DV packets, IMU samples, and jAER LBEV event bins."""
 
 from __future__ import annotations
 
@@ -647,6 +647,13 @@ class Aedat4File:
         """All frames, in file order."""
         return [packet.frame for packet in self.packets() if packet.frame is not None]
 
+    def imu(self) -> np.ndarray:
+        """All IMU samples, concatenated in file order."""
+        chunks = [packet.imu for packet in self.packets() if packet.imu is not None]
+        if not chunks:
+            return np.empty(0, dtype=IMU_OUT)
+        return np.concatenate(chunks)
+
 
 def open_aedat4(path: str | Path, *, coordinates: Coordinates = "jaer") -> Aedat4File:
     """Open an AEDAT-4 recording. Use as a context manager."""
@@ -663,3 +670,9 @@ def read_frames(path: str | Path, *, coordinates: Coordinates = "jaer") -> list[
     """Read every frame from an AEDAT-4 file."""
     with open_aedat4(path, coordinates=coordinates) as recording:
         return recording.frames()
+
+
+def read_imu(path: str | Path) -> np.ndarray:
+    """Read every IMU sample from an AEDAT-4 file."""
+    with open_aedat4(path) as recording:
+        return recording.imu()

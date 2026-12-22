@@ -1116,8 +1116,8 @@ abstract public class DvsFramer extends EventFilter2D {
     }
 
     /**
-     * Whether the EventCountFrames ImageDisplay preview should exist.
-     * Subclasses can return false to drop the window (e.g. EventWindows mode).
+     * Whether the EventFrames ImageDisplay preview should exist.
+     * Subclasses can return false to drop the window (e.g. EventPackets mode).
      */
     protected boolean isShowFramesPreviewActive() {
         return showFrames && !filterCleanedUp;

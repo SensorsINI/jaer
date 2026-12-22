@@ -41,6 +41,8 @@ public class PropertyTooltipSupport implements HasPropertyTooltips {
      * properties in the key's group.
      */
     protected HashMap<String, ArrayList<String>> group2PropertyListMap = null;
+    /** Tooltip shown on a FilterPanel group header. */
+    protected HashMap<String, String> groupTooltipMap = null;
 
     /**
      * Set of properties that are commonly used bold rendered
@@ -164,6 +166,30 @@ public class PropertyTooltipSupport implements HasPropertyTooltips {
             return null;
         }
         return group2PropertyListMap.get(groupName);
+    }
+
+    /**
+     * Sets the tooltip for a FilterPanel group header.
+     *
+     * @param groupName the property group name, matching {@link #addPropertyToGroup}
+     * @param tooltip the tip; HTML is allowed
+     */
+    public void setGroupTooltip(String groupName, String tooltip) {
+        if (groupTooltipMap == null) {
+            groupTooltipMap = new HashMap<>();
+        }
+        groupTooltipMap.put(groupName, tooltip);
+    }
+
+    /**
+     * @param groupName the property group name
+     * @return the group-header tooltip, or null if none was set
+     */
+    public String getGroupTooltip(String groupName) {
+        if (groupTooltipMap == null || groupName == null) {
+            return null;
+        }
+        return groupTooltipMap.get(groupName);
     }
 
     /**

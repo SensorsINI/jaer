@@ -65,8 +65,8 @@ jAER writes a **memory-mapped file** and a localhost **TCP JSON-lines** control 
 
 | `outputMode` | Payload | Typical consumer | TCP |
 |--------------|---------|------------------|-----|
-| **EventCountFrames** (These frames can be exposed using **ConstantDuration**, **ConstantCount**, or **AreaEventCount** accumulation in jAER))| 64×64 uint8 event-count image. `pyjaer` `event_frame()` | [dextra-roshambo-python](https://github.com/SensorsINI/dextra-roshambo-python) | `127.0.0.1:14100` |
-| **EventWindows** | packed `(t, x, y, p)` windows of a constant # of events | [rpg_e2vid](https://github.com/SensorsINI/rpg_e2vid) / FireNet | `127.0.0.1:14101` |
+| **EventFrames** | 64×64 uint8 event-count image. Frames close on **ConstantDuration**, **ConstantCount**, or **AreaEventCount**. `pyjaer` `event_frame()` | [dextra-roshambo-python](https://github.com/SensorsINI/dextra-roshambo-python) | `127.0.0.1:14100` |
+| **EventPackets** | packed `(t, x, y, p)` packets. Packets close on a constant event count or a constant duration | [rpg_e2vid](https://github.com/SensorsINI/rpg_e2vid) / FireNet | `127.0.0.1:14101` |
 | **APS frames** (`publishAps`, not an `outputMode`) | uint16 grayscale `FramePacket`, dtype `U16` (3). `pyjaer` `aps_frame()` | FMPose3D / DAVIS | `127.0.0.1:14102` |
 
 Default mmap paths (also shown as `mmapPath` in the dialog):
@@ -76,9 +76,11 @@ Default mmap paths (also shown as `mmapPath` in the dialog):
 
 `event_frame()` in pyjaer is the event-count image: `image` is uint8 `(height, width)`, and `timestamp_start_us` / `timestamp_end_us` are the first and last event times. `aps_frame()` is the camera picture.
 
-### EventCountFrames (Roshambo hello world)
+Remote commands and saved preferences still accept the former names `EventWindows` and `EventCountFrames`.
 
-1. `outputMode` = **EventCountFrames**. Defaults: 64×64, `dvsGrayScale=16`, `rectifyPolarities=true`.
+### EventFrames (Roshambo hello world)
+
+1. `outputMode` = **EventFrames**. Defaults: 64×64, `dvsGrayScale=16`, `rectifyPolarities=true`. A frame can close after a constant event count, a constant duration, or an area event count.
 2. Play a live camera, or [Davis346 Roshambo throws](https://drive.google.com/file/d/1hEI4HMODwAu6Pm9P4oDecePbfv--Lwbg/view?usp=drive_link) with chip **Davis346blue**.
 3. Enable the filter. Overlay shows the mmap path.
 4. In `dextra-roshambo-python`:
@@ -91,9 +93,9 @@ python consumer.py --jaer-mmap /tmp/jaer/jaer_dvs_frames.mmap --serial_port None
 
 If the CNN image is upside-down, toggle **flipY** (jAER default is lower-left origin; OpenCV / training sets are often top-left).
 
-### EventWindows (FireNet / E2VID)
+### EventPackets (FireNet / E2VID)
 
-1. `outputMode` = **EventWindows**. Leave `eventsPerWindow=0` to use `width × height × numEventsPerPixel` (0.35, same as E2VID).
+1. `outputMode` = **EventPackets**. Leave `eventsPerWindow=0` to use `width × height × numEventsPerPixel` (0.35, same as E2VID). A packet can close after a constant event count or a constant duration (`TimeIntervalUs`).
 2. Leave **flipY** on (Python / OpenCV / FireNet use upper-left `y`).
 3. In `rpg_e2vid`:
 
@@ -103,7 +105,7 @@ uv run python live_reconstruction.py -c pretrained/E2VID_lightweight.pth.tar --a
 
 ### APS frames (DAVIS grayscale)
 
-Not an `outputMode`. **publishAps** writes each new grayscale `FramePacket` while EventWindows or EventCountFrames keeps running. A frame is new when its start/end timestamp pair differs from the last published pair. Playback and pause redraw can hand the same `FramePacket` to the filter again; those repeats are not written to the mmap.
+Not an `outputMode`. **publishAps** writes each new grayscale `FramePacket` while EventPackets or EventFrames keeps running. A frame is new when its start/end timestamp pair differs from the last published pair. Playback and pause redraw can hand the same `FramePacket` to the filter again; those repeats are not written to the mmap.
 
 1. Check **publishAps**, or send `sharedmemory aps on`. pyjaer `jaer.aps_frame()` sends that on the first call. `sharedmemory off` stops APS too.
 2. Default file `jaer_aps_frames.mmap` (same folder as the other two), TCP `127.0.0.1:14102`.
@@ -123,7 +125,7 @@ Not an `outputMode`. **publishAps** writes each new grayscale `FramePacket` whil
 
 Slot layout matches the other modes: two slots, 64-byte little-endian header, magic `JAER`, `seq` written last. `dtype` is `U16` (3). The sample at `(x, y)` is a uint16 at `offset = 64 + (y * width + x) * 2`. **apsFlipY** defaults off. Full header fields: in-app **Show Help** on this filter.
 
-Byte layout of the EventCountFrames and EventWindows slots (`seq` is the publication fence): in-app **Show Help**. EventCountFrames is a 32-slot ring. Every completed histogram is published. The reader takes the oldest unread `seq`. A slow reader misses overwritten slots.
+Byte layout of the EventFrames and EventPackets slots (`seq` is the publication fence): in-app **Show Help**. EventFrames is a 32-slot ring. Every completed histogram is published. The reader takes the oldest unread `seq`. A slow reader misses overwritten slots.
 
 ---
 
@@ -182,10 +184,11 @@ Optional IN/OUT markers clip the export. Optional **Apply EventFilters** writes 
 [`pyjaer.reader`](../pyjaer/README.md#recordings-on-disk) opens the file in this tree. It reads DV `EVTS` / `FRME` / `IMUS` packets and expands jAER **LBEV** lossy time bins. Install `pyjaer[reader]` for LZ4 and ZSTD.
 
 ```python
-from pyjaer.reader import read_events, read_frames
+from pyjaer.reader import read_events, read_frames, read_imu
 
 events = read_events("recording.aedat4")  # t, x, y, p
 frames = read_frames("recording.aedat4")  # DAVIS APS uint16
+imu = read_imu("recording.aedat4")        # t, temperature, accel, gyro, mag
 ```
 
 ### Read `.aedat4` directly: `pip install aedat`

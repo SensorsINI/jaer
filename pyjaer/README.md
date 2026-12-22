@@ -3,7 +3,11 @@
 `pyjaer` is a lightweight python package that controls jAER and reads camera output over a very fast local shared memory interface. It targets driving a local neural network from sensor output, either recorded or live.
 
 
-`pyjaer` launches jAER, sends its UDP remote-control commands, and reads what **File → Remote → DNN shared memory** publishes: raw `(t, x, y, p)` windows, uint8 event-count images, or DAVIS grayscale frames. `pyjaer.reader` opens an `.aedat4` file on disk, including jAER LBEV lossy event bins.
+`pyjaer` [launches jAER](#start-and-stop-jaer), sends its [UDP remote-control commands](#commands), and reads what **File → Remote → DNN shared memory** publishes ([Events and frames](#events-and-frames)), either:
+ * raw `(t, x, y, p)` packets (typically used downstream for algorithmic event-by event processing, or for driving DNNs with voxel-grids, formed downstream; [Event rate](#event-rate)),
+ * uint8 event-count images ([Event-count frames](#event-count-frames)) and/or DAVIS grayscale frames ([DAVIS grayscale and event counts](#davis-grayscale-and-event-counts); typically used for driving CNNs),
+
+ Additonally, [`pyjaer.reader`](#recordings-on-disk) opens an `.aedat4` file on disk, including jAER LBEV lossy event bins and IMU samples, typically used for offline training or inference ([Play a DAVIS recording](#play-a-davis-recording)).
 
 jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, HDF5, and CSV stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
 
@@ -116,7 +120,7 @@ frame = jaer.event_frame()            # uint8 image plus start and end timestamp
 aps = jaer.aps_frame(timeout=0.3)     # DAVIS grayscale: pixels uint16, image uint8
 ```
 
-`event_frame()` is **not** the camera picture. It returns an `EventFrame`, the event-count histogram from `outputMode` EventCountFrames:
+`event_frame()` is **not** the camera picture. It returns an `EventFrame`, the event-count histogram from `outputMode` EventFrames:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -146,30 +150,45 @@ On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and
 
 `events()` returns the next raw window. It waits up to 2 seconds.
 
-`event_window(timeout=0.3)` returns that same EventWindows packet as an `EventWindow`: `events`, `timestamp_start_us`, `timestamp_end_us`, `width`, `height`, and `seq`. It tracks `seq` the way `event_frame()` does, so a drain loop can pass `timeout=0` and `first="oldest"`. EventWindows is double-buffered. `jaer.viewer.set_event_window("TimeIntervalUs", 20000)` closes a window after 20 ms even when the event rate is low. The default EventWindows slice is an event count.
+`event_window(timeout=0.3)` returns that same EventPackets packet as an `EventWindow`: `events`, `timestamp_start_us`, `timestamp_end_us`, `width`, `height`, and `seq`. It tracks `seq` the way `event_frame()` does, so a drain loop can pass `timeout=0` and `first="oldest"`. EventPackets is double-buffered. `jaer.viewer.set_event_window("TimeIntervalUs", 20000)` closes a packet after 20 ms even when the event rate is low. The default EventPackets slice is an event count. A packet can also close on a constant duration.
 
 `event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the oldest unread slot, the next sequence number this process has not already handed back. Event-count frames use a 32-slot ring, so a burst from one jAER packet is not skipped when the reader keeps up. A slow reader still misses slots that were overwritten. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the newest frame already in the file. Pass `first="oldest"` to take the oldest slot already in the file instead. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
 
 ## Recordings on disk
 
-`pyjaer.reader` reads an `.aedat4` file without starting jAER. It decodes DV `EVTS`, `FRME`, and `IMUS` packets, LZ4 and ZSTD compression, and jAER `LBEV` lossy time bins. `aedat` and `dv-processing` stop on those `LBEV` packets.
+`pyjaer.reader` reads an `.aedat4` file without starting jAER. It decodes DV `EVTS`, `FRME`, and `IMUS` packets, LZ4 and ZSTD compression, and jAER `LBEV` lossy time bins. (External packagees [`aedat`](https://pypi.org/project/aedat/) and [`dv-processing`](https://dv-processing.inivation.com/) stop on jAER's `LBEV` packets).
+
+`read_events()`, `read_frames()`, and `read_imu()` load the whole recording into memory. `open_aedat4()` opens the file, and `packets()` yields one decoded packet at a time. `recording.events()`, `recording.frames()`, and `recording.imu()` also collect the whole file, the same as the three helpers.
 
 ```python
-from pyjaer.reader import open_aedat4, read_events, read_frames
+from pyjaer.reader import open_aedat4, read_events, read_frames, read_imu
 
-events = read_events("clip.aedat4")          # t, x, y, p
-frames = read_frames("clip.aedat4")          # DAVIS APS: pixels uint16
+events = read_events("clip.aedat4")          # every event in RAM: t, x, y, p
+frames = read_frames("clip.aedat4")          # every DAVIS APS frame in RAM: pixels uint16
+imu = read_imu("clip.aedat4")                # every IMU sample in RAM
 
 with open_aedat4("clip.aedat4") as recording:
-    print(recording.compression_name, recording.size_x, recording.size_y)
-    for packet in recording.packets():
+    print(recording.compression_name, recording.size_x, recording.size_y)  # header only
+    for packet in recording.packets():       # one packet from disk at a time
         if packet.events is not None:
-            ...
+            ...                              # this packet's events
         elif packet.frame is not None:
-            image = packet.frame.image
+            image = packet.frame.image       # this packet's grayscale image
+        elif packet.imu is not None:
+            ...                              # this packet's IMU samples
 ```
 
 Events use the same structured dtype as `events()`: `t` microseconds, `x`, `y`, `p` 0 or 1. A DAVIS frame matches `aps_frame()`: `pixels` uint16 `(height, width)`, `image` uint8 scaled from that frame, `timestamp_us` the frame end. Default `coordinates="jaer"` keeps jAER-written files in chip-view coordinates (`y=0` at the bottom). DV / iniVation files store OpenCV `y=0` at the top; the reader flips those into jAER coordinates. Pass `coordinates="file"` to keep the bytes as stored.
+
+`read_imu()` returns a structured array. A camera with no IMU stream, or with the IMU turned off, returns an empty array.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `t` | int64 | sample time, microseconds |
+| `temperature` | float32 | °C |
+| `accel_x`, `accel_y`, `accel_z` | float32 | g |
+| `gyro_x`, `gyro_y`, `gyro_z` | float32 | deg/s. `gyro_x` is tilt, `gyro_y` is yaw, `gyro_z` is roll, camera viewpoint |
+| `mag_x`, `mag_y`, `mag_z` | float32 | magnetometer. DAVIS writes 0 |
 
 Install the extra before opening a compressed file: `uv pip install pyjaer[reader]`, or from this checkout `uv pip install -e "pyjaer[reader]"`.
 
@@ -194,13 +213,13 @@ The first three scripts attach to a jAER that is already playing. If nothing ans
 
 The exposure mode is selected in the GUI: `Constant-Duration`, `Constant-Count`, or `Area-Event-Count`.
 
-In jAER, **File → Remote → DNN shared memory output…** and `outputMode` **EventCountFrames**. The first `event_frame()` call sends that command. The red boxes in the screenshot mark `outputMode` and the frame settings (`dvsEventsPerFrame`, `dvsGrayScale`). The bar at the top is the enable toggle: red is stopped, green is streaming. The same window is documented in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory).
+In jAER, **File → Remote → DNN shared memory output…** and `outputMode` **EventFrames**. The first `event_frame()` call sends that command. The red boxes in the screenshot mark `outputMode` and the frame settings (`dvsEventsPerFrame`, `dvsGrayScale`). The bar at the top is the enable toggle: red is stopped, green is streaming. The same window is documented in [DNN shared memory](../docs/README-DNN-OpenCV-ROS.md#dnn-shared-memory). EventFrames can close on a constant count, a constant duration, or an area event count.
 
-![DNN shared memory output. Red boxes mark outputMode EventCountFrames and the Frames settings.](images/dnn-shared-memory-output.png)
+![DNN shared memory output. Red boxes mark outputMode EventFrames and the Frames settings.](images/dnn-shared-memory-output.png)
 
 ### Event rate
 
-[`plot_event_rate.py`](examples/plot_event_rate.py) reads `events()`, a NumPy array with fields `t` (microseconds), `x`, `y`, and `p`. The first call sets `outputMode` to **EventWindows**.
+[`plot_event_rate.py`](examples/plot_event_rate.py) reads `events()`, a NumPy array with fields `t` (microseconds), `x`, `y`, and `p`. The first call sets `outputMode` to **EventPackets**.
 
 Each line prints that window's event count and its event rate. On some cameras every event in one window carries the same `t`, so the timestamp span is 0. The rate is then the count divided by the wall-clock time since the previous window. The plot is that rate against time since the loop started.
 
@@ -229,7 +248,7 @@ These commands are still real effects, and a host on the LAN can use them:
 - `loadnrvsettings` reads a text file and writes those register values to the camera. The parser does not run the file as code.
 - `setnrvreg` writes one I2C register.
 - `quit` exits jAER. It takes no arguments and uses the normal File → Exit path.
-- `sharedmemory on EventWindows` or `sharedmemory on EventCountFrames` turns the shared-memory filter on or off. The mode is one of those two names. `sharedmemory aps on` publishes DAVIS grayscale frames beside that mode. The commands do not take a path.
+- `sharedmemory on EventPackets` or `sharedmemory on EventFrames` turns the shared-memory filter on or off. The former names `EventWindows` and `EventCountFrames` still work. `sharedmemory aps on` publishes DAVIS grayscale frames beside that mode. The commands do not take a path.
 - `NoiseTesterFilter` can aim its CSV writer at a path in `csvFilename`. The ITD filter’s `saveitd` / `savefreqbins` commands can write a file whose name is in the command.
 - `ServoTest` and `DrummerServer` are separate lab windows with their own sockets. They are not the AEViewer or chip ports. Their commands set a servo value or a list of beat intervals.
 
@@ -237,7 +256,7 @@ The shared-memory TCP server stays on `127.0.0.1`.
 
 ## What this package does not do
 
-It does not upload itself to PyPI, speak mDNS, or open the older UDP event-stream transport. Maintainers upload a release with `ant pyjaer-publish` ([README-pyjaer-pypi.md](README-pyjaer-pypi.md)). Live events here are EventWindows from shared memory. Disk reads are `pyjaer.reader`.
+It does not upload itself to PyPI, speak mDNS, or open the older UDP event-stream transport. Maintainers upload a release with `ant pyjaer-publish` ([README-pyjaer-pypi.md](README-pyjaer-pypi.md)). Live events here are EventPackets from shared memory. Disk reads are `pyjaer.reader`.
 
 ## Virtual environment with uv
 

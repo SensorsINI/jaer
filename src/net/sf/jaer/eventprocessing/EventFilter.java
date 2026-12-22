@@ -1785,6 +1785,24 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
     }
 
     /**
+     * Sets the tooltip for a FilterPanel group header.
+     *
+     * @param groupName the property group name
+     * @param tooltip the tip; HTML is allowed
+     */
+    final public void setGroupTooltip(String groupName, String tooltip) {
+        tooltipSupport.setGroupTooltip(groupName, tooltip);
+    }
+
+    /**
+     * @param groupName the property group name
+     * @return the group-header tooltip, or null if none was set
+     */
+    public String getGroupTooltip(String groupName) {
+        return tooltipSupport.getGroupTooltip(groupName);
+    }
+
+    /**
      * Returns the set of property groups.
      *
      * @return Set view of property groups.
