@@ -10,6 +10,7 @@ import java.beans.PropertyChangeListener;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -22,6 +23,8 @@ import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.awt.event.MouseWheelEvent;
+import java.awt.event.MouseWheelListener;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.File;
@@ -52,6 +55,7 @@ import javax.swing.JTabbedPane;
 import javax.swing.JTextField;
 import javax.swing.SwingWorker;
 import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingUtilities;
 import javax.swing.border.TitledBorder;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
@@ -353,6 +357,7 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
             public void windowOpened(WindowEvent e) {
                 refreshFromViewer();
                 applyPreferenceSearch();
+                focusSearchField();
             }
 
             @Override
@@ -369,6 +374,20 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
             applyPreferenceSearch();
         }
         super.setVisible(visible);
+        if (visible) {
+            focusSearchField();
+        }
+    }
+
+    /** Put keyboard focus in the Filter field so typing can jump to a preference. */
+    private void focusSearchField() {
+        if (searchField == null) {
+            return;
+        }
+        SwingUtilities.invokeLater(() -> {
+            searchField.requestFocusInWindow();
+            searchField.selectAll();
+        });
     }
 
     /** Match the histogram right-click choice without re-applying the preference. */
@@ -404,6 +423,45 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
         getContentPane().add(tabs, BorderLayout.CENTER);
         getContentPane().add(buttons, BorderLayout.SOUTH);
         getRootPane().setDefaultButton(closeButton);
+        installSpinnerMouseWheel(getContentPane());
+    }
+
+    /** Hover a spinner and scroll to step it; consume the wheel so the tab does not also scroll. */
+    private static void installSpinnerMouseWheel(Container root) {
+        for (Component child : root.getComponents()) {
+            if (child instanceof JSpinner spinner) {
+                installSpinnerMouseWheel(spinner);
+            } else if (child instanceof Container nested) {
+                installSpinnerMouseWheel(nested);
+            }
+        }
+    }
+
+    private static void installSpinnerMouseWheel(JSpinner spinner) {
+        if (spinner == null) {
+            return;
+        }
+        MouseWheelListener wheel = (MouseWheelEvent e) -> {
+            if (!spinner.isEnabled()) {
+                return;
+            }
+            e.consume();
+            int rotation = e.getWheelRotation();
+            if (rotation == 0) {
+                return;
+            }
+            Object next = rotation < 0 ? spinner.getNextValue() : spinner.getPreviousValue();
+            if (next != null) {
+                spinner.setValue(next);
+            }
+        };
+        spinner.addMouseWheelListener(wheel);
+        for (Component child : spinner.getComponents()) {
+            child.addMouseWheelListener(wheel);
+            if (child instanceof JSpinner.DefaultEditor editor) {
+                editor.getTextField().addMouseWheelListener(wheel);
+            }
+        }
     }
 
     private JPanel buildSearchBar() {
@@ -421,6 +479,20 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
 
         searchField = new JTextField();
         searchField.setToolTipText("Show preference items whose labels contain this text");
+        searchField.addFocusListener(new FocusAdapter() {
+            private JButton savedDefaultButton;
+
+            @Override
+            public void focusGained(FocusEvent e) {
+                savedDefaultButton = getRootPane().getDefaultButton();
+                getRootPane().setDefaultButton(null);
+            }
+
+            @Override
+            public void focusLost(FocusEvent e) {
+                getRootPane().setDefaultButton(savedDefaultButton);
+            }
+        });
         searchField.getDocument().addDocumentListener(new DocumentListener() {
             @Override
             public void insertUpdate(DocumentEvent e) {
