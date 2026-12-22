@@ -11,6 +11,7 @@ import java.nio.ByteBuffer;
 
 
 import org.usb4java.Device;
+import org.usb4java.LibUsb;
 
 import eu.seebetter.ini.chips.davis.DavisConfig;
 import net.sf.jaer.aemonitor.AEPacketRaw;
@@ -105,11 +106,20 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 	public final static byte FX10_DATA_ENDPOINT_ADDRESS = (byte) 0x81;
 
 	/**
-	 * USB transfers kept in flight and their size. 48 x 256 KiB = 12 MiB, 33 ms
-	 * of stream at 384 MB/s, inside Linux's default 16 MB usbfs limit.
+	 * USB transfers kept in flight and their size. 96 x 128 KiB = 12 MiB, inside
+	 * Linux's default 16 MB usbfs limit. The camera ends a USB packet at the
+	 * latest 1 ms after an event, and every such packet ends a transfer, so the
+	 * number of transfers sets how long the host may pause at normal rates.
 	 */
-	private int usbBuffers = CypressFX3.prefs.getInt("SciDVSFX10.usbBuffers", 48);
-	private int usbBufferBytes = CypressFX3.prefs.getInt("SciDVSFX10.usbBufferBytes", 256 * 1024);
+	private int usbBuffers = CypressFX3.prefs.getInt("SciDVSFX10.usbBuffers", 96);
+	private int usbBufferBytes = CypressFX3.prefs.getInt("SciDVSFX10.usbBufferBytes", 128 * 1024);
+
+	/** First FPGA image with packet framing: from it on the compressed stream may be used on the USB link. */
+	private static final int VERSION_PACKET_FRAMING = 0x5837000F;
+	private static final short PARAM_BRIDGE_MODE = 0, PARAM_BRIDGE_VERSION = 42;
+	private static final int MODE_READOUT = 1, MODE_READOUT_COMPRESSED = 4;
+	/** Stream format written last (bridge mode), 0 = not yet written. */
+	private int streamFormat = 0;
 
 	private boolean updatedRealClockValues = false;
 
@@ -273,6 +283,35 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 			return;
 		}
 		super.spiConfigSend(moduleAddr, paramAddr, param);
+		if ((moduleAddr == CypressFX3.FPGA_APS) && (paramAddr == SciDVSFX10StreamControl.PARAM_APS_RUN) && (streamFormat != 0)) {
+			selectStreamFormat(param != 0);
+		}
+	}
+
+	/**
+	 * USB 2 carries about 43 MB/s, so the events are sent compressed there (1 to
+	 * 4 bytes per event, no loss of information). Frames are not part of the
+	 * compressed stream: with frames on, and at USB 3, the uncompressed words
+	 * are used. The converter accepts both formats in any order.
+	 */
+	private void selectStreamFormat(final boolean framesOn) throws HardwareInterfaceException {
+		final boolean usb2 = LibUsb.getDeviceSpeed(device) <= LibUsb.SPEED_HIGH;
+		int mode = SciDVSFX10HardwareInterface.MODE_READOUT;
+		if (usb2 && !framesOn) {
+			final int version = SciDVSFX10StreamControl.rawRead(controlPort(), SciDVSFX10StreamControl.MODULE_BRIDGE,
+				SciDVSFX10HardwareInterface.PARAM_BRIDGE_VERSION);
+			if (((version >>> 16) == (SciDVSFX10HardwareInterface.VERSION_PACKET_FRAMING >>> 16))
+				&& (version >= SciDVSFX10HardwareInterface.VERSION_PACKET_FRAMING)) {
+				mode = SciDVSFX10HardwareInterface.MODE_READOUT_COMPRESSED;
+			}
+		}
+		SciDVSFX10StreamControl.rawWrite(controlPort(), SciDVSFX10StreamControl.MODULE_BRIDGE,
+			SciDVSFX10HardwareInterface.PARAM_BRIDGE_MODE, mode);
+		if (mode != streamFormat) {
+			CypressFX3.log.info("SciDVSFX10: " + (usb2 ? "USB 2" : "USB 3") + " link, "
+				+ ((mode == SciDVSFX10HardwareInterface.MODE_READOUT_COMPRESSED) ? "compressed" : "uncompressed") + " event stream");
+		}
+		streamFormat = mode;
 	}
 
 	private void getRealClockValues() {
@@ -314,6 +353,7 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 		if (!wasOpen && isOpen()) {
 			streamStopped = true;
 			controlDead = false;
+			streamFormat = 0;
 			installShutdownHook();
 		}
 	}
@@ -466,6 +506,8 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 				setAeReader(reader);
 				started[0] = reader;
 				allocateAEBuffers();
+				selectStreamFormat(SciDVSFX10StreamControl.rawRead(controlPort(), SciDVSFX10StreamControl.MODULE_APS,
+					SciDVSFX10StreamControl.PARAM_APS_RUN) != 0);
 				reader.startThread(); // returns with the reads in flight
 			})) {
 				return;
@@ -563,8 +605,9 @@ public class SciDVSFX10HardwareInterface extends CypressFX3Biasgen {
 
 		/** Host-side counters of the stream (converter and decoder). */
 		public String streamSummary() {
-			return String.format("%d bytes, %d words (%d idle, %d event, %d auxiliary, %d malformed); %s", converter.bytes,
-				converter.words, converter.idleWords, converter.eventWords, converter.auxWords, converter.malformedWords,
+			return String.format("%d bytes, %d words (%d idle, %d event, %d auxiliary, %d compressed, %d malformed, %d breaks); %s",
+				converter.bytes, converter.words, converter.idleWords, converter.eventWords, converter.auxWords,
+				converter.compressedWords, converter.malformedWords, converter.compressedBreaks,
 				decoder.summary());
 		}
 
