@@ -292,9 +292,9 @@ public final class SciDVSFX10ControlSelfTest {
 		hi.spiConfigSend(CypressFX3.FPGA_IMU, (short) 2, 1);
 		check(hi.dev.log.size() == 1, "other bridge parameters and the IMU module never leave the host");
 
-		check((hi.getUsbBuffers() == 48) && (hi.getUsbBufferBytes() == (256 * 1024)), "transfer sizing 48 x 256 KiB");
+		check((hi.getUsbBuffers() == 96) && (hi.getUsbBufferBytes() == (128 * 1024)), "transfer sizing 96 x 128 KiB");
 		final CypressFX3.AEReader r = hi.new AEReader(hi);
-		check((r.getNumBuffers() == 48) && (r.getFifoSize() == (256 * 1024)), "a new reader takes the board's transfer sizing");
+		check((r.getNumBuffers() == 96) && (r.getFifoSize() == (128 * 1024)), "a new reader takes the board's transfer sizing");
 	}
 
 	// ------------------------------------------------------------ chip class for USB IDs 152A:8415 and 152A:841E
