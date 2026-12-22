@@ -87,6 +87,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
     RedoAction redoAction = new RedoAction();
 
     private HideDisabledAction hideDiabledAction;
+    private HideRemoteAction hideRemoteAction;
 
     protected HashMap<EventFilter, FilterPanel> filter2FilterPanelMap = new HashMap();
 
@@ -102,6 +103,8 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         initComponents();
         hideDiabledAction = new HideDisabledAction();
         hideDisnabledCB.setAction(hideDiabledAction);
+        hideRemoteAction = new HideRemoteAction();
+        hideRemoteCB.setAction(hideRemoteAction);
         simpleCB.setSelected(prefs.getBoolean("simpleMode", false));
         setIconImage(new javax.swing.ImageIcon(getClass().getResource(JaerConstants.ICON_IMAGE_FILTERS)).getImage());
 
@@ -184,6 +187,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
 
         // Restore last selected filter's controls, but keep the full chain visible.
         // Hide disabled is applied only when the user later shows controls (or Overview).
+        // Hide remote is already applied in rebuildContents.
         String lastFilter = chip.getPrefs().get(LAST_FILTER_SELECTED_KEY, null);
         if (lastFilter != null) {
             for (FilterPanel f : filterPanels) {
@@ -288,7 +292,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
             for (FilterPanel f : filterPanels) {
                 f.setControlsVisible(false); // hide controls for all filters, exposing chain
             }
-            updateHideDisabledVisibility(); // overview shows the full chain
+            updateHideDisabledVisibility(); // overview shows the chain, still honoring Hide remote
         }
     }
 
@@ -298,6 +302,16 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
 
     public void setHideDisabled(boolean hideDisabled) {
         hideDiabledAction.setHideDisabled(hideDisabled);
+    }
+
+    public boolean isHideRemote() {
+        return hideRemoteAction != null && hideRemoteAction.isHideRemote();
+    }
+
+    public void setHideRemote(boolean hideRemote) {
+        if (hideRemoteAction != null) {
+            hideRemoteAction.setHideRemote(hideRemote);
+        }
     }
 
     public boolean isSimpleMode() {
@@ -366,6 +380,39 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         public static final String PROP_HIDEDISABLED = "hideDisabled";
     }
 
+    private class HideRemoteAction extends AbstractAction {
+
+        private boolean hideRemote = prefs.getBoolean("hideRemote", true);
+
+        public HideRemoteAction() {
+            putValue(NAME, "Hide remote");
+            putValue(SHORT_DESCRIPTION, "<html>Hide filters that are also controlled from the AEViewer<br>"
+                    + "File → Remote menu (DNN shared memory, ROS2 / Foxglove,<br>"
+                    + "and OpenCV camera output). Uncheck to show them in this list.</html>");
+            putValue(SELECTED_KEY, hideRemote);
+        }
+
+        @Override
+        public void actionPerformed(ActionEvent e) {
+            setHideRemote(!isHideRemote());
+            putValue(SELECTED_KEY, isHideRemote());
+        }
+
+        public boolean isHideRemote() {
+            return hideRemote;
+        }
+
+        public void setHideRemote(boolean hideRemote) {
+            boolean oldHideRemote = this.hideRemote;
+            this.hideRemote = hideRemote;
+            if (oldHideRemote != this.hideRemote) {
+                updateHideDisabledVisibility();
+            }
+            putValue(SELECTED_KEY, this.hideRemote);
+            prefs.putBoolean("hideRemote", isHideRemote());
+        }
+    }
+
     private class RedoAction extends AbstractAction {
 
         public RedoAction() {
@@ -414,6 +461,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         highlightTF = new javax.swing.JTextField();
         simpleCB = new javax.swing.JCheckBox();
         hideDisnabledCB = new javax.swing.JCheckBox();
+        hideRemoteCB = new javax.swing.JCheckBox();
         scrollPane = new javax.swing.JScrollPane();
         filtersPanel = new javax.swing.JPanel();
         mainMenuBar = new javax.swing.JMenuBar();
@@ -578,6 +626,10 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         hideDisnabledCB.setText("Hide disabled");
         hideDisnabledCB.setToolTipText("");
         filterJPanel.add(hideDisnabledCB);
+
+        hideRemoteCB.setText("Hide remote");
+        hideRemoteCB.setToolTipText("<html>Hide filters that are also controlled from the AEViewer<br>File → Remote menu (DNN shared memory, ROS2 / Foxglove,<br>and OpenCV camera output). Uncheck to show them in this list.</html>");
+        filterJPanel.add(hideRemoteCB);
 
         jPanel1.add(filterJPanel);
 
@@ -900,6 +952,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
             h += p.getHeight();
             w = p.getWidth();
         }
+        updateHideDisabledVisibility();
         pack();
     }
     File lastFile;
@@ -1056,11 +1109,13 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
     }
 
     /**
-     * Applies the Hide disabled flag to top-level filter panels.
+     * Applies Hide disabled and Hide remote to top-level filter panels.
      * <p>
-     * Startup and Overview keep every filter visible so the full chain is shown.
+     * Startup and Overview keep ordinary filters visible so the chain is shown.
      * Disabled filters are hidden only when Hide disabled is on and at least one
      * filter has its controls expanded (the expanded filter stays visible).
+     * Remote I/O filters stay hidden while Hide remote is on, unless that
+     * filter's controls are expanded.
      */
     public void updateHideDisabledVisibility() {
         if (hideDiabledAction == null || filterPanels == null) {
@@ -1068,11 +1123,17 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
         }
         FilterPanel focused = getSelectedFilterPanel();
         boolean hideOthers = isHideDisabled() && focused != null;
+        boolean hideRemote = isHideRemote();
         for (FilterPanel f : filterPanels) {
+            boolean expanded = f == focused || f.isControlsVisible();
+            if (hideRemote && f.getFilter().isRemoteIo() && !expanded) {
+                f.setVisible(false);
+                continue;
+            }
             if (!hideOthers) {
                 f.setVisible(true);
             } else {
-                f.setVisible(f == focused || f.isControlsVisible() || f.getFilter().isFilterEnabled());
+                f.setVisible(expanded || f.getFilter().isFilterEnabled());
             }
         }
         if (filtersPanel != null) {
@@ -1337,6 +1398,7 @@ public class FilterFrame<PanelType extends FilterPanel> extends javax.swing.JFra
     protected javax.swing.JPanel filtersPanel;
     private javax.swing.JMenu helpMenu;
     private javax.swing.JCheckBox hideDisnabledCB;
+    private javax.swing.JCheckBox hideRemoteCB;
     private javax.swing.ButtonGroup hideHighlightBG;
     private javax.swing.JMenuItem highlightMI;
     private javax.swing.JTextField highlightTF;

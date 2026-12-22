@@ -112,6 +112,12 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
     protected boolean hideNonEnabledEnclosedFilters = false;
 
     /**
+     * True when this filter is remote I/O that is also controlled from the
+     * AEViewer File → Remote menu. FilterFrame can hide these from the list.
+     */
+    protected boolean remoteIo = false;
+
+    /**
      * Record of a property preferences information. The key is the short name,
      * e.g. "dt", the class is type of property. Class is the property type. The
      * value is the actual current value in Preferences. defaultValue is the
@@ -300,6 +306,7 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
             log.warning("Constructing prefs for " + this + ": " + e.getMessage() + " cause=" + e.getCause());
         }
         hideProperty("hideNonEnabledEnclosedFilters");
+        hideProperty("remoteIo");
     }
 
     /**
@@ -1884,6 +1891,23 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
 
     public boolean isHideNonEnabledEnclosedFilters() {
         return hideNonEnabledEnclosedFilters;
+    }
+
+    /**
+     * @return true if this filter is remote I/O also exposed in File → Remote
+     */
+    public boolean isRemoteIo() {
+        return remoteIo;
+    }
+
+    /**
+     * Marks this filter as remote I/O (File → Remote). FilterFrame Hide remote
+     * uses this flag.
+     *
+     * @param remoteIo true for remote I/O filters
+     */
+    public void setRemoteIo(boolean remoteIo) {
+        this.remoteIo = remoteIo;
     }
 
     public class CopiedProps {

@@ -426,6 +426,12 @@
                 <Property name="toolTipText" type="java.lang.String" value=""/>
               </Properties>
             </Component>
+            <Component class="javax.swing.JCheckBox" name="hideRemoteCB">
+              <Properties>
+                <Property name="text" type="java.lang.String" value="Hide remote"/>
+                <Property name="toolTipText" type="java.lang.String" value="&lt;html&gt;Hide filters that are also controlled from the AEViewer&lt;br&gt;File → Remote menu (DNN shared memory, ROS2 / Foxglove,&lt;br&gt;and OpenCV camera output). Uncheck to show them in this list.&lt;/html&gt;"/>
+              </Properties>
+            </Component>
           </SubComponents>
         </Container>
       </SubComponents>

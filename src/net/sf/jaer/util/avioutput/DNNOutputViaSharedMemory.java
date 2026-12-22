@@ -310,6 +310,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     public DNNOutputViaSharedMemory(AEChip chip) {
         super(chip);
+        setRemoteIo(true);
         loadSettingsForMode();
         setDvsGrayScale(getInt("dvsGrayScale", 16));
         setNormalizeFrame(getBoolean("normalizeFrame", false));

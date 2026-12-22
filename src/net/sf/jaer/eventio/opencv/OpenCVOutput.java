@@ -246,6 +246,7 @@ public class OpenCVOutput extends EventFilter2D {
 
     public OpenCVOutput(AEChip chip) {
         super(chip);
+        setRemoteIo(true);
         setPropertyTooltip(GROUP_SINKS, "skipChipRendering",
                 "Skip AEViewer OpenGL; leave off so Auto/RenderedPixmap can copy frames+events");
         setPropertyTooltip(GROUP_SINKS, "nonExclusive",

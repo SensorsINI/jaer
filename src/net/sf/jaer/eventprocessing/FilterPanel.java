@@ -929,8 +929,8 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
 
                     boolean hidden = filter.isPropertyHidden(p.getName());
                     if (hidden) {
-                        // hideNonEnabledEnclosedFilters is hidden on every EventFilter; skip log to reduce chatter
-                        if (!"hideNonEnabledEnclosedFilters".equals(p.getName())) {
+                        // hideNonEnabledEnclosedFilters and remoteIo are hidden on every EventFilter; skip log to reduce chatter
+                        if (!"hideNonEnabledEnclosedFilters".equals(p.getName()) && !"remoteIo".equals(p.getName())) {
                             log.log(Level.FINE, "not constructing control for {0} for hidden property {1}", new Object[]{filter.getClass().getSimpleName(), p.getName()});
                         }
                         continue;
@@ -967,6 +967,9 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
                             continue;
                         }
                         if (p.getName().equals("selected")) {// built in, skip
+                            continue;
+                        }
+                        if (p.getName().equals("remoteIo")) {// built in, skip
                             continue;
                         }
 

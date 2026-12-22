@@ -124,6 +124,7 @@ public class ROSOutput extends EventFilter2D {
 
     public ROSOutput(AEChip chip) {
         super(chip);
+        setRemoteIo(true);
         setPropertyTooltip(GROUP_SINKS, "publishRos2", "Publish sensor_msgs/Image on DDS (jros2 Fast-DDS)");
         setPropertyTooltip(GROUP_SINKS, "publishFoxglove", "Host Foxglove WebSocket (foxglove.RawImage); no ROS2 needed");
         setPropertyTooltip(GROUP_SINKS, "foxglovePort", "Foxglove WebSocket port (Studio default 8765)");
