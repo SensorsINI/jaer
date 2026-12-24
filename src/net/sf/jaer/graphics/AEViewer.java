@@ -570,6 +570,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     public File lastRecordingFolder = null;//changed pol
     File lastImageFile = null;
     File currentFile = null;
+    private static final java.util.concurrent.atomic.AtomicLong FILE_SOURCE_IDS =
+            new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
+    private volatile long fileSourceId;
     private FrameRater frameRater = null; // constructed in constructor since it needs prefs
     ChipCanvas chipCanvas;
     private volatile boolean recordingEnabled = false, recordingPaused = false;
@@ -4550,6 +4553,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      * @param f
      */
     protected void setInputFile(File f) {
+        fileSourceId = FILE_SOURCE_IDS.incrementAndGet();
         currentFile = new File(f.getPath());
         File oldFile = lastFile;
         lastFile = currentFile;
@@ -4567,6 +4571,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
      */
     public File getInputFile() {
         return currentFile;
+    }
+
+    /** Changes on every file open, including reopening the same path. Zero before any file. */
+    public long getFileSourceId() {
+        return fileSourceId;
     }
 
     /**

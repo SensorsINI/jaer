@@ -202,6 +202,9 @@ quickly as it can. The APS <code>FRAME_READY</code> sets <code>dtype</code> to
 public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
 
     public static final int PROTOCOL_VERSION = 1;
+    // Optional source ID in formerly reserved header bytes (protocol v1).
+    private static final short HAS_FILE_SOURCE_ID = 1;
+    private static final int FILE_SOURCE_ID_OFFSET = 48;
     public static final int HEADER_BYTES = 64;
     public static final int NUM_BUFFERS = 2;
     /**
@@ -283,6 +286,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private int eventCount;
     private long firstTimestampUs;
     private long lastTimestampUs;
+    private long eventFileSourceId;
     private boolean windowStarted;
 
     private ServerSocket serverSocket;
@@ -723,6 +727,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     private EventPacket<? extends BasicEvent> filterEventWindows(EventPacket<? extends BasicEvent> in) {
+        long sourceId = fileSourceId();
+        if (sourceId != eventFileSourceId) {
+            resetEventWindow();  // A partial window from the old file must never cross the boundary.
+            eventFileSourceId = sourceId;
+        }
         int width = chipWidth();
         int height = chipHeight();
         int target = targetEventsPerWindow();
@@ -1115,7 +1124,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         mapped.put(base + 2, MAGIC[2]);
         mapped.put(base + 3, MAGIC[3]);
         mapped.putShort(base + 4, (short) PROTOCOL_VERSION);
-        mapped.putShort(base + 6, (short) 0);
+        writeFileSourceId(mapped, base, eventFileSourceId);
         mapped.putInt(base + 12, width);
         mapped.putInt(base + 16, height);
         mapped.putInt(base + 20, eventCount);
@@ -1124,6 +1133,16 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         mapped.putLong(base + 28, timestampUs);
         mapped.putInt(base + 36, mappedMaxEvents);
         mapped.putInt(base + 8, seq);
+    }
+
+    private long fileSourceId() {
+        AEViewer viewer = chip == null ? null : chip.getAeViewer();
+        return viewer == null ? 0 : viewer.getFileSourceId();
+    }
+
+    private static void writeFileSourceId(ByteBuffer buffer, int base, long sourceId) {
+        buffer.putShort(base + 6, sourceId == 0 ? (short) 0 : HAS_FILE_SOURCE_ID);
+        buffer.putLong(base + FILE_SOURCE_ID_OFFSET, sourceId);
     }
 
     private void queueNotify(String json) {
@@ -1448,7 +1467,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
         apsMapped.put(base + 2, MAGIC[2]);
         apsMapped.put(base + 3, MAGIC[3]);
         apsMapped.putShort(base + 4, (short) PROTOCOL_VERSION);
-        apsMapped.putShort(base + 6, (short) 0);
+        writeFileSourceId(apsMapped, base, fileSourceId());
         apsMapped.putInt(base + 12, width);
         apsMapped.putInt(base + 16, height);
         apsMapped.putInt(base + 20, width);

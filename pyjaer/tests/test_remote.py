@@ -353,6 +353,27 @@ class MmapTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 read_next_event_frame(path, tcp_port=9, timeout=0.0, first="oldest")
 
+    def test_file_source_change_is_unread_even_with_reused_sequence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for path, read in ((_aps_file(folder), read_next_aps), (_event_file(folder), read_next_events)):
+                original = path.read_bytes()
+                size = len(original) // 2
+                old = bytearray(original[:size])
+                new = bytearray(old)
+                struct.pack_into("<H", old, 6, 1)
+                struct.pack_into("<Q", old, 48, 101)
+                struct.pack_into("<H", new, 6, 1)
+                struct.pack_into("<Q", new, 48, 102)
+                path.write_bytes(old + old)
+                first = read(path, tcp_port=9, timeout=0.0, first="oldest")
+                path.write_bytes(old + new)
+                second = read(path, tcp_port=9, timeout=0.0, first="oldest")
+                self.assertEqual((first.source_id, second.source_id), (101, 102))
+                self.assertEqual(first.seq, second.seq)
+                with self.assertRaises(TimeoutError):
+                    read(path, tcp_port=9, timeout=0.0, first="oldest")
+
 
 def _u8_ring(published: list[tuple[int, int]], num_slots: int = 4) -> bytes:
     """U8 mmap with ``num_slots`` slots. Each item is ``(seq, pixel)``."""

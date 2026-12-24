@@ -9,7 +9,7 @@
 
  Additonally, [`pyjaer.reader`](#recordings-on-disk) opens an `.aedat4` file on disk, including jAER LBEV lossy event bins and IMU samples, typically used for offline training or inference ([Play a DAVIS recording](#play-a-davis-recording)).
 
-jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, HDF5, and CSV stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md).
+jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, HDF5, and CSV stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md). Version notes are in [CHANGELOG.md](CHANGELOG.md).
 
 Install from **[PyPI](https://pypi.org/project/pyjaer/)**. Python 3.11 or newer. The live client depends on NumPy. Compressed AEDAT-4 files also need the `reader` extra (`lz4`, `zstandard`).
 
@@ -151,6 +151,8 @@ On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and
 `events()` returns the next raw window. It waits up to 2 seconds.
 
 `event_window(timeout=0.3)` returns that same EventPackets packet as an `EventWindow`: `events`, `timestamp_start_us`, `timestamp_end_us`, `width`, `height`, and `seq`. It tracks `seq` the way `event_frame()` does, so a drain loop can pass `timeout=0` and `first="oldest"`. EventPackets is double-buffered. `jaer.viewer.set_event_window("TimeIntervalUs", 20000)` closes a packet after 20 ms even when the event rate is low. The default EventPackets slice is an event count. A packet can also close on a constant duration.
+
+`EventWindow` and `ApsFrame` also expose `source_id`. It changes each time the viewer opens a recording (even if it reopens the same file). Reset any cross-packet state on a new ID and ignore older IDs that are still buffered on the other ring. `0` means no recording ID is available, as on older jAER builds.
 
 `event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the oldest unread slot, the next sequence number this process has not already handed back. Event-count frames use a 32-slot ring, so a burst from one jAER packet is not skipped when the reader keeps up. A slow reader still misses slots that were overwritten. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the newest frame already in the file. Pass `first="oldest"` to take the oldest slot already in the file instead. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
 

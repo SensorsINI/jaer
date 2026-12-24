@@ -72,6 +72,7 @@ class EventWindow:
     width: int
     height: int
     seq: int = 0
+    source_id: int = 0  # Recording generation; zero from older publishers.
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,7 @@ class ApsFrame:
     timestamp_us: int
     image: np.ndarray
     seq: int = 0
+    source_id: int = 0
 
 
 def default_mmap_path(mode: str) -> Path:
@@ -227,7 +229,11 @@ def _read_once(mapped: mmap.mmap, buffer_index: int | None) -> bytes:
     return blob
 
 
-def _oldest_unread(mapped: mmap.mmap, last: int | None) -> tuple[bytes, int] | None:
+def _file_source_id(blob: bytes) -> int:
+    return struct.unpack_from("<Q", blob, 48)[0] if struct.unpack_from("<H", blob, 6)[0] & 1 else 0
+
+
+def _oldest_unread(mapped: mmap.mmap, last: tuple[int, int] | None) -> tuple[bytes, int] | None:
     """Oldest published slot newer than ``last``. Newest slot when ``last`` is None.
 
     A publisher that starts its sequence over (every remaining seq is smaller
@@ -245,14 +251,22 @@ def _oldest_unread(mapped: mmap.mmap, last: int | None) -> tuple[bytes, int] | N
         valid.append((seq_a, blob))
     if not valid:
         return None
+    source = max(_file_source_id(blob) for _, blob in valid)
+    if source:
+        valid = [(seq, blob) for seq, blob in valid if _file_source_id(blob) == source]
     if last is None:
         seq, blob = max(valid, key=lambda item: item[0])
         return blob, seq
-    newer = [(seq, blob) for seq, blob in valid if seq > last]
+    last_source, last_seq = last
+    if source and source < last_source:
+        return None
+    if source != last_source:
+        last_seq = 0
+    newer = [(seq, blob) for seq, blob in valid if seq > last_seq]
     if newer:
         seq, blob = min(newer, key=lambda item: item[0])
         return blob, seq
-    if max(seq for seq, _blob in valid) < last:
+    if max(seq for seq, _blob in valid) < last_seq:
         seq, blob = min(valid, key=lambda item: item[0])
         return blob, seq
     return None
@@ -337,10 +351,10 @@ def read_event_frame_mmap(
 
 
 # Sequence number last returned for each mmap path. The same slot is not returned again.
-_delivered_seq: dict[str, int] = {}
+_delivered_seq: dict[str, tuple[int, int]] = {}
 
 
-def _read_next_blob(path: Path, last: int | None) -> tuple[bytes, int] | None:
+def _read_next_blob(path: Path, last: tuple[int, int] | None) -> tuple[bytes, int] | None:
     """Next unread slot, or None when the file is missing or mid-write."""
     try:
         with path.open("rb") as handle:
@@ -375,7 +389,7 @@ def _wait_for_new_blob(
     key = str(file_path.resolve())
     last = _delivered_seq.get(key)
     if last is None and first == "oldest":
-        last = 0
+        last = (0, 0)
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
         found = _read_next_blob(file_path, last)
@@ -416,7 +430,7 @@ def read_next_event_frame(
     image = decode_slot(blob)
     if image.dtype != np.uint8:
         raise ValueError("not an event-count uint8 slot")
-    _delivered_seq[key] = seq
+    _delivered_seq[key] = (_file_source_id(blob), seq)
     timestamp_end_us = struct.unpack_from("<Q", blob, 28)[0]
     timestamp_start_us = struct.unpack_from("<Q", blob, 36)[0]
     return EventFrame(
@@ -446,7 +460,8 @@ def read_next_events(
     events = decode_slot(blob)
     if events.dtype.names is None or "t" not in events.dtype.names:
         raise ValueError("not an EventPackets slot")
-    _delivered_seq[key] = seq
+    source_id = _file_source_id(blob)
+    _delivered_seq[key] = (source_id, seq)
     width = struct.unpack_from("<I", blob, 12)[0]
     height = struct.unpack_from("<I", blob, 16)[0]
     timestamp_end_us = struct.unpack_from("<Q", blob, 28)[0]
@@ -463,6 +478,7 @@ def read_next_events(
         width=int(width),
         height=int(height),
         seq=int(seq),
+        source_id=source_id,
     )
 
 
@@ -510,11 +526,13 @@ def read_next_aps(
     pixels = decode_slot(blob)
     if pixels.dtype != np.dtype("<u2"):
         raise ValueError("not an APS uint16 slot")
-    _delivered_seq[key] = seq
+    source_id = _file_source_id(blob)
+    _delivered_seq[key] = (source_id, seq)
     timestamp_us = struct.unpack_from("<Q", blob, 28)[0]
     return ApsFrame(
         pixels=pixels,
         timestamp_us=int(timestamp_us),
         image=scale_to_uint8(pixels),
         seq=int(seq),
+        source_id=source_id,
     )
