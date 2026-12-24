@@ -7,6 +7,7 @@ Production installers are built on **GitHub-hosted runners** when you **push a g
 | Installers + sample zip | [GitHub Releases](https://github.com/SensorsINI/jaer/releases) (`/releases/latest/download/…` after Latest) | `release.yml` assemble (and copy of the zip from [`sample-data-current`](https://github.com/SensorsINI/jaer/releases/tag/sample-data-current)) |
 | In-app updater descriptor | [`updates.xml`](../updates.xml) on `master` | `publish-release` job (public tags only) |
 | Download page | [jaerproject.org](https://jaerproject.org) | [GitHub Pages](../.github/workflows/pages.yml) from [`website/`](../website/) — [DNS](../website/README.md). Install steps: [jaerproject.org/install/](https://jaerproject.org/install/). Testers: **Download Snapshot** from the moving [`snapshot`](https://github.com/SensorsINI/jaer/releases/tag/snapshot) prerelease |
+| Python client | [PyPI pyjaer](https://pypi.org/project/pyjaer/) | Manual `ant pyjaer-publish` after the public jAER release. Tagging does **not** upload PyPI |
 
 `updates.xml` `baseUrl` is always `https://github.com/SensorsINI/jaer/releases/latest/download/`. The in-app checker reads that file on `master`, then downloads `baseUrl` + `fileName`. **Latest** and `updates.xml` must move together (the Approve step below).
 
@@ -78,7 +79,53 @@ Work on `master`. `VERSION.txt` is the **public** number (`3.5.2`), never `3.5.2
 
    Wait for assemble (Release is a **draft**). Download links in the notes 404 until this draft is published.
 9. **Approve the waiting deployment.** Open [Actions → Release](https://github.com/SensorsINI/jaer/actions/workflows/release.yml), open the run for this tag (it stays yellow on **publish-release**), and click **Review deployments**. Check **publish-release**, then **Approve and deploy**. There is no `ant` target and no `gh` command for this step. Required reviewer: the GitHub user **tobidelbruck**. That job commits `updates.xml` to `master` and runs `gh release edit <tag> --draft=false --latest`, which is what makes `/releases/download/<tag>/…` work. Check [Releases](https://github.com/SensorsINI/jaer/releases), in-app **Help → Check for updates**, and [jaerproject.org](https://jaerproject.org).
-10. **Package managers start at 3.5.3.** Do not `wingetcreate submit` or create `SensorsINI/homebrew-jaer` for 3.5.2 or any `-rc` tag. When Latest is public **3.5.3**, hash that tag’s exe and DMGs (not an rc) into `packaging/winget/3.5.3/` and the cask. The Linux `.deb` (`jAER_linux-amd64_*.deb`) is attached beside the `.sh` from 3.5.3 on; it is not on the 3.5.2 release. No `apt install jaer` by name. Details: [`packaging/winget/README.md`](../packaging/winget/README.md), [`packaging/homebrew/README.md`](../packaging/homebrew/README.md), [`packaging/deb/README.md`](../packaging/deb/README.md).
+10. **pyjaer on PyPI.** After Latest is the public `3.5.2` installers, publish pyjaer with that same version. Tagging does not do this. Details: [pyjaer with each jAER release](#pyjaer-with-each-jaer-release).
+11. **Package managers start at 3.5.3.** Do not `wingetcreate submit` or create `SensorsINI/homebrew-jaer` for 3.5.2 or any `-rc` tag. When Latest is public **3.5.3**, hash that tag’s exe and DMGs (not an rc) into `packaging/winget/3.5.3/` and the cask. The Linux `.deb` (`jAER_linux-amd64_*.deb`) is attached beside the `.sh` from 3.5.3 on; it is not on the 3.5.2 release. No `apt install jaer` by name. Details: [`packaging/winget/README.md`](../packaging/winget/README.md), [`packaging/homebrew/README.md`](../packaging/homebrew/README.md), [`packaging/deb/README.md`](../packaging/deb/README.md).
+
+## pyjaer with each jAER release
+
+From the next public jAER after **3.9.0**, the PyPI version matches the jAER installer: jAER `3.9.1` ships with `pyjaer==3.9.1`. Users can then `uv pip install pyjaer==3.9.1` for that installer. `pip install pyjaer` still installs the newest package.
+
+**3.9.0 stays paired with pyjaer `0.1.0`.** Do not republish or yank `0.1.0`. Live 3.9.0 uses `EventWindows` / `EventCountFrames` and `frames()`. Later pyjaer talks to later jAER.
+
+Publish pyjaer for **every public** jAER release, even when the Python client did not change. A matching version with no API change is still useful: the changelog says so, and the pin `pyjaer==N.N.N` exists.
+
+Do **not** upload PyPI from an `-rc` tag, from `snapshot`, or before Approve. Testers of an rc use that commit: `uv pip install -e pyjaer`.
+
+### Before the candidate tag
+
+On `master`, with the public number already in `VERSION.txt`:
+
+1. Set [`pyjaer/pyproject.toml`](../pyjaer/pyproject.toml) `version` to that same public number (`3.5.2` in the example above). Do not put `-rc` in the PyPI version.
+2. Update [`pyjaer/CHANGELOG.md`](../pyjaer/CHANGELOG.md). If Python changed, list the client changes. If Python did not change, add a section such as: `No client API change. Version matches jAER 3.5.2.`
+3. Mention the matching pyjaer pin in the jAER release notes.
+4. Commit and push `master` with the other release prep.
+
+If Python must ship between jAER installers, use a fourth part (`3.5.2.1`) and say which jAER it needs. Prefer waiting for the next jAER number when the live protocol changed.
+
+### After Approve
+
+When [Releases](https://github.com/SensorsINI/jaer/releases) shows the public installers as Latest:
+
+1. `uv` is on `PATH`. Log in once with `uv auth login pypi`, or set `UV_PUBLISH_TOKEN` in that shell. Do not put the token in the repo.
+2. From the jAER root, on the released commit:
+
+   ```text
+   ant pyjaer-build
+   ant pyjaer-publish
+   ```
+
+   PyPI will not replace a version that already exists. If this number was uploaded, stop and use a fourth part or the next jAER release.
+3. Check https://pypi.org/project/pyjaer/ shows the new version.
+4. Smoke-install into a clean environment, not the checkout `.venv`. On Windows the interpreter is `Scripts\python.exe`:
+
+   ```text
+   uv venv --python ">=3.11" %TEMP%\pyjaer-smoke
+   uv pip install --python %TEMP%\pyjaer-smoke\Scripts\python.exe pyjaer==3.5.2
+   %TEMP%\pyjaer-smoke\Scripts\python.exe -c "import pyjaer; print(pyjaer.__file__)"
+   ```
+
+Token, TestPyPI, and dry-run details: [`pyjaer/README-pyjaer-pypi.md`](../pyjaer/README-pyjaer-pypi.md).
 
 ## Snapshot (moving tester build)
 

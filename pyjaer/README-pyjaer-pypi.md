@@ -1,6 +1,8 @@
 # Publishing pyjaer to PyPI
 
-pyjaer is a library. It does not upload itself when it runs. Maintainers upload it from this checkout. The jAER installer release (`VERSION.txt`, git tag, GitHub Release) does not publish this package. Bump and upload pyjaer only when the Python code changes.
+pyjaer is a library. It does not upload itself when it runs. Maintainers upload it from this checkout. The jAER installer release (`VERSION.txt`, git tag, GitHub Release) does not publish this package.
+
+From the next public jAER after 3.9.0, publish pyjaer with every public jAER release and use the same version number. Publish even when the Python client did not change. jAER 3.9.0 stays paired with pyjaer `0.1.0`. The release checklist is [`docs/README-releasing-tagging.md`](../docs/README-releasing-tagging.md#pyjaer-with-each-jaer-release).
 
 This is the same shape as [v2e](https://github.com/SensorsINI/v2e): a short PyPI page, `uv build`, then `uv publish`. v2e’s page is `packaging/README.md` and its metadata is `pyproject.toml`. Here the page is [packaging/README.md](packaging/README.md) and the metadata is [pyproject.toml](pyproject.toml). Ant wraps the two uv commands.
 
@@ -80,10 +82,14 @@ Dry run, no upload, from `pyjaer/` after `ant pyjaer-build`:
 uv publish --dry-run
 ```
 
-## After a code change
+## With each public jAER release
 
-1. Bump `version` in `pyproject.toml`.
-2. `ant pyjaer-build`
-3. `ant pyjaer-publish`
+1. Set `version` in `pyproject.toml` to the public jAER number.
+2. Add the release notes to [CHANGELOG.md](CHANGELOG.md). If Python did not change, say so.
+3. After the jAER installers are Latest, `ant pyjaer-build` and `ant pyjaer-publish`.
 
-Leave `VERSION.txt` alone unless the jAER installer version is also changing.
+Do not upload from an `-rc` tag. Leave `VERSION.txt` as the jAER installer number.
+
+## After a Python-only change
+
+Prefer to wait for the next jAER release. If a PyPI upload cannot wait, use a fourth version part (`3.9.1.1`) and record which jAER it needs.

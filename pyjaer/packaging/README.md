@@ -23,4 +23,4 @@ events = jaer.events()     # NumPy array, fields t, x, y, p
 jaer.quit()
 ```
 
-The command list, shared-memory frames, and the virtual-environment steps are in the [pyjaer README](https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md).
+The command list, shared-memory frames, and the virtual-environment steps are in the [pyjaer README](https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md). Version notes are in the [changelog](https://github.com/SensorsINI/jaer/blob/master/pyjaer/CHANGELOG.md).

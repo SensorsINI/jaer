@@ -24,12 +24,14 @@
 #     from pyjaer.reader import read_events, read_frames, read_imu
 #     events = read_events("clip.aedat4")
 #   Docs: pyjaer/README.md
-#   PyPI upload: bump version below, then ant pyjaer-publish
-#   (see pyjaer/README-pyjaer-pypi.md). PyPI will not replace a version.
+#   Changelog: pyjaer/CHANGELOG.md
+#   PyPI upload: match the public jAER version, update CHANGELOG.md, then
+#   ant pyjaer-publish after that jAER is Latest. See pyjaer/README-pyjaer-pypi.md.
+#   PyPI will not replace a version. jAER 3.9.0 stays paired with 0.1.0.
 
 [project]
 name = "pyjaer"
-version = "0.1.0"
+version = "3.10.0"
 description = "Launch jAER, send RemoteControl commands, and read shared-memory events"
 # Short PyPI page. The full guide is Documentation below.
 readme = "packaging/README.md"
@@ -54,6 +56,7 @@ reader = ["lz4>=4.0", "zstandard>=0.22"]
 [project.urls]
 Homepage = "https://github.com/SensorsINI/jaer"
 Documentation = "https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md"
+Changelog = "https://github.com/SensorsINI/jaer/blob/master/pyjaer/CHANGELOG.md"
 
 [build-system]
 requires = ["setuptools>=61"]
