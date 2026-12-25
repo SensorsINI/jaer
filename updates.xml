@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <updateDescriptor baseUrl="https://github.com/SensorsINI/jaer/releases/latest/download/">
-  <entry targetMediaFileId="38" updatableVersionMin="2.0" updatableVersionMax="" fileName="jAER_macos_3_9_0.dmg" newVersion="3.9.0" newMediaFileId="38" fileSize="212775151" md5Sum="197249c49591b04872bbd6a021e131b1" sha256Sum="5429f95825fa3cbe1cf1b4844e2ece31323c262285c48853f37d8a70fad888a7" bundledJre="macos-amd64-25.0.4.tar.gz" jreMinVersion="25" jreMaxVersion="25" archive="false" singleBundle="false">
+  <entry targetMediaFileId="38" updatableVersionMin="2.0" updatableVersionMax="" fileName="jAER_macos_3_10_0.dmg" newVersion="3.10.0" newMediaFileId="38" fileSize="213221616" md5Sum="ee249a9881b427410f46ddc7b085955d" sha256Sum="1baa60b4e778401b69de616e643d5b61640db4acbaa2e2fe8040ff9ec35bd12d" bundledJre="macos-amd64-25.0.4.tar.gz" jreMinVersion="25" jreMaxVersion="25" archive="false" singleBundle="false">
     <comment language="en" />
   </entry>
-  <entry targetMediaFileId="39" updatableVersionMin="2.0" updatableVersionMax="" fileName="jAER_macos_aarch64_3_9_0.dmg" newVersion="3.9.0" newMediaFileId="39" fileSize="196890871" md5Sum="3f92ba36a0cd0ed86f5586a48eb0961f" sha256Sum="7589776408d07ff97c34b5fde04cdb1d1d706333ef93137ec8e1c9255b926224" bundledJre="macos-aarch64-25.0.4.tar.gz" jreMinVersion="25" jreMaxVersion="25" archive="false" singleBundle="false">
+  <entry targetMediaFileId="39" updatableVersionMin="2.0" updatableVersionMax="" fileName="jAER_macos_aarch64_3_10_0.dmg" newVersion="3.10.0" newMediaFileId="39" fileSize="197361912" md5Sum="9942f78a7b8aaa06c9636907418be2b5" sha256Sum="d37ed1042b25e4c8803b47b03d1548921e5d0817b8617dd4b6348d00fcfd5f9a" bundledJre="macos-aarch64-25.0.4.tar.gz" jreMinVersion="25" jreMaxVersion="25" archive="false" singleBundle="false">
     <comment language="en" />
   </entry>
-  <entry targetMediaFileId="37" updatableVersionMin="2.0" updatableVersionMax="" fileName="jAER_unix_3_9_0.sh" newVersion="3.9.0" newMediaFileId="37" fileSize="213032579" md5Sum="905ed35eafa85b94f1c3cbab4170ccb9" sha256Sum="833658bac760f026bc6954add52b9ecdd20891fa88ad8d5cc703eafdffce8bb1" bundledJre="linux-amd64-25.0.4.tar.gz" jreMinVersion="25" jreMaxVersion="25" archive="false" singleBundle="false">
+  <entry targetMediaFileId="37" updatableVersionMin="2.0" updatableVersionMax="" fileName="jAER_unix_3_10_0.sh" newVersion="3.10.0" newMediaFileId="37" fileSize="213482825" md5Sum="92680e9862bc9eb24d6bc5eac17e5a5a" sha256Sum="4730d042f24ed12159145d360bea04170abed7ac4de2b973ac52cfe35a24f24b" bundledJre="linux-amd64-25.0.4.tar.gz" jreMinVersion="25" jreMaxVersion="25" archive="false" singleBundle="false">
     <comment language="en" />
   </entry>
-  <entry targetMediaFileId="26" updatableVersionMin="2.0" updatableVersionMax="" fileName="jAER_windows-x64_3_9_0.exe" newVersion="3.9.0" newMediaFileId="26" fileSize="205378912" md5Sum="3e631fcfc3bedf2f13fcc9e7f5dea56d" sha256Sum="d191245fd6fa5d5c288f2a717645baefd206f8d4d9b61b244c7e6af1299f61e8" bundledJre="windows-amd64-25.0.4.tar.gz" jreMinVersion="25" jreMaxVersion="25" archive="false" singleBundle="false">
+  <entry targetMediaFileId="26" updatableVersionMin="2.0" updatableVersionMax="" fileName="jAER_windows-x64_3_10_0.exe" newVersion="3.10.0" newMediaFileId="26" fileSize="205835616" md5Sum="1e2771f824db3808cdc15a29f9065a77" sha256Sum="7d9f89261a395b7696b88dd4420825ed99211a46bd617a813e350b4aa0a3c6d9" bundledJre="windows-amd64-25.0.4.tar.gz" jreMinVersion="25" jreMaxVersion="25" archive="false" singleBundle="false">
     <comment language="en" />
   </entry>
 </updateDescriptor>
