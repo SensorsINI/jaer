@@ -1,12 +1,54 @@
 (function () {
   const FALLBACK = "https://github.com/SensorsINI/jaer/releases/latest";
   const PRE_FALLBACK = "https://github.com/SensorsINI/jaer/releases";
+  const GA_MEASUREMENT_ID = "G-WXF6VWGT4S";
   const LABELS = {
     windows: "Windows",
     macos_aarch64: "macOS (Apple Silicon)",
     macos_intel: "macOS (Intel)",
     linux: "Linux",
   };
+  let stablePlatform = "";
+
+  function fileNameFromHref(href) {
+    if (!href) {
+      return "";
+    }
+    try {
+      const path = new URL(href, window.location.href).pathname;
+      const parts = path.split("/");
+      return parts[parts.length - 1] || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function trackStableDownload(href, platform) {
+    if (typeof gtag !== "function") {
+      return;
+    }
+    gtag("event", "download_stable", {
+      send_to: GA_MEASUREMENT_ID,
+      transport_type: "beacon",
+      platform: platform || "unknown",
+      link_url: href || "",
+      file_name: fileNameFromHref(href),
+    });
+  }
+
+  function bindStableDownloadClicks() {
+    const btn = document.getElementById("download-btn");
+    if (btn) {
+      btn.addEventListener("click", function () {
+        trackStableDownload(btn.href, stablePlatform);
+      });
+    }
+    document.querySelectorAll("#other-platforms a[data-key]").forEach(function (a) {
+      a.addEventListener("click", function () {
+        trackStableDownload(a.href, a.getAttribute("data-key") || "");
+      });
+    });
+  }
 
   function formatSize(bytes) {
     if (typeof bytes !== "number" || bytes <= 0) {
@@ -211,6 +253,7 @@
       }
     });
 
+    stablePlatform = detected.key || "";
     fillButton(btn, meta, latest, detected, "Download Stable");
 
     const pre = latest && latest.prerelease;
@@ -300,6 +343,8 @@
         "macOS browser architecture is ambiguous. Use the macOS Apple Silicon or macOS Intel link below, or see the Install Guide.";
     }
   }
+
+  bindStableDownloadClicks();
 
   Promise.all([
     fetch("latest.json", { cache: "no-store" }).then(function (r) {
