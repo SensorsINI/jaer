@@ -7,15 +7,15 @@ From the next public jAER after 3.9.0, the PyPI version matches the jAER install
 | jAER | pyjaer |
 |------|--------|
 | 3.9.0 | `0.1.0` |
-| next public release | same number as that jAER |
+| 3.10.0 | `3.10.0` |
 
 `0.1.0` remains the live client for the public jAER **3.9.0** installer. That jAER accepts `sharedmemory on EventWindows` and `EventCountFrames`, and it has `events()` / `frames()`. Keep `0.1.0` on PyPI.
 
-The unreleased client below needs a jAER newer than 3.9.0: that build adds APS shared memory, `seq` tracking, `sharedmemory aps`, `sharedmemory window`, and the `EventPackets` / `EventFrames` names. It sends those new names, which 3.9.0 rejects. `pyjaer.reader` does not start jAER, so disk reads do not need that newer installer. Ship this client as the next jAER version, not as `0.2.0`.
+`3.10.0` needs jAER **3.10.0**: that build adds APS shared memory, `seq` tracking, `sharedmemory aps`, `sharedmemory window`, and the `EventPackets` / `EventFrames` names. It sends those new names, which 3.9.0 rejects. `pyjaer.reader` does not start jAER, so disk reads do not need that newer installer.
 
-## [Unreleased]
+## [3.10.0]
 
-Target version: the next public jAER installer number.
+Matches jAER 3.10.0.
 
 ### Added
 
