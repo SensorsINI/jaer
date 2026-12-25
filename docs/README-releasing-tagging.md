@@ -80,7 +80,7 @@ Work on `master`. `VERSION.txt` is the **public** number (`3.5.2`), never `3.5.2
    Wait for assemble (Release is a **draft**). Download links in the notes 404 until this draft is published.
 9. **Approve the waiting deployment.** Open [Actions → Release](https://github.com/SensorsINI/jaer/actions/workflows/release.yml), open the run for this tag (it stays yellow on **publish-release**), and click **Review deployments**. Check **publish-release**, then **Approve and deploy**. There is no `ant` target and no `gh` command for this step. Required reviewer: the GitHub user **tobidelbruck**. That job commits `updates.xml` to `master` and runs `gh release edit <tag> --draft=false --latest`, which is what makes `/releases/download/<tag>/…` work. Check [Releases](https://github.com/SensorsINI/jaer/releases), in-app **Help → Check for updates**, and [jaerproject.org](https://jaerproject.org).
 10. **pyjaer on PyPI.** After Latest is the public `3.5.2` installers, publish pyjaer with that same version. Tagging does not do this. Details: [pyjaer with each jAER release](#pyjaer-with-each-jaer-release).
-11. **Package managers start at 3.5.3.** Do not `wingetcreate submit` or create `SensorsINI/homebrew-jaer` for 3.5.2 or any `-rc` tag. When Latest is public **3.5.3**, hash that tag’s exe and DMGs (not an rc) into `packaging/winget/3.5.3/` and the cask. The Linux `.deb` (`jAER_linux-amd64_*.deb`) is attached beside the `.sh` from 3.5.3 on; it is not on the 3.5.2 release. No `apt install jaer` by name. Details: [`packaging/winget/README.md`](../packaging/winget/README.md), [`packaging/homebrew/README.md`](../packaging/homebrew/README.md), [`packaging/deb/README.md`](../packaging/deb/README.md).
+11. **Package managers.** After Latest is this public tag, update winget and Homebrew from that tag’s installers. Skip `-rc` tags: the public tag rebuilds the exe and DMGs, so an rc hash will not match Latest. Where to go: [Package managers](#package-managers).
 
 ## pyjaer with each jAER release
 
@@ -105,27 +105,57 @@ If Python must ship between jAER installers, use a fourth part (`3.5.2.1`) and s
 
 ### After Approve
 
-When [Releases](https://github.com/SensorsINI/jaer/releases) shows the public installers as Latest:
+When [Releases](https://github.com/SensorsINI/jaer/releases) shows the public installers as Latest, publish pyjaer from this checkout. Tagging and Approve do not upload PyPI.
 
-1. `uv` is on `PATH`. Log in once with `uv auth login pypi`, or set `UV_PUBLISH_TOKEN` in that shell. Do not put the token in the repo.
-2. From the jAER root, on the released commit:
+#### Before `ant pyjaer-publish`
+
+Do these in the **same shell** that will run Ant. A local desktop is not a trusted-publishing environment. `uv publish` reads `UV_PUBLISH_TOKEN` (or `--token`). It does **not** read `uv auth login`. That login is for fetching packages. If the token is missing, the build can succeed and the upload fails with `Trusted publishing failed` / `No OIDC token discovered` and `Missing credentials`. `uv auth login pypi` can still print `Stored credentials` in that same shell.
+
+1. Confirm Latest is this public jAER, not an `-rc` and not the previous version. `pyjaer/pyproject.toml` `version` matches that public number. [`CHANGELOG.md`](../pyjaer/CHANGELOG.md) has a section for that number.
+2. Confirm https://pypi.org/project/pyjaer/ does **not** already list this version. PyPI will not replace a version that already exists. A failed upload that never reached PyPI can be retried with the same number.
+3. `uv` is on `PATH` (`uv --version`).
+4. Put a PyPI **API token** in **this** shell. The token starts with `pypi-`. A PyPI account username and password are not enough: PyPI publishing wants the token. Create or copy the token at [PyPI account tokens](https://pypi.org/manage/account/token/). Scope it to the `pyjaer` project. Do not put the token in the repo, in Ant, in a commit, or in these notes.
+
+   PowerShell, this window only. A new window does not inherit it.
 
    ```text
-   ant pyjaer-build
+   $env:UV_PUBLISH_TOKEN = "pypi-..."
+   ```
+
+   bash:
+
+   ```text
+   export UV_PUBLISH_TOKEN=pypi-...
+   ```
+
+5. From the jAER root, on the released commit:
+
+   ```text
    ant pyjaer-publish
    ```
 
-   PyPI will not replace a version that already exists. If this number was uploaded, stop and use a fourth part or the next jAER release.
-3. Check https://pypi.org/project/pyjaer/ shows the new version.
-4. Smoke-install into a clean environment, not the checkout `.venv`. On Windows the interpreter is `Scripts\python.exe`:
+   That target builds, then uploads. `ant pyjaer-build` alone does not upload.
+6. Check https://pypi.org/project/pyjaer/ shows the new version.
+7. Smoke-install into a clean environment, not the checkout `.venv`. Use the version you just published (`3.10.0` here). `3.5.2` is only the example earlier in this page; PyPI has no `pyjaer==3.5.2`.
 
-   ```text
-   uv venv --python ">=3.11" %TEMP%\pyjaer-smoke
-   uv pip install --python %TEMP%\pyjaer-smoke\Scripts\python.exe pyjaer==3.5.2
-   %TEMP%\pyjaer-smoke\Scripts\python.exe -c "import pyjaer; print(pyjaer.__file__)"
+   PowerShell does not expand `%TEMP%`. That text becomes a folder named `%TEMP%` inside the current directory. Use `$env:TEMP`.
+
+   ```powershell
+   $smoke = Join-Path $env:TEMP "pyjaer-smoke"
+   uv venv --python ">=3.11" $smoke
+   uv pip install --python (Join-Path $smoke "Scripts\python.exe") "pyjaer==3.10.0"
+   & (Join-Path $smoke "Scripts\python.exe") -c "import pyjaer; print(pyjaer.__file__)"
    ```
 
-Token, TestPyPI, and dry-run details: [`pyjaer/README-pyjaer-pypi.md`](../pyjaer/README-pyjaer-pypi.md).
+   bash:
+
+   ```bash
+   uv venv --python ">=3.11" /tmp/pyjaer-smoke
+   uv pip install --python /tmp/pyjaer-smoke/bin/python pyjaer==3.10.0
+   /tmp/pyjaer-smoke/bin/python -c "import pyjaer; print(pyjaer.__file__)"
+   ```
+
+Token storage, TestPyPI, and dry-run details: [`pyjaer/README-pyjaer-pypi.md`](../pyjaer/README-pyjaer-pypi.md).
 
 ## Snapshot (moving tester build)
 
@@ -164,11 +194,32 @@ Do **not** `ant upload-installers` over a Release that `release.yml` already fil
 
 ## Package managers
 
-Approving **publish-release** publishes GitHub Latest and `updates.xml`. Update winget and Homebrew from that same public tag. Skip `-rc` tags; hash the exe and DMGs on the public release, because the public tag rebuilds the installers.
-
-| Catalog | Release steps |
-|---------|----------------|
-| winget (`SensorsINI.jAER`) | [`packaging/winget/README.md`](../packaging/winget/README.md) — SHA256 of the Azure-signed exe, `ManifestVersion: 1.28.0`, then the `microsoft/winget-pkgs` PR (`wingetcreate update` on later versions) |
-| Homebrew cask (`sensorsini/jaer`) | [`packaging/homebrew/README.md`](../packaging/homebrew/README.md) — SHA256 of both notarized DMGs in [`Casks/jaer.rb`](../packaging/homebrew/Casks/jaer.rb), then push the tap [`SensorsINI/homebrew-jaer`](https://github.com/SensorsINI/homebrew-jaer) |
+Approving **publish-release** publishes GitHub Latest and `updates.xml`. Update winget and Homebrew from that same public tag. Hash the public-tag exe and DMGs. The public tag rebuilds those files.
 
 The Linux `.deb` is already a Release asset from assemble. Install notes: [`packaging/deb/README.md`](../packaging/deb/README.md). Overview of all channels: [`packaging/README.md`](../packaging/README.md).
+
+### winget
+
+`winget install SensorsINI.jAER` reads Microsoft’s catalog, not the GitHub Release. After jAER is Latest, that catalog still names the previous version until a pull request to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) is merged.
+
+From the jAER repo root, after GitHub Latest is this public tag:
+
+```text
+ant winget-manifests
+ant winget-pr
+```
+
+`winget-manifests` hashes the Latest exe and writes `packaging/winget/<version>/`. `winget-pr` opens a **draft** catalog PR from your winget-pkgs fork (`WINGET_PKGS` or `%USERPROFILE%\winget-pkgs`). Review that draft, then mark it ready on GitHub. Neither target commits the jAER repo. `ant winget-update` is the same two steps in one command. Hand steps and the fork setup: [`packaging/winget/README.md`](../packaging/winget/README.md). An `-rc` exe has a different hash.
+
+### Homebrew
+
+`brew install --cask jaer` reads the tap [SensorsINI/homebrew-jaer](https://github.com/SensorsINI/homebrew-jaer), not the GitHub Release. After jAER is Latest, that tap still names the previous version until the cask is updated.
+
+From the jAER repo root, after GitHub Latest is this public tag:
+
+```text
+ant homebrew-cask
+ant homebrew-pr
+```
+
+`homebrew-cask` hashes both Latest DMGs and writes `packaging/homebrew/Casks/jaer.rb`. That step runs on Windows. `homebrew-pr` opens a **draft** PR on the tap. Review that draft, then mark it ready on GitHub. Neither target commits the jAER repo. `ant homebrew-update` is the same two steps in one command. `brew audit` and `brew upgrade` still need a Mac. Hand steps: [`packaging/homebrew/README.md`](../packaging/homebrew/README.md). An `-rc` DMG has a different hash.

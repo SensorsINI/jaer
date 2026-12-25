@@ -5,8 +5,8 @@ Installers are **GitHub Release assets** (`jAER_windows-x64_*.exe`, Intel `jAER_
 | Channel | Status | Details |
 |---------|--------|---------|
 | GitHub Releases + in-app updater | Primary | install4j standalone update downloader (`updater`) |
-| [winget](winget/) | Catalog `SensorsINI.jAER` (manifests through 3.8.0) | After each public Latest tag: [winget/README.md](winget/README.md). Publisher **Tobias Delbruck**. |
-| [Homebrew cask](homebrew/) | Tap [`SensorsINI/homebrew-jaer`](https://github.com/SensorsINI/homebrew-jaer) | After each public Latest tag: [homebrew/README.md](homebrew/README.md). Later: `homebrew/cask`. |
+| [winget](winget/) | Catalog `SensorsINI.jAER` (manifests through 3.8.0) | After each public Latest tag: `ant winget-manifests` then `ant winget-pr` (draft catalog PR). Details: [winget/README.md](winget/README.md). Publisher **Tobias Delbruck**. |
+| [Homebrew cask](homebrew/) | Tap [`SensorsINI/homebrew-jaer`](https://github.com/SensorsINI/homebrew-jaer) | After each public Latest tag: `ant homebrew-cask` then `ant homebrew-pr` (draft tap PR). Details: [homebrew/README.md](homebrew/README.md). Later: `homebrew/cask`. |
 | Linux `.deb` | CI media; first release asset **3.5.3** | [deb/](deb/) — `wget` + `sudo apt install ./file.deb`. Keep the Unix `.sh`. No apt repo. |
 | macOS notarization | GitHub Actions (`macos-latest`) | [macos-notarization.md](macos-notarization.md) — Environment `macos-notarize`; Mini is fallback |
 

@@ -1,6 +1,6 @@
 # Homebrew cask (macOS)
 
-The cask is [`Casks/jaer.rb`](Casks/jaer.rb). The tap users install from is [SensorsINI/homebrew-jaer](https://github.com/SensorsINI/homebrew-jaer) (`brew tap sensorsini/jaer`). This folder is the copy in the jAER repo. Brew reads the tap, so each release updates both files.
+The cask is [`Casks/jaer.rb`](Casks/jaer.rb). The tap users install from is [SensorsINI/homebrew-jaer](https://github.com/SensorsINI/homebrew-jaer) (`brew tap sensorsini/jaer`). That tap’s [README](https://github.com/SensorsINI/homebrew-jaer/blob/main/README.md) is the short user page. This folder is the copy in the jAER repo. Brew reads the tap, so each release updates both files.
 
 A **cask** installs a finished GUI app from a DMG. jAER is a cask, so every command uses `--cask`. A **tap** is the GitHub repo Homebrew searches besides the official catalogs. Org `SensorsINI` and repo `homebrew-jaer` are the tap `sensorsini/jaer`.
 
@@ -13,16 +13,30 @@ brew upgrade --cask jaer
 
 Homebrew 6 and later refuse the short name until that cask is trusted. The notarized DMG does not satisfy the check. `brew install --cask sensorsini/jaer/jaer` trusts only this cask.
 
-GitHub Latest and `updates.xml` are a separate step. Run the list below only after that public tag is [Latest](https://github.com/SensorsINI/jaer/releases/latest). Tag pipeline: [`docs/README-releasing-tagging.md`](../../docs/README-releasing-tagging.md). There is no helper script for this update (`scripts/` has no Homebrew target). The ant `homebrew` targets in `build.xml` only locate `libusb` on Apple Silicon.
+GitHub Latest and `updates.xml` are a separate step. Run the list below only after that public tag is [Latest](https://github.com/SensorsINI/jaer/releases/latest). Tag pipeline: [`docs/README-releasing-tagging.md`](../../docs/README-releasing-tagging.md). The ant `install-macos-libusb` target only locates `libusb` on Apple Silicon.
 
 ## After each public release
 
-On a Mac, from the jAER repo, in one shell (the `ver` variable is reused below). Set `ver` to the public tag (`3.9.0`). The cask builds the DMG names from that string: `3.9.0` fetches `jAER_macos_aarch64_3_9_0.dmg` and `jAER_macos_3_9_0.dmg`. Hash those public-tag files. The public tag rebuilds the DMGs, so a hash from an `-rc` asset will not match Latest.
+The Ant targets hash the public-tag DMGs, write the cask, and open a draft tap PR. Hashing and the draft PR run on Windows. `brew audit` and `brew upgrade` still need a Mac.
+
+```text
+ant homebrew-cask
+ant homebrew-pr
+ant homebrew-update
+```
+
+`homebrew-cask` downloads both Latest DMGs, writes `packaging/homebrew/Casks/jaer.rb`, and does not commit. Dry run: `ant "-Dhomebrew.whatif=true" homebrew-cask`.
+
+`homebrew-pr` copies that cask into a clone of [SensorsINI/homebrew-jaer](https://github.com/SensorsINI/homebrew-jaer) and opens one **draft** PR titled `Update jAER cask to <ver>`. Review that draft on GitHub, then mark it ready for review. The clone is `HOMEBREW_JAER`, then `-Dhomebrew.tap.dir=...`, then `%USERPROFILE%\homebrew-jaer` on Windows or `$HOME/homebrew-jaer` on a Mac. If that folder is missing, the target clones the tap there. Keep the clone outside Dropbox. Dry run: `ant "-Dhomebrew.whatif=true" homebrew-pr`.
+
+`homebrew-update` is a convenience target: it runs `homebrew-cask`, then `homebrew-pr`. Use the two separate targets when you want to inspect the cask before the draft PR.
+
+The numbered list below is the same process by hand. On a Mac, from the jAER repo, in one shell (the `ver` variable is reused below). Set `ver` to the public tag (`3.10.0`). The cask builds the DMG names from that string: `3.10.0` fetches `jAER_macos_aarch64_3_10_0.dmg` and `jAER_macos_3_10_0.dmg`. Hash those public-tag files. The public tag rebuilds the DMGs, so a hash from an `-rc` asset will not match Latest.
 
 1. **Confirm the release** is public and both DMGs are notarized (`spctl` / stapler; [macos-notarization.md](../macos-notarization.md)).
 
    ```bash
-   ver=3.9.0
+   ver=3.10.0
    gh release view "$ver" -R SensorsINI/jaer --json tagName,isDraft,isPrerelease
    ```
 
@@ -42,7 +56,7 @@ On a Mac, from the jAER repo, in one shell (the `ver` variable is reused below).
      "$dir/jAER_macos_${us}.dmg"
    ```
 
-3. **Confirm the installer app name** when install4j’s `installerName` may have changed. Expect `jAER 3.9.0 Installer.app` (media 38/39: `jAER ${compiler:sys.version} Installer`).
+3. **Confirm the installer app name** when install4j’s `installerName` may have changed. Expect `jAER 3.10.0 Installer.app` (media 38/39: `jAER ${compiler:sys.version} Installer`). This check needs a Mac. The cask already uses that name pattern.
 
    ```bash
    hdiutil attach "$dir/jAER_macos_aarch64_${us}.dmg"
@@ -54,7 +68,7 @@ On a Mac, from the jAER repo, in one shell (the `ver` variable is reused below).
 
 4. **Edit** [`Casks/jaer.rb`](Casks/jaer.rb):
 
-   - `version "3.9.0"`
+   - `version "3.10.0"`
    - `sha256` inside `on_arm` (aarch64 DMG)
    - `sha256` inside `on_intel` (Intel DMG)
    - the comment that names the version and the installer `.app`
@@ -63,19 +77,25 @@ On a Mac, from the jAER repo, in one shell (the `ver` variable is reused below).
 
 5. **Commit** `packaging/homebrew/Casks/jaer.rb` in the jAER repo.
 
-6. **Push the same file to the tap.**
+6. **Open a draft tap PR** with the same file. Review the draft, then mark it ready for review. Merging that PR is what moves `brew install --cask jaer`.
 
    ```bash
-   tap="${TMPDIR:-/tmp}/homebrew-jaer"
-   rm -rf "$tap"
-   git clone https://github.com/SensorsINI/homebrew-jaer.git "$tap"
+   tap="${HOME}/homebrew-jaer"
+   if [[ ! -d "$tap/.git" ]]; then
+     git clone https://github.com/SensorsINI/homebrew-jaer.git "$tap"
+   fi
+   git -C "$tap" fetch origin
+   git -C "$tap" switch main
+   git -C "$tap" pull --ff-only origin main
+   git -C "$tap" switch -c "jaer-$ver"
    cp packaging/homebrew/Casks/jaer.rb "$tap/Casks/jaer.rb"
    git -C "$tap" add Casks/jaer.rb
    git -C "$tap" commit -m "Update jAER cask to $ver"
-   git -C "$tap" push
+   git -C "$tap" push -u origin HEAD
+   gh pr create --draft --repo SensorsINI/homebrew-jaer --title "Update jAER cask to $ver" --body "Update the jAER cask to $ver from the public GitHub release DMGs."
    ```
 
-7. **Check the tap.** `brew audit --cask --online` downloads both DMGs again and checks the SHA256 values.
+7. **Check the tap** on a Mac after the draft is ready. `brew audit --cask --online` downloads both DMGs again and checks the SHA256 values.
 
    ```bash
    brew update

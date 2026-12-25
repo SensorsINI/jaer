@@ -1,16 +1,16 @@
 cask "jaer" do
-  version "3.8.0"
+  version "3.10.0"
 
-  # SHA256 of the public 3.8.0 DMGs (not an rc). Installer .app on the
-  # Apple Silicon DMG is "jAER 3.8.0 Installer.app".
+  # SHA256 of the public 3.10.0 DMGs (not an rc). Installer .app on the
+  # Apple Silicon DMG is "jAER 3.10.0 Installer.app".
   # See packaging/homebrew/README.md.
   on_arm do
-    sha256 "d3327ddf828050bc27e09d5ba0c11768c58b28c33990e77342d41e8edc9571a3"
+    sha256 "d37ed1042b25e4c8803b47b03d1548921e5d0817b8617dd4b6348d00fcfd5f9a"
 
     url "https://github.com/SensorsINI/jaer/releases/download/#{version}/jAER_macos_aarch64_#{version.tr(".", "_")}.dmg"
   end
   on_intel do
-    sha256 "f637d4a2b8d32bbc41831c0f80df8f7c61d5a6beacc02b318d3225ff31b6bc94"
+    sha256 "1baa60b4e778401b69de616e643d5b61640db4acbaa2e2fe8040ff9ec35bd12d"
 
     url "https://github.com/SensorsINI/jaer/releases/download/#{version}/jAER_macos_#{version.tr(".", "_")}.dmg"
   end

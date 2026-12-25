@@ -112,8 +112,27 @@ Releases
 pyjaer (PyPI)
   pyjaer-build            uv build in pyjaer/ (sdist + wheel in pyjaer/dist). No upload.
   pyjaer-publish          pyjaer-build, then uv publish to PyPI.
-                          Login once: uv auth login pypi. Or set UV_PUBLISH_TOKEN in the shell.
+                          Set UV_PUBLISH_TOKEN in this shell. uv auth login is not used.
                           Does not follow VERSION.txt. See pyjaer/README-pyjaer-pypi.md
+
+winget (Windows, after GitHub Latest)
+  winget-manifests        hash the Latest exe, write packaging/winget/VERSION/, winget validate.
+                          Does not commit. Dry run: ant "-Dwinget.whatif=true" winget-manifests
+  winget-pr               copy those YAML files into the winget-pkgs fork and open a draft catalog PR.
+                          Review the draft, then mark it ready on GitHub.
+                          Needs WINGET_PKGS or %USERPROFILE%\winget-pkgs. Does not commit jAER.
+  winget-update           same as winget-manifests, then winget-pr. One command for both steps.
+                          See packaging/winget/README.md
+
+homebrew (after GitHub Latest; hash and draft tap PR work without a Mac)
+  homebrew-cask           hash the Latest DMGs, write packaging/homebrew/Casks/jaer.rb.
+                          Does not commit. Dry run: ant "-Dhomebrew.whatif=true" homebrew-cask
+  homebrew-pr             copy that cask to the tap clone and open a draft tap PR.
+                          Review the draft, then mark it ready on GitHub.
+                          Clone: HOMEBREW_JAER or %USERPROFILE%\homebrew-jaer / $HOME/homebrew-jaer.
+                          Does not commit jAER. brew audit still needs a Mac.
+  homebrew-update         same as homebrew-cask, then homebrew-pr.
+                          See packaging/homebrew/README.md
 
 Scripts (not Ant)
   scripts/run-jaer-fast.bat|.sh    launch from build/classes without ant
@@ -1719,10 +1738,158 @@ See docs/README-releasing-tagging.md
     </target>
 
     <target name="pyjaer-publish" depends="pyjaer-build"
-            description="Upload pyjaer/dist to PyPI (uv publish). Needs uv auth login pypi or UV_PUBLISH_TOKEN. A version cannot be uploaded twice.">
+            description="Upload pyjaer/dist to PyPI (uv publish). Needs UV_PUBLISH_TOKEN in this shell. uv auth login is not used. A version cannot be uploaded twice.">
         <echo message="Uploading pyjaer to PyPI. The version in pyjaer/pyproject.toml cannot be replaced after this succeeds."/>
         <exec executable="uv" dir="${basedir}/pyjaer" failonerror="true" searchpath="true">
             <arg value="publish"/>
         </exec>
     </target>
+
+    <property name="winget.whatif" value="false"/>
+    <property name="winget.version" value=""/>
+    <property name="winget.prev" value=""/>
+    <property name="winget.pkgs.dir" value=""/>
+
+    <target name="-require-windows-winget" depends="checkos">
+        <fail unless="isWindows" message="winget targets run on Windows."/>
+    </target>
+
+    <target name="winget-manifests" depends="-require-windows-winget,-load-version,-winget-version-flags"
+            description="Write packaging/winget/VERSION from the GitHub Latest exe. Does not commit or open a PR.">
+        <echo message="Writing winget manifests for ${winget.version} (empty means VERSION.txt). whatif=${winget.whatif}"/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/update-winget.ps1"/>
+            <arg value="-Action"/>
+            <arg value="Manifests"/>
+            <arg value="-Version" if:set="winget.version.nonempty"/>
+            <arg value="${winget.version}" if:set="winget.version.nonempty"/>
+            <arg value="-Prev" if:set="winget.prev.nonempty"/>
+            <arg value="${winget.prev}" if:set="winget.prev.nonempty"/>
+            <arg value="-WhatIf" if:true="${winget.whatif}"/>
+        </exec>
+    </target>
+
+    <target name="-winget-version-flags">
+        <condition property="winget.version.nonempty">
+            <not>
+                <equals arg1="${winget.version}" arg2=""/>
+            </not>
+        </condition>
+        <condition property="winget.prev.nonempty">
+            <not>
+                <equals arg1="${winget.prev}" arg2=""/>
+            </not>
+        </condition>
+        <condition property="winget.pkgs.dir.nonempty">
+            <not>
+                <equals arg1="${winget.pkgs.dir}" arg2=""/>
+            </not>
+        </condition>
+    </target>
+
+    <target name="winget-pr" depends="-require-windows-winget,-load-version,-winget-version-flags"
+            description="Open a draft microsoft/winget-pkgs PR from the local fork clone. Needs packaging/winget/VERSION.">
+        <echo message="Opening draft winget-pkgs PR for ${winget.version} (empty means VERSION.txt). whatif=${winget.whatif}"/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/update-winget.ps1"/>
+            <arg value="-Action"/>
+            <arg value="Pr"/>
+            <arg value="-Version" if:set="winget.version.nonempty"/>
+            <arg value="${winget.version}" if:set="winget.version.nonempty"/>
+            <arg value="-PkgsDir" if:set="winget.pkgs.dir.nonempty"/>
+            <arg value="${winget.pkgs.dir}" if:set="winget.pkgs.dir.nonempty"/>
+            <arg value="-WhatIf" if:true="${winget.whatif}"/>
+        </exec>
+    </target>
+
+    <target name="winget-update" depends="winget-manifests,winget-pr"
+            description="Run winget-manifests, then winget-pr. Opens a draft catalog PR. Does not commit the jAER repo."/>
+
+    <property name="homebrew.whatif" value="false"/>
+    <property name="homebrew.version" value=""/>
+    <property name="homebrew.tap.dir" value=""/>
+
+    <target name="-homebrew-version-flags">
+        <condition property="homebrew.version.nonempty">
+            <not>
+                <equals arg1="${homebrew.version}" arg2=""/>
+            </not>
+        </condition>
+        <condition property="homebrew.tap.dir.nonempty">
+            <not>
+                <equals arg1="${homebrew.tap.dir}" arg2=""/>
+            </not>
+        </condition>
+    </target>
+
+    <target name="homebrew-cask" depends="-load-version,-homebrew-version-flags"
+            description="Write packaging/homebrew/Casks/jaer.rb from the GitHub Latest DMGs. Does not commit or open a PR.">
+        <echo message="Writing Homebrew cask for ${homebrew.version} (empty means VERSION.txt). whatif=${homebrew.whatif}"/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/update-homebrew.ps1"/>
+            <arg value="-Action"/>
+            <arg value="Cask"/>
+            <arg value="-Version" if:set="homebrew.version.nonempty"/>
+            <arg value="${homebrew.version}" if:set="homebrew.version.nonempty"/>
+            <arg value="-WhatIf" if:true="${homebrew.whatif}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="${basedir}/scripts/update-homebrew.sh"/>
+            <arg value="--action"/>
+            <arg value="cask"/>
+            <arg value="--version" if:set="homebrew.version.nonempty"/>
+            <arg value="${homebrew.version}" if:set="homebrew.version.nonempty"/>
+            <arg value="--whatif" if:true="${homebrew.whatif}"/>
+        </exec>
+    </target>
+
+    <target name="homebrew-pr" depends="-load-version,-homebrew-version-flags"
+            description="Open a draft SensorsINI/homebrew-jaer PR from the tap clone. Needs packaging/homebrew/Casks/jaer.rb.">
+        <echo message="Opening draft homebrew-jaer PR for ${homebrew.version} (empty means VERSION.txt). whatif=${homebrew.whatif}"/>
+        <exec executable="powershell.exe" osfamily="windows" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="-NoProfile"/>
+            <arg value="-ExecutionPolicy"/>
+            <arg value="Bypass"/>
+            <arg value="-File"/>
+            <arg file="${basedir}/scripts/update-homebrew.ps1"/>
+            <arg value="-Action"/>
+            <arg value="Pr"/>
+            <arg value="-Version" if:set="homebrew.version.nonempty"/>
+            <arg value="${homebrew.version}" if:set="homebrew.version.nonempty"/>
+            <arg value="-TapDir" if:set="homebrew.tap.dir.nonempty"/>
+            <arg value="${homebrew.tap.dir}" if:set="homebrew.tap.dir.nonempty"/>
+            <arg value="-WhatIf" if:true="${homebrew.whatif}"/>
+        </exec>
+        <exec executable="bash" osfamily="unix" searchpath="true"
+              failonerror="true" dir="${basedir}">
+            <arg value="${basedir}/scripts/update-homebrew.sh"/>
+            <arg value="--action"/>
+            <arg value="pr"/>
+            <arg value="--version" if:set="homebrew.version.nonempty"/>
+            <arg value="${homebrew.version}" if:set="homebrew.version.nonempty"/>
+            <arg value="--tap-dir" if:set="homebrew.tap.dir.nonempty"/>
+            <arg value="${homebrew.tap.dir}" if:set="homebrew.tap.dir.nonempty"/>
+            <arg value="--whatif" if:true="${homebrew.whatif}"/>
+        </exec>
+    </target>
+
+    <target name="homebrew-update" depends="homebrew-cask,homebrew-pr"
+            description="Run homebrew-cask, then homebrew-pr. Opens a draft tap PR. Does not commit the jAER repo."/>
 </project>
