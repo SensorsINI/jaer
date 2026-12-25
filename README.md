@@ -67,7 +67,7 @@ You can also
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | From | [Sensors Group, UZH-ETH](https://sensors.ini.ch) | [Prophesee](https://www.prophesee.ai/) | [iniVation](https://inivation.com/) | [Prophesee](https://www.prophesee.ai/) | [Neuro Reality Vision](https://nrv.kr/) | [International Centre for Neuromorphic Systems](https://github.com/neuromorphicsystems) | [aestream](https://github.com/aestream) | [EventLAB](https://eventcv.net) | [Yuhuang Hu](https://github.com/duguyue100) | [CILab, PKU](https://camera.pku.edu.cn/) |
 | Year started | 2007 | 2021 | 2019 | by 2020 | 2026 | 2023 | 2024 | 2026 | 2017 | 2026 |
-| Last release | Dec 2026 (3.9.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Nov 2026 (1.5.1) | Nov 2026 (0.19.0) | Sep 2026 (0.7.1) | Dec 2026 (1.0.15) | Dec 2023 (0.2.7a0) | Aug 2026 (4.0.0) |
+| Last release | Dec 2026 (3.10.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Dec 2026 (1.6.0) | Nov 2026 (0.19.0) | Sep 2026 (0.7.1) | Dec 2026 (1.0.15) | Dec 2023 (0.2.7a0) | Aug 2026 (4.0.0) |
 | Target users | 🖥️ | 📚 | 🖥️ 🤖 | 🖥️ 📚 | 🖥️ 📚 🤖 | 📚 🤖 | 📚 🤖 | 📚 🤖 | 📚 | 📱 |
 | Language | Java | C++ | Java GUI, C++ runtime | C++, Python | C++ | Python, Rust | Python | Python, Rust | Python | Kotlin |
 | FOSS | ✅ | ✅ | Partial | ❌ | — | ✅ | ✅ | ✅ | ✅ | — |
