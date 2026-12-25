@@ -1,13 +1,18 @@
 # pyjaer
 
-`pyjaer` is a lightweight python package that controls jAER and reads camera output over a very fast local shared memory interface. It targets driving a local neural network from sensor output, either recorded or live.
+`pyjaer` is a lightweight python package that controls jAER and reads camera output over a very fast local shared memory interface. For training DNNs, it also reads offline AEDAT-4 recordings either completely into memory or by packets. It targets training or testing a local neural network from sensor output, either recorded or live.
 
+This screenshot shows jAER supplying data to an experimental pose estimation network:
+
+<img src="pyjaer-juggling-example.png" alt="jAER DAVIS juggling view next to a 2D pose estimation window." width="800" />
 
 `pyjaer` [launches jAER](#start-and-stop-jaer), sends its [UDP remote-control commands](#commands), and reads what **File → Remote → DNN shared memory** publishes ([Events and frames](#events-and-frames)), either:
  * raw `(t, x, y, p)` packets (typically used downstream for algorithmic event-by event processing, or for driving DNNs with voxel-grids, formed downstream; [Event rate](#event-rate)),
  * uint8 event-count images ([Event-count frames](#event-count-frames)) and/or DAVIS grayscale frames ([DAVIS grayscale and event counts](#davis-grayscale-and-event-counts); typically used for driving CNNs),
 
  Additonally, [`pyjaer.reader`](#recordings-on-disk) opens an `.aedat4` file on disk, including jAER LBEV lossy event bins and IMU samples, typically used for offline training or inference ([Play a DAVIS recording](#play-a-davis-recording)).
+
+ For testing DNNs, pyjaer can either run live, grabbing whatever is the latest sensor data and doing its best to keep up with the live data stream, or if the user is playing a recording, it can single-step jAER to allow it to keep up with the data.
 
 jAER stays a desktop app. This package does not import PyTorch. OpenCV, ROS, HDF5, and CSV stay in [the live-camera guide](../docs/README-DNN-OpenCV-ROS.md). Version notes are in [CHANGELOG.md](CHANGELOG.md).
 
