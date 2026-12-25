@@ -21,13 +21,9 @@ Create a PyPI account. For the first upload, the token has to be allowed to crea
 
 Do not put the token in the repo, in Ant, or in a commit.
 
-Either store it in uv once:
+`uv publish` reads `UV_PUBLISH_TOKEN`. It does not read `uv auth login`. That login stores credentials for fetching packages. PyPI publishing wants an API token that starts with `pypi-`, not the account username and password.
 
-```bash
-uv auth login pypi
-```
-
-or export it for one shell. Ant inherits the environment of the shell that runs it.
+Export the token in the same shell that runs Ant. Ant inherits that environment.
 
 ```bash
 export UV_PUBLISH_TOKEN=pypi-...
@@ -63,7 +59,14 @@ uv pip install --python /tmp/pyjaer-smoke/bin/python pyjaer
 /tmp/pyjaer-smoke/bin/python -c "import pyjaer; print(pyjaer.__file__)"
 ```
 
-On Windows the interpreter in that environment is `Scripts\python.exe` instead of `bin/python`.
+PowerShell does not expand `%TEMP%`. That creates a folder named `%TEMP%` in the current directory. Use `$env:TEMP`. Pin the version you just published:
+
+```powershell
+$smoke = Join-Path $env:TEMP "pyjaer-smoke"
+uv venv --python ">=3.11" $smoke
+uv pip install --python (Join-Path $smoke "Scripts\python.exe") "pyjaer==3.10.0"
+& (Join-Path $smoke "Scripts\python.exe") -c "import pyjaer; print(pyjaer.__file__)"
+```
 
 ## TestPyPI
 
