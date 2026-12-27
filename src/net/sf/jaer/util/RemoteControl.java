@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.TreeMap;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.prefs.Preferences;
 
@@ -148,6 +149,10 @@ public class RemoteControl /* implements RemoteControlled */{
     private Thread T;
     private static final int MAX_WARNINGS=2;
     private int warningCount=0;
+    /** After the first INFO log of a command type, suppress repeats of that type for this long. */
+    private static final int RECEIVED_LINE_LOG_INTERVAL_MS = 15000;
+    /** Cap on distinct command types tracked for receive-line log suppression. */
+    private static final int RECEIVED_LINE_LOG_MAX_TYPES = 32;
 
     /** Makes a new RemoteControl on the default port */
     public RemoteControl () throws SocketException{
@@ -256,6 +261,8 @@ public class RemoteControl /* implements RemoteControlled */{
     private class RemoteControlDatagramSocketThread extends Thread{
         DatagramPacket packet;
         private String CHARSET="UTF8";
+        /** Per command-type last INFO log time and suppressed-repeat count. */
+        private final HashMap<String, ReceivedLineLog> receivedLineLogs = new HashMap<>();
 
         RemoteControlDatagramSocketThread (){
             setName("RemoteControlDatagramSocketThread");
@@ -315,7 +322,7 @@ public class RemoteControl /* implements RemoteControlled */{
 //                    }
 //                    String line = sb.toString(); //new String(b,CHARSET); // .toLowerCase();
 //                    line.replaceAll("\n","\\n");
-                    log.info("received line \""+line+"\""); // debug
+                    logReceivedLine(line);
                     parseAndDispatchCommand(line);
 
                 } catch ( SocketException e ){
@@ -414,6 +421,88 @@ public class RemoteControl /* implements RemoteControlled */{
             echogram.setSocketAddress(new InetSocketAddress(packet.getAddress(),packet.getPort()));
             datagramSocket.send(echogram);
         }
+
+        /**
+         * INFO-log a received command, then suppress further INFO lines of the
+         * same command type for {@link #RECEIVED_LINE_LOG_INTERVAL_MS}. Type is
+         * the first token, or the token after {@code json}. Map size is capped.
+         */
+        private void logReceivedLine(String line) {
+            if (!log.isLoggable(Level.INFO)) {
+                return;
+            }
+            String type = receivedLineType(line);
+            ReceivedLineLog state = receivedLineLogs.get(type);
+            if (state == null) {
+                if (receivedLineLogs.size() >= RECEIVED_LINE_LOG_MAX_TYPES) {
+                    type = "*";
+                    state = receivedLineLogs.get(type);
+                }
+                if (state == null) {
+                    state = new ReceivedLineLog();
+                    receivedLineLogs.put(type, state);
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (state.lastLogMs != 0L && (now - state.lastLogMs) < RECEIVED_LINE_LOG_INTERVAL_MS) {
+                state.suppressed++;
+                return;
+            }
+            if (state.suppressed > 0) {
+                log.info("received line \"" + line + "\" (suppressed " + state.suppressed
+                        + " more \"" + type + "\")");
+                state.suppressed = 0;
+            } else {
+                log.info("received line \"" + line + "\"");
+            }
+            state.lastLogMs = now;
+        }
+    }
+
+    /** Last INFO log time and count of suppressed repeats for one command type. */
+    private static final class ReceivedLineLog {
+        long lastLogMs;
+        int suppressed;
+    }
+
+    /**
+     * Command type for receive-line logging: first token, or the token after
+     * a leading {@code json}. Empty if the line has no token.
+     */
+    static String receivedLineType(String line) {
+        if (line == null || line.isEmpty()) {
+            return "";
+        }
+        int n = line.length();
+        int i = 0;
+        while (i < n && line.charAt(i) <= ' ') {
+            i++;
+        }
+        int start = i;
+        while (i < n && line.charAt(i) > ' ') {
+            i++;
+        }
+        if (start == i) {
+            return "";
+        }
+        if ((i - start) == 4
+                && line.charAt(start) == 'j'
+                && line.charAt(start + 1) == 's'
+                && line.charAt(start + 2) == 'o'
+                && line.charAt(start + 3) == 'n') {
+            while (i < n && line.charAt(i) <= ' ') {
+                i++;
+            }
+            int start2 = i;
+            while (i < n && line.charAt(i) > ' ') {
+                i++;
+            }
+            if (start2 < i) {
+                return line.substring(start2, i);
+            }
+            return "json";
+        }
+        return line.substring(start, i);
     }
     // debug
 
