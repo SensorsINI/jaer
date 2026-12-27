@@ -468,8 +468,17 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         ASK, ALWAYS, NO
     }
 
+    /**
+     * File → Preferences: whether to convert DV dependent-block LZ4 AEDAT-4
+     * files to a sibling {@code *-rerecord.aedat4} on open.
+     */
+    public enum Aedat4Lz4Convert {
+        ASK, ALWAYS, NEVER
+    }
+
     private static final String PREF_AUTOSWITCH_RECORDING_SENSOR = "AEViewer.autoswitchRecordingSensor";
     private static final String PREF_AUTOSWITCH_RECORDING_SENSOR_LEGACY = "AEViewer.autoSwitchAeChipForPlayback";
+    private static final String PREF_AEDAT4_LZ4_CONVERT = "AEViewer.aedat4Lz4Convert";
 
     static AutoswitchRecordingSensor loadAutoswitchRecordingSensor(Preferences p) {
         if (p == null) {
@@ -485,6 +494,21 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         }
         return p.getBoolean(PREF_AUTOSWITCH_RECORDING_SENSOR_LEGACY, false)
                 ? AutoswitchRecordingSensor.ALWAYS : AutoswitchRecordingSensor.ASK;
+    }
+
+    static Aedat4Lz4Convert loadAedat4Lz4Convert(Preferences p) {
+        if (p == null) {
+            return Aedat4Lz4Convert.ASK;
+        }
+        String raw = p.get(PREF_AEDAT4_LZ4_CONVERT, null);
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                return Aedat4Lz4Convert.valueOf(raw);
+            } catch (IllegalArgumentException ignore) {
+                // fall through to default Ask
+            }
+        }
+        return Aedat4Lz4Convert.ASK;
     }
     volatile private PlayMode playMode = PlayMode.WAITING;
     /**
@@ -612,6 +636,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     private boolean autoSwitchAeChipForPlayback = prefs.getBoolean("AEViewer.autoSwitchAeChipForPlayback", false);
     /** Ask / Always / No when a recording's detected sensor differs from this viewer. */
     private AutoswitchRecordingSensor autoswitchRecordingSensor = loadAutoswitchRecordingSensor(prefs);
+    /** Ask / Always convert / Never convert for DV dependent-block LZ4 AEDAT-4 files. */
+    private Aedat4Lz4Convert aedat4Lz4Convert = loadAedat4Lz4Convert(prefs);
     private boolean showRecordingOverlay = prefs.getBoolean("AEViewer.showRecordingOverlay", true);
     /** False: slider overlay is elapsed from recording start; true: wall-clock date/time. */
     private boolean sliderTimeOverlayAbsolute = prefs.getBoolean("AEViewer.sliderTimeOverlayAbsolute", false);
@@ -3902,6 +3928,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     /**
      * If {@code file} is a DV AEDAT-4 with dependent-block LZ4, offer to open or
      * create a sibling {@code *-rerecord.aedat4} with fast independent-block LZ4.
+     * {@link Aedat4Lz4Convert#ALWAYS} converts (or opens an existing copy)
+     * without asking; {@link Aedat4Lz4Convert#NEVER} plays the opened file.
      *
      * @return open plan, or {@code null} if the user canceled playback
      */
@@ -3923,13 +3951,25 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         File sibling = Aedat4Lz4Rerecorder.rerecordSibling(file);
         File parent = sibling.getParentFile();
         boolean canWrite = parent != null && parent.isDirectory() && parent.canWrite();
+        Aedat4Lz4Convert mode = getAedat4Lz4Convert();
+        if (mode == Aedat4Lz4Convert.NEVER) {
+            log.info("Playing original dependent-block LZ4 file (Never convert): " + file.getName());
+            return new Aedat4Lz4Rerecorder.OpenPlan(file, null);
+        }
+        if (mode == Aedat4Lz4Convert.ALWAYS) {
+            return applyAedat4Lz4ConvertAlways(file, sibling, canWrite, parent);
+        }
         EngineeringFormat eng = new EngineeringFormat();
         String sizeHint = eng.format(file.length()) + "B";
+        String rememberHint = "<br><br><b>Always</b> / <b>Never</b> remembers File → Preferences → Convert slow LZ4 files.";
         if (sibling.isFile()) {
             Object[] options = {
                 "Open optimized copy",
                 "Play original (slow)",
-                "Re-create optimized copy"
+                "Re-create optimized copy",
+                "Always",
+                "Never",
+                "Cancel"
             };
             int choice = JOptionPane.showOptionDialog(
                     this,
@@ -3937,10 +3977,10 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                             "<html>This AEDAT-4 file uses <b>dependent-block LZ4</b> (common in DV recordings),<br>"
                             + "which is much slower to play in jAER.<br><br>"
                             + "An optimized copy already exists:<br><code>%s</code><br><br>"
-                            + "Open the optimized copy?</html>",
-                            sibling.getName()),
+                            + "Open the optimized copy?%s</html>",
+                            sibling.getName(), rememberHint),
                     "Slow LZ4 — " + file.getName(),
-                    JOptionPane.YES_NO_CANCEL_OPTION,
+                    JOptionPane.DEFAULT_OPTION,
                     JOptionPane.QUESTION_MESSAGE,
                     null,
                     options,
@@ -3964,46 +4004,95 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 log.info("Re-creating AEDAT-4 LZ4 re-record: " + sibling.getName());
                 return new Aedat4Lz4Rerecorder.OpenPlan(sibling, file);
             }
+            if (choice == 3) {
+                setAedat4Lz4Convert(Aedat4Lz4Convert.ALWAYS);
+                return applyAedat4Lz4ConvertAlways(file, sibling, canWrite, parent);
+            }
+            if (choice == 4) {
+                setAedat4Lz4Convert(Aedat4Lz4Convert.NEVER);
+                log.info("Playing original dependent-block LZ4 file (Never convert): " + file.getName());
+                return new Aedat4Lz4Rerecorder.OpenPlan(file, null);
+            }
             log.info("Playback open canceled (AEDAT-4 LZ4 re-record dialog)");
             return null;
         }
         if (!canWrite) {
-            int keep = JOptionPane.showConfirmDialog(
+            Object[] options = {"Play original", "Never", "Cancel"};
+            int choice = JOptionPane.showOptionDialog(
                     this,
                     String.format(
                             "<html>This AEDAT-4 file uses <b>dependent-block LZ4</b>, which is slow in jAER.<br>"
                             + "Cannot write an optimized copy next to the file (folder not writable).<br><br>"
-                            + "Play the original anyway?</html>"),
+                            + "Play the original anyway?%s</html>",
+                            rememberHint),
                     "Slow LZ4 — " + file.getName(),
-                    JOptionPane.YES_NO_OPTION,
-                    JOptionPane.WARNING_MESSAGE);
-            if (keep == JOptionPane.YES_OPTION) {
+                    JOptionPane.DEFAULT_OPTION,
+                    JOptionPane.WARNING_MESSAGE,
+                    null,
+                    options,
+                    options[0]);
+            if (choice == 0) {
                 return new Aedat4Lz4Rerecorder.OpenPlan(file, null);
             }
+            if (choice == 1) {
+                setAedat4Lz4Convert(Aedat4Lz4Convert.NEVER);
+                log.info("Playing original dependent-block LZ4 file (Never convert): " + file.getName());
+                return new Aedat4Lz4Rerecorder.OpenPlan(file, null);
+            }
+            log.info("Playback open canceled (AEDAT-4 LZ4 re-record dialog)");
             return null;
         }
-        int create = JOptionPane.showConfirmDialog(
+        Object[] options = {"Yes", "No", "Always", "Never", "Cancel"};
+        int create = JOptionPane.showOptionDialog(
                 this,
                 String.format(
                         "<html>This AEDAT-4 file uses <b>dependent-block LZ4</b> (common in DV recordings),<br>"
                         + "which is much slower to play in jAER (~30× vs native LZ4).<br><br>"
                         + "Create an optimized copy next to the original?<br>"
                         + "<code>%s</code><br>"
-                        + "(about %s; same folder as the source)</html>",
-                        sibling.getName(), sizeHint),
+                        + "(about %s; same folder as the source)%s</html>",
+                        sibling.getName(), sizeHint, rememberHint),
                 "Slow LZ4 — create optimized copy?",
-                JOptionPane.YES_NO_CANCEL_OPTION,
-                JOptionPane.QUESTION_MESSAGE);
-        if (create == JOptionPane.YES_OPTION) {
+                JOptionPane.DEFAULT_OPTION,
+                JOptionPane.QUESTION_MESSAGE,
+                null,
+                options,
+                options[0]);
+        if (create == 0) {
             log.info("Will create AEDAT-4 LZ4 re-record: " + sibling.getName());
             return new Aedat4Lz4Rerecorder.OpenPlan(sibling, file);
         }
-        if (create == JOptionPane.NO_OPTION) {
+        if (create == 1) {
             log.info("Playing original dependent-block LZ4 file: " + file.getName());
+            return new Aedat4Lz4Rerecorder.OpenPlan(file, null);
+        }
+        if (create == 2) {
+            setAedat4Lz4Convert(Aedat4Lz4Convert.ALWAYS);
+            log.info("Convert slow LZ4 = Always; will create AEDAT-4 LZ4 re-record: " + sibling.getName());
+            return new Aedat4Lz4Rerecorder.OpenPlan(sibling, file);
+        }
+        if (create == 3) {
+            setAedat4Lz4Convert(Aedat4Lz4Convert.NEVER);
+            log.info("Playing original dependent-block LZ4 file (Never convert): " + file.getName());
             return new Aedat4Lz4Rerecorder.OpenPlan(file, null);
         }
         log.info("Playback open canceled (AEDAT-4 LZ4 re-record dialog)");
         return null;
+    }
+
+    private Aedat4Lz4Rerecorder.OpenPlan applyAedat4Lz4ConvertAlways(
+            File file, File sibling, boolean canWrite, File parent) {
+        if (sibling.isFile()) {
+            log.info("Opening existing AEDAT-4 LZ4 re-record (Always): " + sibling.getName());
+            return new Aedat4Lz4Rerecorder.OpenPlan(sibling, null);
+        }
+        if (canWrite) {
+            log.info("Will create AEDAT-4 LZ4 re-record (Always): " + sibling.getName());
+            return new Aedat4Lz4Rerecorder.OpenPlan(sibling, file);
+        }
+        log.warning("Convert slow LZ4 = Always, but cannot write optimized copy in "
+                + parent + "; playing original " + file.getName());
+        return new Aedat4Lz4Rerecorder.OpenPlan(file, null);
     }
 
     private List<RecordingChipDetector.StreamHint> chooseAedat4EventStreams(
@@ -17453,6 +17542,22 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         this.autoSwitchAeChipForPlayback = mode == AutoswitchRecordingSensor.ALWAYS;
         prefs.put(PREF_AUTOSWITCH_RECORDING_SENSOR, mode.name());
         prefs.putBoolean(PREF_AUTOSWITCH_RECORDING_SENSOR_LEGACY, this.autoSwitchAeChipForPlayback);
+    }
+
+    public Aedat4Lz4Convert getAedat4Lz4Convert() {
+        return aedat4Lz4Convert == null ? Aedat4Lz4Convert.ASK : aedat4Lz4Convert;
+    }
+
+    /**
+     * Ask / Always convert / Never convert when opening a DV dependent-block
+     * LZ4 AEDAT-4 file. Stored as {@code AEViewer.aedat4Lz4Convert}.
+     */
+    public void setAedat4Lz4Convert(Aedat4Lz4Convert mode) {
+        if (mode == null) {
+            mode = Aedat4Lz4Convert.ASK;
+        }
+        this.aedat4Lz4Convert = mode;
+        prefs.put(PREF_AEDAT4_LZ4_CONVERT, mode.name());
     }
 
     public void setRecordingPlaybackImmediatelyEnabled(boolean recordingPlaybackImmediatelyEnabled) {

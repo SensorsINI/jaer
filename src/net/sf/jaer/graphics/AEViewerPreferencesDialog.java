@@ -141,6 +141,9 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
     private JRadioButton autoswitchRecordingSensorAskRB;
     private JRadioButton autoswitchRecordingSensorAlwaysRB;
     private JRadioButton autoswitchRecordingSensorNoRB;
+    private JRadioButton aedat4Lz4ConvertAskRB;
+    private JRadioButton aedat4Lz4ConvertAlwaysRB;
+    private JRadioButton aedat4Lz4ConvertNeverRB;
     private JCheckBox recordFilteredEventsCB;
     private JCheckBox showRecordingOverlayCB;
     private JCheckBox showRosOutputOverlayCB;
@@ -1093,6 +1096,46 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
         autoswitchRow.add(autoswitchRecordingSensorAlwaysRB);
         autoswitchRow.add(autoswitchRecordingSensorNoRB);
         p.add(autoswitchRow, gbc(y++));
+
+        p.add(new JLabel("Convert slow LZ4 files"), gbc(y++));
+        aedat4Lz4ConvertAskRB = new JRadioButton("Ask");
+        aedat4Lz4ConvertAlwaysRB = new JRadioButton("Always convert");
+        aedat4Lz4ConvertNeverRB = new JRadioButton("Never convert");
+        String lz4ConvertTip = "<html>When opening a DV AEDAT-4 file that uses dependent-block LZ4:<br>"
+                + "<b>Ask</b> — Yes / No / Always / Never / Cancel<br>"
+                + "<b>Always convert</b> — create or open the sibling <code>*-rerecord.aedat4</code> without asking<br>"
+                + "<b>Never convert</b> — play the opened file without asking</html>";
+        aedat4Lz4ConvertAskRB.setToolTipText(lz4ConvertTip);
+        aedat4Lz4ConvertAlwaysRB.setToolTipText(lz4ConvertTip);
+        aedat4Lz4ConvertNeverRB.setToolTipText(lz4ConvertTip);
+        ButtonGroup lz4ConvertGroup = new ButtonGroup();
+        lz4ConvertGroup.add(aedat4Lz4ConvertAskRB);
+        lz4ConvertGroup.add(aedat4Lz4ConvertAlwaysRB);
+        lz4ConvertGroup.add(aedat4Lz4ConvertNeverRB);
+        ActionListener lz4ConvertListener = new ActionListener() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (updatingUi) {
+                    return;
+                }
+                AEViewer.Aedat4Lz4Convert mode = AEViewer.Aedat4Lz4Convert.ASK;
+                if (aedat4Lz4ConvertAlwaysRB.isSelected()) {
+                    mode = AEViewer.Aedat4Lz4Convert.ALWAYS;
+                } else if (aedat4Lz4ConvertNeverRB.isSelected()) {
+                    mode = AEViewer.Aedat4Lz4Convert.NEVER;
+                }
+                viewer.setAedat4Lz4Convert(mode);
+            }
+        };
+        aedat4Lz4ConvertAskRB.addActionListener(lz4ConvertListener);
+        aedat4Lz4ConvertAlwaysRB.addActionListener(lz4ConvertListener);
+        aedat4Lz4ConvertNeverRB.addActionListener(lz4ConvertListener);
+        JPanel lz4ConvertRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
+        lz4ConvertRow.setOpaque(false);
+        lz4ConvertRow.add(aedat4Lz4ConvertAskRB);
+        lz4ConvertRow.add(aedat4Lz4ConvertAlwaysRB);
+        lz4ConvertRow.add(aedat4Lz4ConvertNeverRB);
+        p.add(lz4ConvertRow, gbc(y++));
 
         recordFilteredEventsCB = new JCheckBox("Enable filtering of recorded or network output events");
         recordFilteredEventsCB.setToolTipText("Recording or network writes apply active filters first");
@@ -2083,6 +2126,10 @@ public class AEViewerPreferencesDialog extends JFrame implements WindowSaver.Don
             autoswitchRecordingSensorAskRB.setSelected(autoswitch == AEViewer.AutoswitchRecordingSensor.ASK);
             autoswitchRecordingSensorAlwaysRB.setSelected(autoswitch == AEViewer.AutoswitchRecordingSensor.ALWAYS);
             autoswitchRecordingSensorNoRB.setSelected(autoswitch == AEViewer.AutoswitchRecordingSensor.NO);
+            AEViewer.Aedat4Lz4Convert lz4Convert = viewer.getAedat4Lz4Convert();
+            aedat4Lz4ConvertAskRB.setSelected(lz4Convert == AEViewer.Aedat4Lz4Convert.ASK);
+            aedat4Lz4ConvertAlwaysRB.setSelected(lz4Convert == AEViewer.Aedat4Lz4Convert.ALWAYS);
+            aedat4Lz4ConvertNeverRB.setSelected(lz4Convert == AEViewer.Aedat4Lz4Convert.NEVER);
             recordFilteredEventsCB.setSelected(viewer.isRecordFilteredEventsEnabled());
             showRecordingOverlayCB.setSelected(viewer.isShowRecordingOverlay());
             showRosOutputOverlayCB.setSelected(viewer.isShowRosOutputOverlay());
