@@ -37,9 +37,12 @@ import pyjaer
 jaer = pyjaer.launch()          # starts the GUI if it is not already running here
 print(jaer.viewer.commands())   # whatever this viewer registered
 jaer.quit()                     # viewer command "quit", then wait if this session started jAER
+jaer.close()                    # restore mmap this session changed, leave jAER running
 ```
 
 `pyjaer.launch()` returns the session. There is no `pyjaer.quit()`. Call `jaer.quit()` on that session. The jAER command is `quit`, the same word as File → Exit. `jaer.viewer.quit()` sends only that command. `jaer.quit()` sends it and, when this session started the process, waits for it to exit.
+
+`jaer.close()` puts DNN shared memory back to the state this session found, then closes the control sockets. Use it when you attached to a window that should keep running. `quit()` does that restore first when this session did not start jAER. The process also restores on interpreter exit. A GUI toggle or another TCP client that changed the publisher after pyjaer started is left as it is.
 
 `launch` starts the installed jAER launcher (`jaer.exe` on Windows, `jaer` on Linux, `jaer.app` on macOS). That program is often not on `PATH`. The search is the `executable` you pass, then `JAER_HOME` (the launcher or the folder that contains it), then the install folder (`/opt/jAER` or `~/jAER`, `/Applications/jAER`, `C:\Program Files\jAER`), then a `jaer` on `PATH` only when `dist/jAER.jar` sits next to it. It does not run `ant` and it does not run the installer.
 
@@ -143,7 +146,7 @@ aps = jaer.aps_frame(timeout=0.3)     # DAVIS grayscale: pixels uint16, image ui
 | `timestamp_us` | int | frame end, microseconds |
 | `seq` | int | mmap publication number |
 
-The first call of each read enables its publisher. `events()` and `event_frame()` select `outputMode` and are mutually exclusive with each other. `aps_frame()` publishes on its own mmap and TCP port and leaves that mode alone, so events can keep flowing. Paths and ports stay the filter’s saved preferences:
+The first call of each read enables its publisher for this session. That enable does not write the DNN filter preferences, so the next jAER start still follows the GUI toggle. `jaer.close()` restores the publisher state from before that first call. `events()` and `event_frame()` select `outputMode` and are mutually exclusive with each other. `aps_frame()` publishes on its own mmap and TCP port and leaves that mode alone, so events can keep flowing. Paths and ports stay the filter’s saved preferences:
 
 | Read | File | TCP |
 |---|---|---|
@@ -160,6 +163,26 @@ On Windows those special memory-map files are under `%TEMP%\jaer\`. On Linux and
 `EventWindow` and `ApsFrame` also expose `source_id`. It changes each time the viewer opens a recording (even if it reopens the same file). Reset any cross-packet state on a new ID and ignore older IDs that are still buffered on the other ring. `0` means no recording ID is available, as on older jAER builds.
 
 `event_frame(timeout=0.3)` and `aps_frame(timeout=0.3)` return the oldest unread slot, the next sequence number this process has not already handed back. Event-count frames use a 32-slot ring, so a burst from one jAER packet is not skipped when the reader keeps up. A slow reader still misses slots that were overwritten. `timeout` is seconds, and the default is 0.3. A slot already returned is not returned again, including when jAER is paused and the mmap still holds that frame. When nothing newer shows up, the call raises `TimeoutError`. Catch that when a plot should stay open with no new camera frame. The first call still returns the newest frame already in the file. Pass `first="oldest"` to take the oldest slot already in the file instead. A publisher that starts its sequence over counts as new. `aps_frame()` needs a chip that emits grayscale `FramePacket`s (DAVIS346, DAVIS240, or a recording of one).
+
+### If jAER exits and starts again
+
+A pause still answers the control socket. After a read timeout, about once a second, `event_frame()`, `events()`, `event_window()`, and `aps_frame()` send `sharedmemory status` to the viewer they already use. If that times out, they call `discover()` for a local viewer. A new process id replaces this session: the old mmap path and sequence are dropped, mmap is enabled again with `session`, and the first new frame is the newest slot in the new file. The snapshot from the process that exited is discarded. The new session snapshots the new jAER before enabling, so `close()` still restores that window. A window started by hand still needs remote control on, the same as `attach()`. Two local jAER processes still attach to the first local discovery reply.
+
+Skeleton. The reads already do the rediscovery; the loop only has to keep calling them:
+
+```python
+import pyjaer
+
+jaer = pyjaer.attach()
+while True:
+    try:
+        frame = jaer.event_frame(timeout=0.3)
+    except TimeoutError:
+        continue  # paused, or no local jAER is answering yet
+    use(frame.image)
+```
+
+Runnable: [`examples/show_event_frames.py`](examples/show_event_frames.py). Start it while jAER is playing, quit jAER, start jAER again (`scripts/run-jaer.bat` turns remote control on), and open a recording. The plot stays up and frames resume. Close the plot window or Ctrl-C to stop.
 
 ## Recordings on disk
 
@@ -210,7 +233,7 @@ python pyjaer/examples/show_davis_output.py
 python pyjaer/examples/play_davis_recording.py "jaerSampleData/DAVIS240C 2016  Tobi juggling.aedat4"
 ```
 
-The first three scripts attach to a jAER that is already playing. If nothing answers discovery, they start the installed jAER. Ctrl-C stops the plot. jAER exits only when that script started it. Matplotlib is separate (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.
+The first three scripts attach to a jAER that is already playing. If nothing answers discovery, they start the installed jAER. Close the plot window or Ctrl-C to stop. That restores DNN mmap if the script turned it on. jAER exits only when that script started it. If you quit jAER and start it again while a plot is open, the same script finds the new window. Matplotlib is separate (`uv pip install matplotlib`). A camera has to be open and running, or a recording has to be playing.
 
 [`play_davis_recording.py`](examples/play_davis_recording.py) reads the file with `pyjaer.reader` and does not start jAER.
 
@@ -255,7 +278,7 @@ These commands are still real effects, and a host on the LAN can use them:
 - `loadnrvsettings` reads a text file and writes those register values to the camera. The parser does not run the file as code.
 - `setnrvreg` writes one I2C register.
 - `quit` exits jAER. It takes no arguments and uses the normal File → Exit path.
-- `sharedmemory on EventPackets` or `sharedmemory on EventFrames` turns the shared-memory filter on or off. The former names `EventWindows` and `EventCountFrames` still work. `sharedmemory aps on` publishes DAVIS grayscale frames beside that mode. The commands do not take a path.
+- `sharedmemory status` reports whether DNN shared memory is on, the mode, APS, paths, and TCP clients. `sharedmemory on EventPackets` or `sharedmemory on EventFrames` turns the shared-memory filter on or off and writes that choice to preferences. Add `session` to change this run only. The former names `EventWindows` and `EventCountFrames` still work. `sharedmemory aps on` publishes DAVIS grayscale frames beside that mode. The commands do not take a path.
 - `NoiseTesterFilter` can aim its CSV writer at a path in `csvFilename`. The ITD filter’s `saveitd` / `savefreqbins` commands can write a file whose name is in the command.
 - `ServoTest` and `DrummerServer` are separate lab windows with their own sockets. They are not the AEViewer or chip ports. Their commands set a servo value or a list of beat intervals.
 

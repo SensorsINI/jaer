@@ -163,10 +163,219 @@ class RemoteTests(unittest.TestCase):
             remote = JaerRemote(host="127.0.0.1", viewer_port=port, chip_port=None, timeout=0.2)
             with self.assertRaises(JaerTimeout):
                 remote.viewer.pause()
-            remote.viewer.close()
+            remote.close()
         finally:
             stop.set()
             sock.close()
+
+    def test_shared_memory_close_restores_initial_off(self) -> None:
+        peer = _SharedMemoryPeer(enabled=False, mode="EventFrames", aps=False)
+        remote = JaerRemote(host="127.0.0.1", viewer_port=peer.port, chip_port=None, timeout=1.0)
+        try:
+            remote.enable_shared_memory("EventPackets")
+            self.assertTrue(peer.enabled)
+            self.assertEqual(peer.mode, "EventPackets")
+            self.assertIn("json sharedmemory on EventPackets session", peer.commands)
+            remote.close()
+            self.assertFalse(peer.enabled)
+            self.assertIn("json sharedmemory off session", peer.commands)
+        finally:
+            peer.close()
+
+    def test_shared_memory_close_restores_previous_mode(self) -> None:
+        peer = _SharedMemoryPeer(enabled=True, mode="EventFrames", aps=False)
+        remote = JaerRemote(host="127.0.0.1", viewer_port=peer.port, chip_port=None, timeout=1.0)
+        try:
+            remote.enable_shared_memory("EventPackets")
+            remote.close()
+            self.assertTrue(peer.enabled)
+            self.assertEqual(peer.mode, "EventFrames")
+            self.assertIn("json sharedmemory on EventFrames session", peer.commands)
+            self.assertNotIn("json sharedmemory off session", peer.commands)
+        finally:
+            peer.close()
+
+    def test_shared_memory_close_leaves_gui_change(self) -> None:
+        peer = _SharedMemoryPeer(enabled=False, mode="EventFrames", aps=False)
+        remote = JaerRemote(host="127.0.0.1", viewer_port=peer.port, chip_port=None, timeout=1.0)
+        try:
+            remote.enable_shared_memory("EventPackets")
+            peer.mode = "EventFrames"
+            remote.close()
+            self.assertTrue(peer.enabled)
+            self.assertEqual(peer.mode, "EventFrames")
+            self.assertNotIn("json sharedmemory off session", peer.commands)
+        finally:
+            peer.close()
+
+    def test_shared_memory_close_leaves_other_tcp_client(self) -> None:
+        peer = _SharedMemoryPeer(enabled=False, mode="EventFrames", aps=False)
+        remote = JaerRemote(host="127.0.0.1", viewer_port=peer.port, chip_port=None, timeout=1.0)
+        try:
+            remote.enable_shared_memory("EventPackets")
+            peer.clients = 1
+            remote.close()
+            self.assertTrue(peer.enabled)
+            self.assertNotIn("json sharedmemory off session", peer.commands)
+        finally:
+            peer.close()
+
+    def test_pause_does_not_rediscover(self) -> None:
+        first = _SharedMemoryPeer(enabled=False, mode="EventFrames", aps=False)
+        second = _SharedMemoryPeer(enabled=False, mode="EventFrames", aps=False)
+        discovery = _DiscoveryPeer("pid-b", second.port)
+        remote = JaerRemote(
+            host="127.0.0.1",
+            process_id="pid-a",
+            viewer_port=first.port,
+            chip_port=None,
+            timeout=1.0,
+        )
+        remote._discovery_port = discovery.port
+        try:
+            remote.enable_shared_memory("EventFrames")
+            remote._last_probe = 0.0
+            with self.assertRaises(TimeoutError):
+                remote.event_frame(timeout=0.05)
+            self.assertEqual(remote.process_id, "pid-a")
+            self.assertEqual(remote.viewer_port, first.port)
+            self.assertFalse(second.enabled)
+        finally:
+            remote.close()
+            discovery.close()
+            first.close()
+            second.close()
+
+    def test_dead_viewer_adopts_new_process(self) -> None:
+        first = _SharedMemoryPeer(enabled=False, mode="EventFrames", aps=False)
+        second = _SharedMemoryPeer(enabled=False, mode="EventFrames", aps=False)
+        discovery = _DiscoveryPeer("pid-b", second.port)
+        remote = JaerRemote(
+            host="127.0.0.1",
+            process_id="pid-a",
+            viewer_port=first.port,
+            chip_port=None,
+            timeout=1.0,
+        )
+        remote._discovery_port = discovery.port
+        try:
+            remote.enable_shared_memory("EventFrames")
+            self.assertTrue(first.enabled)
+            first.close()
+            remote._last_probe = 0.0
+            with self.assertRaises(TimeoutError):
+                remote.event_frame(timeout=0.05)
+            self.assertEqual(remote.process_id, "pid-b")
+            self.assertEqual(remote.viewer_port, second.port)
+            self.assertTrue(second.enabled)
+            self.assertEqual(second.mode, "EventFrames")
+            self.assertIn("json sharedmemory on EventFrames session", second.commands)
+            self.assertIsNotNone(remote._mmap_snapshot)
+            self.assertFalse(remote._mmap_snapshot.get("enabled"))
+            remote.close()
+            self.assertFalse(second.enabled)
+            self.assertIn("json sharedmemory off session", second.commands)
+        finally:
+            discovery.close()
+            second.close()
+
+
+class _DiscoveryPeer:
+    """UDP discovery reply with one process id and viewer port."""
+
+    def __init__(self, process_id: str, viewer_port: int) -> None:
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.stop = threading.Event()
+        reply = f"jaer 1 {process_id}\nviewer {viewer_port}\n".encode("utf-8")
+        self.thread = threading.Thread(target=_serve, args=(self.sock, {"jaer-discover": reply}, self.stop), daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.stop.set()
+        self.sock.close()
+
+
+class _SharedMemoryPeer:
+    """UDP peer that tracks DNN mmap enable, mode, and APS for restore tests."""
+
+    def __init__(self, enabled: bool, mode: str, aps: bool) -> None:
+        self.enabled = enabled
+        self.mode = mode
+        self.aps = aps
+        self.clients = 0
+        self.aps_clients = 0
+        self.commands: list[str] = []
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.stop.set()
+        self.sock.close()
+
+    def _status(self) -> dict:
+        mmap = "events.mmap" if self.mode == "EventPackets" else "frames.mmap"
+        tcp = 14101 if self.mode == "EventPackets" else 14100
+        return {
+            "enabled": self.enabled,
+            "mode": self.mode,
+            "aps": self.aps,
+            "mmap": mmap,
+            "tcp": tcp,
+            "apsMmap": "aps.mmap",
+            "apsTcp": 14102,
+            "clients": self.clients,
+            "apsClients": self.aps_clients,
+        }
+
+    def _serve(self) -> None:
+        self.sock.settimeout(0.2)
+        while not self.stop.is_set():
+            try:
+                packet, addr = self.sock.recvfrom(8196)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            text = packet.decode("utf-8")
+            self.commands.append(text)
+            reply = self._reply(text)
+            self.sock.sendto(reply, addr)
+
+    def _reply(self, text: str) -> bytes:
+        if text in ("json sharedmemory", "json sharedmemory status"):
+            return json.dumps({"ok": True, "value": self._status()}).encode("utf-8")
+        if text == "json sharedmemory on EventPackets session":
+            self.enabled = True
+            self.mode = "EventPackets"
+            return json.dumps({"ok": True, "value": self._status()}).encode("utf-8")
+        if text == "json sharedmemory on EventFrames session":
+            self.enabled = True
+            self.mode = "EventFrames"
+            return json.dumps({"ok": True, "value": self._status()}).encode("utf-8")
+        if text == "json sharedmemory off session":
+            self.enabled = False
+            self.aps = False
+            return json.dumps({"ok": True, "value": self._status()}).encode("utf-8")
+        if text == "json sharedmemory aps on session":
+            self.enabled = True
+            self.aps = True
+            value = self._status()
+            value["mmap"] = "aps.mmap"
+            value["tcp"] = 14102
+            return json.dumps({"ok": True, "value": value}).encode("utf-8")
+        if text == "json sharedmemory aps off session":
+            self.aps = False
+            value = self._status()
+            value["mmap"] = "aps.mmap"
+            value["tcp"] = 14102
+            return json.dumps({"ok": True, "value": value}).encode("utf-8")
+        return json.dumps({"ok": False, "error": "unknown"}).encode("utf-8")
 
 
 def _event_file(directory: Path) -> Path:

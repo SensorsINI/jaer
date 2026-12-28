@@ -1692,8 +1692,8 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                     remoteControl.addCommandListener(this, REMOTE_LOAD_NRV_SETTINGS + " <filename>", "load an NRV settings .txt and write it to the camera");
                     remoteControl.addCommandListener(this, REMOTE_SET_NRV_REG + " <addr> <value>", "write one NRV I2C register (hex or decimal); does not pulse other registers");
                     remoteControl.addCommandListener(this, REMOTE_QUIT, "quit jAER");
-                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " <on|off> <EventPackets|EventFrames> | aps <on|off> | window <EventCount|TimeIntervalUs> [n]",
-                            "enable or disable DNN shared memory. aps on publishes DAVIS frames beside the current outputMode. window sets how EventPackets close. Former names EventWindows and EventCountFrames still work");
+                    remoteControl.addCommandListener(this, REMOTE_SHARED_MEMORY + " [status] | <on|off> <EventPackets|EventFrames> [session] | aps <on|off> [session] | window <EventCount|TimeIntervalUs> [n]",
+                            "read or change DNN shared memory. status reports enabled, mode, APS, paths, and TCP clients. session changes this run without writing preferences. aps on publishes DAVIS frames beside the current outputMode. window sets how EventPackets close. Former names EventWindows and EventCountFrames still work");
                     RemoteControlDiscovery.register(remoteControl, "viewer", "");
                     log.info("created " + remoteControl + " for remote control of some AEViewer functions");
                 }
@@ -15024,11 +15024,13 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /**
+     * {@code sharedmemory}, {@code sharedmemory status},
      * {@code sharedmemory on EventPackets}, {@code sharedmemory off},
      * {@code sharedmemory aps on}, or
      * {@code sharedmemory window TimeIntervalUs 20000}. Does not take a
      * filesystem path. {@code aps} does not change {@code outputMode}.
      * {@code window} sets how EventPackets slices close.
+     * Trailing {@code session} changes this run without writing preferences.
      * Former names {@code EventWindows} and {@code EventCountFrames} still work.
      */
     private RemoteResult sharedMemoryFromRemote(String line) {
@@ -15036,13 +15038,20 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
                 ? line.substring(REMOTE_SHARED_MEMORY.length()).trim()
                 : "";
         String[] tok = rest.isEmpty() ? new String[0] : rest.split("\\s+");
+        if (tok.length == 0 || (tok.length == 1 && tok[0].equalsIgnoreCase("status"))) {
+            return invokeSharedMemoryJob(this::sharedMemoryStatus);
+        }
         if (tok.length >= 1 && tok[0].equalsIgnoreCase("aps")) {
             if (tok.length < 2 || (!tok[1].equalsIgnoreCase("on") && !tok[1].equalsIgnoreCase("off"))) {
-                return RemoteResult.fail("usage: sharedmemory aps <on|off>");
+                return RemoteResult.fail("usage: sharedmemory aps <on|off> [session]");
+            }
+            final boolean persistAps = tok.length < 3 || !tok[2].equalsIgnoreCase("session");
+            if (tok.length > 3 || (tok.length == 3 && persistAps)) {
+                return RemoteResult.fail("usage: sharedmemory aps <on|off> [session]");
             }
             final boolean apsOn = tok[1].equalsIgnoreCase("on");
             final RemoteResult[] apsBox = new RemoteResult[1];
-            Runnable apsJob = () -> apsBox[0] = applyApsMemory(apsOn);
+            Runnable apsJob = () -> apsBox[0] = applyApsMemory(apsOn, persistAps);
             try {
                 if (SwingUtilities.isEventDispatchThread()) {
                     apsJob.run();
@@ -15091,7 +15100,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             return windowBox[0] == null ? RemoteResult.fail("event window command failed") : windowBox[0];
         }
         if (tok.length < 1) {
-            return RemoteResult.fail("usage: sharedmemory <on|off> [EventPackets|EventFrames]");
+            return RemoteResult.fail("usage: sharedmemory <on|off> [EventPackets|EventFrames] [session]");
         }
         final boolean on;
         if (tok[0].equalsIgnoreCase("on")) {
@@ -15099,22 +15108,31 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         } else if (tok[0].equalsIgnoreCase("off")) {
             on = false;
         } else {
-            return RemoteResult.fail("usage: sharedmemory <on|off> [EventPackets|EventFrames]");
+            return RemoteResult.fail("usage: sharedmemory <on|off> [EventPackets|EventFrames] [session]");
         }
         final DNNOutputViaSharedMemory.OutputMode mode;
+        final boolean persist;
         if (on) {
             if (tok.length < 2) {
-                return RemoteResult.fail("usage: sharedmemory on <EventPackets|EventFrames>");
+                return RemoteResult.fail("usage: sharedmemory on <EventPackets|EventFrames> [session]");
             }
             mode = DNNOutputViaSharedMemory.parseOutputMode(tok[1]);
             if (mode == null) {
                 return RemoteResult.fail("mode must be EventPackets or EventFrames");
             }
+            persist = tok.length < 3 || !tok[2].equalsIgnoreCase("session");
+            if (tok.length > 3 || (tok.length == 3 && persist)) {
+                return RemoteResult.fail("usage: sharedmemory on <EventPackets|EventFrames> [session]");
+            }
         } else {
             mode = null;
+            persist = tok.length < 2 || !tok[1].equalsIgnoreCase("session");
+            if (tok.length > 2 || (tok.length == 2 && persist)) {
+                return RemoteResult.fail("usage: sharedmemory off [session]");
+            }
         }
         final RemoteResult[] box = new RemoteResult[1];
-        Runnable job = () -> box[0] = applySharedMemory(on, mode);
+        Runnable job = () -> box[0] = applySharedMemory(on, mode, persist);
         try {
             if (SwingUtilities.isEventDispatchThread()) {
                 job.run();
@@ -15131,7 +15149,69 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         return box[0] == null ? RemoteResult.fail("shared memory command failed") : box[0];
     }
 
-    private RemoteResult applySharedMemory(boolean on, DNNOutputViaSharedMemory.OutputMode mode) {
+    private RemoteResult invokeSharedMemoryJob(java.util.concurrent.Callable<RemoteResult> job) {
+        final RemoteResult[] box = new RemoteResult[1];
+        Runnable wrapped = () -> {
+            try {
+                box[0] = job.call();
+            } catch (Exception e) {
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                box[0] = RemoteResult.fail(msg);
+            }
+        };
+        try {
+            if (SwingUtilities.isEventDispatchThread()) {
+                wrapped.run();
+            } else {
+                SwingUtilities.invokeAndWait(wrapped);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return RemoteResult.fail("interrupted");
+        } catch (Exception e) {
+            String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+            return RemoteResult.fail(msg);
+        }
+        return box[0] == null ? RemoteResult.fail("shared memory command failed") : box[0];
+    }
+
+    private RemoteResult sharedMemoryStatus() {
+        if (!(chip instanceof net.sf.jaer.chip.AEChip aeChip)) {
+            return RemoteResult.fail("no chip");
+        }
+        DNNOutputViaSharedMemory dnn = DNNOutputViaSharedMemory.find(aeChip);
+        Map<String, Object> value = new LinkedHashMap<>();
+        if (dnn == null) {
+            DNNOutputViaSharedMemory.OutputMode mode = DNNOutputViaSharedMemory.OutputMode.EventFrames;
+            value.put("enabled", Boolean.FALSE);
+            value.put("mode", mode.name());
+            value.put("aps", Boolean.FALSE);
+            value.put("mmap", DNNOutputViaSharedMemory.defaultMmapPath(mode));
+            value.put("tcp", Integer.valueOf(DNNOutputViaSharedMemory.defaultControlPort(mode)));
+            value.put("apsMmap", DNNOutputViaSharedMemory.defaultApsMmapPath());
+            value.put("apsTcp", Integer.valueOf(DNNOutputViaSharedMemory.DEFAULT_CONTROL_PORT_APS));
+            value.put("clients", Integer.valueOf(0));
+            value.put("apsClients", Integer.valueOf(0));
+            return RemoteResult.ok(value);
+        }
+        return RemoteResult.ok(sharedMemoryValue(dnn));
+    }
+
+    private Map<String, Object> sharedMemoryValue(DNNOutputViaSharedMemory dnn) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("enabled", Boolean.valueOf(dnn.isFilterEnabled()));
+        value.put("aps", Boolean.valueOf(dnn.isPublishAps()));
+        value.put("mode", dnn.getOutputMode().name());
+        value.put("mmap", dnn.getMmapPath() == null ? "" : dnn.getMmapPath());
+        value.put("tcp", Integer.valueOf(dnn.getControlPort()));
+        value.put("apsMmap", dnn.getApsMmapPath() == null ? "" : dnn.getApsMmapPath());
+        value.put("apsTcp", Integer.valueOf(dnn.getApsControlPort()));
+        value.put("clients", Integer.valueOf(dnn.getControlClientCount()));
+        value.put("apsClients", Integer.valueOf(dnn.getApsControlClientCount()));
+        return value;
+    }
+
+    private RemoteResult applySharedMemory(boolean on, DNNOutputViaSharedMemory.OutputMode mode, boolean persist) {
         if (!(chip instanceof net.sf.jaer.chip.AEChip aeChip)) {
             return RemoteResult.fail("no chip");
         }
@@ -15141,23 +15221,26 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
             return RemoteResult.fail("DNN shared memory filter is not available");
         }
         if (on) {
-            dnn.setOutputMode(mode);
-            dnn.setFilterEnabled(true);
+            if (persist) {
+                dnn.setOutputMode(mode);
+                dnn.setFilterEnabled(true);
+            } else {
+                dnn.setOutputModeSession(mode);
+                dnn.setFilterEnabledSession(true);
+            }
             if (!dnn.isPublisherRunning()) {
                 String err = dnn.getLastError();
                 return RemoteResult.fail(err == null || err.isEmpty()
                         ? "DNN shared memory publisher did not start" : err);
             }
-        } else {
+        } else if (persist) {
             dnn.setPublishAps(false);
             dnn.setFilterEnabled(false);
+        } else {
+            dnn.setPublishApsSession(false);
+            dnn.setFilterEnabledSession(false);
         }
-        Map<String, Object> value = new LinkedHashMap<>();
-        value.put("enabled", Boolean.valueOf(dnn.isFilterEnabled()));
-        value.put("mode", dnn.getOutputMode().name());
-        value.put("mmap", dnn.getMmapPath() == null ? "" : dnn.getMmapPath());
-        value.put("tcp", Integer.valueOf(dnn.getControlPort()));
-        return RemoteResult.ok(value);
+        return RemoteResult.ok(sharedMemoryValue(dnn));
     }
 
     /** {@code sharedmemory window TimeIntervalUs 20000} sets how EventPackets close. */
@@ -15195,7 +15278,7 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     /** {@code sharedmemory aps on} publishes grayscale frames without changing outputMode. */
-    private RemoteResult applyApsMemory(boolean on) {
+    private RemoteResult applyApsMemory(boolean on, boolean persist) {
         if (!(chip instanceof net.sf.jaer.chip.AEChip aeChip)) {
             return RemoteResult.fail("no chip");
         }
@@ -15204,19 +15287,23 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         if (dnn == null) {
             return RemoteResult.fail("DNN shared memory filter is not available");
         }
-        dnn.setPublishAps(on);
-        if (on && !dnn.isFilterEnabled()) {
-            dnn.setFilterEnabled(true);
+        if (persist) {
+            dnn.setPublishAps(on);
+            if (on && !dnn.isFilterEnabled()) {
+                dnn.setFilterEnabled(true);
+            }
+        } else {
+            dnn.setPublishApsSession(on);
+            if (on && !dnn.isFilterEnabled()) {
+                dnn.setFilterEnabledSession(true);
+            }
         }
         if (on && !dnn.isApsPublisherRunning()) {
             String err = dnn.getLastError();
             return RemoteResult.fail(err == null || err.isEmpty()
                     ? "DNN APS shared memory publisher did not start" : err);
         }
-        Map<String, Object> value = new LinkedHashMap<>();
-        value.put("enabled", Boolean.valueOf(dnn.isFilterEnabled()));
-        value.put("aps", Boolean.valueOf(dnn.isPublishAps()));
-        value.put("mode", dnn.getOutputMode().name());
+        Map<String, Object> value = sharedMemoryValue(dnn);
         value.put("mmap", dnn.getApsMmapPath() == null ? "" : dnn.getApsMmapPath());
         value.put("tcp", Integer.valueOf(dnn.getApsControlPort()));
         return RemoteResult.ok(value);

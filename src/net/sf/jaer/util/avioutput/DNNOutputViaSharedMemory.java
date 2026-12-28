@@ -10,6 +10,7 @@ package net.sf.jaer.util.avioutput;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.InetAddress;
@@ -17,6 +18,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
@@ -162,7 +164,10 @@ Default TCP is <code>127.0.0.1:{controlPort}</code>.</li>
 <li>Check <b>publishAps</b>. This does not change <code>outputMode</code>, so
 EventPackets or EventFrames keeps its own file and port.</li>
 <li>Remote command <code>sharedmemory aps on</code> (and <code>sharedmemory aps off</code>).
-pyjaer <code>jaer.aps_frame()</code> sends <code>aps on</code> on the first call.
+<code>sharedmemory status</code> reports the current publisher. Trailing
+<code>session</code> changes this run without writing preferences.
+pyjaer <code>jaer.aps_frame()</code> sends <code>aps on session</code> on the first call
+and restores the previous state on <code>close()</code>.
 <code>sharedmemory off</code> stops APS as well as the DVS publisher.</li>
 <li>Path <code>{apsMmapPath}</code>, TCP <code>127.0.0.1:{apsControlPort}</code>.
 Defaults: <code>jaer_aps_frames.mmap</code> under <code>%TEMP%\\jaer</code> or
@@ -293,6 +298,8 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private Thread acceptThread;
     private Thread notifyThread;
     private final CopyOnWriteArrayList<Socket> clients = new CopyOnWriteArrayList<>();
+    private long lastClientLogMs;
+    private int suppressedClientLogs;
     private final AtomicBoolean publisherRunning = new AtomicBoolean(false);
     private final ConcurrentLinkedQueue<String> pendingNotify = new ConcurrentLinkedQueue<>();
     private final Object notifyLock = new Object();
@@ -312,6 +319,8 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     private Thread apsAcceptThread;
     private Thread apsNotifyThread;
     private final CopyOnWriteArrayList<Socket> apsClients = new CopyOnWriteArrayList<>();
+    private long lastApsClientLogMs;
+    private int suppressedApsClientLogs;
     private final AtomicBoolean apsPublisherRunning = new AtomicBoolean(false);
     private final ConcurrentLinkedQueue<String> apsPendingNotify = new ConcurrentLinkedQueue<>();
     private final Object apsNotifyLock = new Object();
@@ -620,6 +629,16 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     @Override
     synchronized public void setFilterEnabled(boolean yes) {
         super.setFilterEnabled(yes);
+        applyPublisherForEnabled(yes);
+    }
+
+    @Override
+    synchronized public void setFilterEnabledSession(boolean yes) {
+        super.setFilterEnabledSession(yes);
+        applyPublisherForEnabled(yes);
+    }
+
+    private void applyPublisherForEnabled(boolean yes) {
         if (yes) {
             startPublisher();
             if (publishAps) {
@@ -1224,9 +1243,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                 Socket s = serverSocket.accept();
                 s.setTcpNoDelay(true);
                 s.setSoTimeout(0);
+                pruneClosedClients(clients);
                 clients.add(s);
                 sendLine(s, helloJson());
-                log.info("Python control client connected from " + s.getRemoteSocketAddress() + " (" + clients.size() + " clients)");
+                logClientConnected("Python control client connected from " + s.getRemoteSocketAddress()
+                        + " (" + clients.size() + " clients)", false);
             } catch (SocketException e) {
                 if (serverSocket == null || serverSocket.isClosed()) {
                     break;
@@ -1254,6 +1275,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                         }
                     }
                 }
+                pruneClosedClients(clients);
                 continue;
             }
             broadcast(msg);
@@ -1585,9 +1607,11 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                 Socket s = apsServerSocket.accept();
                 s.setTcpNoDelay(true);
                 s.setSoTimeout(0);
+                pruneClosedClients(apsClients);
                 apsClients.add(s);
                 sendLine(s, apsHelloJson());
-                log.info("APS control client connected from " + s.getRemoteSocketAddress() + " (" + apsClients.size() + " clients)");
+                logClientConnected("APS control client connected from " + s.getRemoteSocketAddress()
+                        + " (" + apsClients.size() + " clients)", true);
             } catch (SocketException e) {
                 if (apsServerSocket == null || apsServerSocket.isClosed()) {
                     break;
@@ -1615,6 +1639,7 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
                         }
                     }
                 }
+                pruneClosedClients(apsClients);
                 continue;
             }
             Iterator<Socket> it = apsClients.iterator();
@@ -1655,6 +1680,15 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     public synchronized void setOutputMode(OutputMode outputMode) {
+        setOutputMode(outputMode, true);
+    }
+
+    /** Changes {@code outputMode} for this run without writing the preference. */
+    public synchronized void setOutputModeSession(OutputMode outputMode) {
+        setOutputMode(outputMode, false);
+    }
+
+    private synchronized void setOutputMode(OutputMode outputMode, boolean persistPreference) {
         OutputMode old = this.outputMode;
         if (outputMode == null || outputMode == old) {
             return;
@@ -1664,7 +1698,9 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
             stopPublisher();
         }
         this.outputMode = outputMode;
-        putString("outputMode", outputMode.name());
+        if (persistPreference) {
+            putString("outputMode", outputMode.name());
+        }
         String oldPath = mmapPath;
         int oldPort = controlPort;
         boolean oldFlip = flipY;
@@ -1852,18 +1888,114 @@ public class DNNOutputViaSharedMemory extends DvsFramerSingleFrame {
     }
 
     public synchronized void setPublishAps(boolean publishAps) {
+        setPublishAps(publishAps, true);
+    }
+
+    /** Sets {@code publishAps} for this run without writing the preference. */
+    public synchronized void setPublishApsSession(boolean publishAps) {
+        setPublishAps(publishAps, false);
+    }
+
+    private synchronized void setPublishAps(boolean publishAps, boolean persistPreference) {
         boolean old = this.publishAps;
+        if (publishAps == old) {
+            return;
+        }
         this.publishAps = publishAps;
-        putBoolean("publishAps", publishAps);
+        if (persistPreference) {
+            putBoolean("publishAps", publishAps);
+        }
         getSupport().firePropertyChange("publishAps", old, publishAps);
         if (publishAps) {
             if (!isFilterEnabled()) {
-                setFilterEnabled(true);
+                if (persistPreference) {
+                    setFilterEnabled(true);
+                } else {
+                    setFilterEnabledSession(true);
+                }
             } else if (!apsPublisherRunning.get()) {
                 startApsPublisher();
             }
         } else if (apsPublisherRunning.get()) {
             stopApsPublisher();
+        }
+    }
+
+    public int getControlClientCount() {
+        pruneClosedClients(clients);
+        return clients.size();
+    }
+
+    public int getApsControlClientCount() {
+        pruneClosedClients(apsClients);
+        return apsClients.size();
+    }
+
+    /**
+     * Drop sockets whose peer has already closed. A short-lived waiter that
+     * disconnects before the next FRAME_READY would otherwise stay in the list.
+     */
+    private void pruneClosedClients(CopyOnWriteArrayList<Socket> list) {
+        for (Socket s : list) {
+            if (!peerClosed(s)) {
+                continue;
+            }
+            list.remove(s);
+            try {
+                s.close();
+            } catch (IOException e) {
+                log.fine("closing dead client: " + e);
+            }
+        }
+    }
+
+    private static boolean peerClosed(Socket s) {
+        if (s == null || s.isClosed() || !s.isConnected()) {
+            return true;
+        }
+        try {
+            InputStream in = s.getInputStream();
+            s.setSoTimeout(1);
+            int n = in.read();
+            s.setSoTimeout(0);
+            return n < 0;
+        } catch (SocketTimeoutException e) {
+            try {
+                s.setSoTimeout(0);
+            } catch (IOException ignored) {
+            }
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    private void logClientConnected(String line, boolean aps) {
+        if (!log.isLoggable(Level.INFO)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long last = aps ? lastApsClientLogMs : lastClientLogMs;
+        int suppressed = aps ? suppressedApsClientLogs : suppressedClientLogs;
+        if (last != 0L && (now - last) < 2000L) {
+            if (aps) {
+                suppressedApsClientLogs = suppressed + 1;
+            } else {
+                suppressedClientLogs = suppressed + 1;
+            }
+            return;
+        }
+        if (suppressed > 0) {
+            log.info(line + " (suppressed " + suppressed + " more)");
+        } else {
+            log.info(line);
+        }
+        if (aps) {
+            lastApsClientLogMs = now;
+            suppressedApsClientLogs = 0;
+        } else {
+            lastClientLogMs = now;
+            suppressedClientLogs = 0;
         }
     }
 

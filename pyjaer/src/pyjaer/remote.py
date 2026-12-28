@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,11 +21,16 @@ from pyjaer.shared_memory import (
     EventFrame,
     EventWindow,
     default_mmap_path,
+    forget_delivered,
     read_next,
     read_next_aps,
     read_next_event_frame,
     read_next_events,
 )
+
+_PROBE_INTERVAL_S = 1.0
+_PROBE_TIMEOUT_S = 0.4
+_REDISCOVER_TIMEOUT_S = 0.3
 
 _SHARED_MEMORY_MODES = {
     "eventpackets": "EventPackets",
@@ -43,6 +50,23 @@ _ACCUMULATION_MODES = {
     "areaeventcount": "area-event-count",
     "aec": "area-event-count",
 }
+
+
+def _same_dvs_state(current: dict, applied: dict) -> bool:
+    if bool(current.get("enabled")) != bool(applied.get("enabled")):
+        return False
+    try:
+        return canonical_shared_memory_mode(str(current.get("mode", ""))) == canonical_shared_memory_mode(
+            str(applied.get("mode", ""))
+        )
+    except ValueError:
+        return str(current.get("mode", "")) == str(applied.get("mode", ""))
+
+
+def _close_remote(ref: weakref.ReferenceType) -> None:
+    remote = ref()
+    if remote is not None:
+        remote.close()
 
 
 def canonical_shared_memory_mode(mode: str) -> str:
@@ -231,9 +255,18 @@ class Viewer(RemotePort):
         """Send the viewer command ``quit``. jAER then takes the normal File → Exit path."""
         return self.command("quit")
 
-    def enable_shared_memory(self, mode: str = "EventPackets") -> dict:
+    def shared_memory_status(self) -> dict:
+        value = self.command("sharedmemory status")
+        if not isinstance(value, dict):
+            raise CommandError(f"unexpected sharedmemory reply: {value!r}")
+        return value
+
+    def enable_shared_memory(self, mode: str = "EventPackets", session: bool = False) -> dict:
         mode = canonical_shared_memory_mode(mode)
-        value = self.command("sharedmemory on " + mode)
+        line = "sharedmemory on " + mode
+        if session:
+            line += " session"
+        value = self.command(line)
         if not isinstance(value, dict):
             raise CommandError(f"unexpected sharedmemory reply: {value!r}")
         return value
@@ -257,20 +290,23 @@ class Viewer(RemotePort):
             raise CommandError(f"unexpected sharedmemory reply: {reply!r}")
         return reply
 
-    def disable_shared_memory(self) -> dict:
-        value = self.command("sharedmemory off")
+    def disable_shared_memory(self, session: bool = False) -> dict:
+        line = "sharedmemory off session" if session else "sharedmemory off"
+        value = self.command(line)
         if not isinstance(value, dict):
             raise CommandError(f"unexpected sharedmemory reply: {value!r}")
         return value
 
-    def enable_aps_frames(self) -> dict:
-        value = self.command("sharedmemory aps on")
+    def enable_aps_frames(self, session: bool = False) -> dict:
+        line = "sharedmemory aps on session" if session else "sharedmemory aps on"
+        value = self.command(line)
         if not isinstance(value, dict) or not value.get("aps"):
             raise CommandError(f"unexpected sharedmemory reply: {value!r}")
         return value
 
-    def disable_aps_frames(self) -> dict:
-        value = self.command("sharedmemory aps off")
+    def disable_aps_frames(self, session: bool = False) -> dict:
+        line = "sharedmemory aps off session" if session else "sharedmemory aps off"
+        value = self.command(line)
         if not isinstance(value, dict):
             raise CommandError(f"unexpected sharedmemory reply: {value!r}")
         return value
@@ -295,6 +331,23 @@ class JaerRemote:
     _chip: ChipPort | None = field(default=None, repr=False)
     _memory: dict | None = field(default=None, repr=False)
     _aps: dict | None = field(default=None, repr=False)
+    _mmap_snapshot: dict | None = field(default=None, repr=False)
+    _mmap_applied: dict | None = field(default=None, repr=False)
+    _touched_dvs: bool = field(default=False, repr=False)
+    _touched_aps: bool = field(default=False, repr=False)
+    _session_ok: bool | None = field(default=None, repr=False)
+    _last_probe: float = field(default=0.0, repr=False)
+    _gone: bool = field(default=False, repr=False)
+    _discovery_port: int = field(default=DISCOVERY_PORT, repr=False)
+
+    def __post_init__(self) -> None:
+        atexit.register(_close_remote, weakref.ref(self))
+
+    def __enter__(self) -> JaerRemote:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
     @property
     def started_here(self) -> bool:
@@ -316,12 +369,36 @@ class JaerRemote:
         return self._chip
 
     def enable_shared_memory(self, mode: str = "EventPackets") -> dict:
-        info = self.viewer.enable_shared_memory(mode)
+        session = self._session_shared_memory()
+        self._snapshot_shared_memory()
+        info = self.viewer.enable_shared_memory(mode, session=session)
         self._memory = info
+        self._note_shared_memory(info, dvs=True)
+        return info
+
+    def disable_shared_memory(self) -> dict:
+        session = self._session_shared_memory()
+        self._snapshot_shared_memory()
+        info = self.viewer.disable_shared_memory(session=session)
+        self._memory = None
+        self._aps = None
+        self._note_shared_memory(info, dvs=True, aps=True)
         return info
 
     def events(self, timeout: float = 2.0):
-        """Next EventPackets array with fields ``t``, ``x``, ``y``, ``p``."""
+        """Next EventPackets array with fields ``t``, ``x``, ``y``, ``p``.
+
+        A timeout probes the viewer socket. If that process is gone, this
+        session attaches to a new local jAER and enables mmap again.
+        """
+        try:
+            return self._events_once(timeout)
+        except TimeoutError:
+            if not self._reconnect_if_gone():
+                raise
+            return self._events_once(timeout)
+
+    def _events_once(self, timeout: float):
         info = self._memory
         if not _memory_mode_is(info, "EventPackets"):
             info = self.enable_shared_memory("EventPackets")
@@ -338,19 +415,27 @@ class JaerRemote:
         ``events`` is the raw ``(t, x, y, p)`` packet. EventPackets is
         double-buffered, so a slow reader can miss a slot. ``events()`` still
         returns the array alone and does not track ``seq``.
+
+        A timeout probes the viewer socket. If that process is gone, this
+        session attaches to a new local jAER and enables mmap again.
         """
-        info = self._memory
-        if not _memory_mode_is(info, "EventPackets"):
-            info = self.enable_shared_memory("EventPackets")
         try:
-            return read_next_events(info["mmap"], int(info["tcp"]), timeout, first=first)
+            return self._event_window_once(timeout, first)
         except TimeoutError:
+            if self._reconnect_if_gone():
+                return self._event_window_once(timeout, "newest")
             # Chip switch or a GUI mode change can replace the mmap and TCP port
             # while this process still holds the first sharedmemory reply.
-            if timeout <= 0:
+            if timeout <= 0 or self._gone:
                 raise
             info = self.enable_shared_memory("EventPackets")
             return read_next_events(info["mmap"], int(info["tcp"]), timeout, first=first)
+
+    def _event_window_once(self, timeout: float, first: str) -> EventWindow:
+        info = self._memory
+        if not _memory_mode_is(info, "EventPackets"):
+            info = self.enable_shared_memory("EventPackets")
+        return read_next_events(info["mmap"], int(info["tcp"]), timeout, first=first)
 
     def event_frame(self, timeout: float = 0.3, first: str = "newest") -> EventFrame:
         """Next EventFrames histogram.
@@ -364,15 +449,37 @@ class JaerRemote:
         histogram, not the DAVIS camera picture. ``timestamp_start_us`` and
         ``timestamp_end_us`` are the first and last event times in that window.
         ``seq`` is the mmap publication number.
+
+        A timeout probes the viewer socket. If that process is gone, this
+        session attaches to a new local jAER and enables mmap again.
         """
+        try:
+            return self._event_frame_once(timeout, first)
+        except TimeoutError:
+            if not self._reconnect_if_gone():
+                raise
+            return self._event_frame_once(timeout, "newest")
+
+    def _event_frame_once(self, timeout: float, first: str) -> EventFrame:
         info = self._memory
         if not _memory_mode_is(info, "EventFrames"):
             info = self.enable_shared_memory("EventFrames")
         return read_next_event_frame(info["mmap"], int(info["tcp"]), timeout, first=first)
 
     def enable_aps_frames(self) -> dict:
-        info = self.viewer.enable_aps_frames()
+        session = self._session_shared_memory()
+        self._snapshot_shared_memory()
+        info = self.viewer.enable_aps_frames(session=session)
         self._aps = info
+        self._note_shared_memory(info, dvs=True, aps=True)
+        return info
+
+    def disable_aps_frames(self) -> dict:
+        session = self._session_shared_memory()
+        self._snapshot_shared_memory()
+        info = self.viewer.disable_aps_frames(session=session)
+        self._aps = None
+        self._note_shared_memory(info, aps=True)
         return info
 
     def aps_frame(self, timeout: float = 0.3, first: str = "newest") -> ApsFrame:
@@ -389,25 +496,57 @@ class JaerRemote:
         frame end in microseconds. ``seq`` is the mmap publication number.
         The first call enables APS publishing and leaves ``events()`` /
         ``event_frame()`` on their own channels.
+
+        A timeout probes the viewer socket. If that process is gone, this
+        session attaches to a new local jAER and enables mmap again.
         """
-        info = self._aps
-        if not info or not info.get("aps"):
-            info = self.enable_aps_frames()
         try:
-            return read_next_aps(info["mmap"], int(info["tcp"]), timeout, first=first)
+            return self._aps_frame_once(timeout, first)
         except TimeoutError:
-            if timeout <= 0:
+            if self._reconnect_if_gone():
+                return self._aps_frame_once(timeout, "newest")
+            if timeout <= 0 or self._gone:
                 raise
             info = self.enable_aps_frames()
             return read_next_aps(info["mmap"], int(info["tcp"]), timeout, first=first)
 
+    def _aps_frame_once(self, timeout: float, first: str) -> ApsFrame:
+        info = self._aps
+        if not info or not info.get("aps"):
+            info = self.enable_aps_frames()
+        return read_next_aps(info["mmap"], int(info["tcp"]), timeout, first=first)
+
+    def close(self) -> None:
+        """Restore mmap state this session changed, then close the control sockets.
+
+        Does not quit jAER. A window that already had DNN output on keeps it.
+        A publisher this session turned on goes back off, unless the GUI changed
+        it or another TCP client is still connected.
+        """
+        self._restore_shared_memory()
+        if self._viewer is not None:
+            try:
+                self._viewer.close()
+            except OSError:
+                pass
+            self._viewer = None
+        if self._chip is not None:
+            try:
+                self._chip.close()
+            except OSError:
+                pass
+            self._chip = None
+
     def quit(self, timeout: float = 8.0) -> None:
         """Ask jAER to exit. If this object started the process, wait and then terminate it."""
+        if not self.started_here:
+            self._restore_shared_memory()
         try:
             self.viewer.quit()
         except (JaerTimeout, CommandError, OSError):
             pass
         proc = self._process
+        self.close()
         if proc is None:
             return
         try:
@@ -418,6 +557,150 @@ class JaerRemote:
                 proc.wait(3)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+    def _session_shared_memory(self) -> bool:
+        if self._session_ok is not None:
+            return self._session_ok
+        try:
+            self.viewer.shared_memory_status()
+            self._session_ok = True
+        except (CommandError, JaerTimeout, OSError):
+            self._session_ok = False
+        return self._session_ok
+
+    def _snapshot_shared_memory(self) -> None:
+        if self._mmap_snapshot is not None or not self._session_shared_memory():
+            return
+        try:
+            self._mmap_snapshot = self.viewer.shared_memory_status()
+        except (CommandError, JaerTimeout, OSError):
+            self._mmap_snapshot = None
+            self._session_ok = False
+
+    def _note_shared_memory(self, info: dict, dvs: bool = False, aps: bool = False) -> None:
+        if not self._session_ok:
+            return
+        self._mmap_applied = {
+            "enabled": bool(info.get("enabled")),
+            "mode": info.get("mode"),
+            "aps": bool(info.get("aps")),
+        }
+        if dvs:
+            self._touched_dvs = True
+        if aps:
+            self._touched_aps = True
+
+    def _restore_shared_memory(self) -> None:
+        snap = self._mmap_snapshot
+        applied = self._mmap_applied
+        if self._gone or not self._session_ok or not snap or not applied:
+            return
+        try:
+            current = self.viewer.shared_memory_status()
+        except (JaerTimeout, CommandError, OSError):
+            return
+        dvs_ours = self._touched_dvs and _same_dvs_state(current, applied)
+        aps_ours = self._touched_aps and bool(current.get("aps")) == bool(applied.get("aps"))
+        try:
+            if dvs_ours:
+                if snap.get("enabled"):
+                    want_mode = canonical_shared_memory_mode(str(snap.get("mode") or "EventFrames"))
+                    if (not current.get("enabled")) or not _memory_mode_is(current, want_mode):
+                        self.viewer.enable_shared_memory(want_mode, session=True)
+                        current = self.viewer.shared_memory_status()
+                elif int(current.get("clients") or 0) == 0:
+                    self.viewer.disable_shared_memory(session=True)
+                    current = self.viewer.shared_memory_status()
+            if snap.get("enabled") or not dvs_ours:
+                want_aps = bool(snap.get("aps")) and bool(snap.get("enabled"))
+                if (aps_ours or dvs_ours) and bool(current.get("aps")) != want_aps:
+                    if want_aps:
+                        self.viewer.enable_aps_frames(session=True)
+                    elif int(current.get("apsClients") or 0) == 0:
+                        self.viewer.disable_aps_frames(session=True)
+        except (JaerTimeout, CommandError, OSError, ValueError):
+            return
+        self._memory = None
+        self._aps = None
+        self._mmap_snapshot = None
+        self._mmap_applied = None
+        self._touched_dvs = False
+        self._touched_aps = False
+
+    def _reconnect_if_gone(self) -> bool:
+        """True when this object now points at a new local jAER.
+
+        About once a second, ask the current viewer for ``sharedmemory status``.
+        A paused jAER still answers. A dead process times out. Then look for a
+        local viewer. A new process id replaces this session. The old mmap
+        snapshot is dropped, because it belonged to the process that exited.
+        """
+        now = time.monotonic()
+        if now - self._last_probe < _PROBE_INTERVAL_S:
+            return False
+        self._last_probe = now
+        if self._status_answers():
+            self._gone = False
+            return False
+        self._gone = True
+        found = self._local_replacement()
+        if found is None or (found.process_id and found.process_id == self.process_id):
+            return False
+        self._adopt(found)
+        return True
+
+    def _status_answers(self) -> bool:
+        viewer = self.viewer
+        previous = viewer.timeout
+        viewer.timeout = _PROBE_TIMEOUT_S
+        try:
+            viewer.shared_memory_status()
+            return True
+        except JaerTimeout:
+            return False
+        except (CommandError, OSError):
+            return True
+        finally:
+            viewer.timeout = previous
+
+    def _local_replacement(self) -> JaerRemote | None:
+        found = [
+            item
+            for item in discover(_REDISCOVER_TIMEOUT_S, port=self._discovery_port)
+            if _is_local(item.host) and item.viewer_port
+        ]
+        return found[0] if found else None
+
+    def _adopt(self, found: JaerRemote) -> None:
+        old_mmap = None if self._memory is None else self._memory.get("mmap")
+        old_aps = None if self._aps is None else self._aps.get("mmap")
+        forget_delivered(old_mmap, old_aps)
+        if self._viewer is not None:
+            try:
+                self._viewer.close()
+            except OSError:
+                pass
+            self._viewer = None
+        if self._chip is not None:
+            try:
+                self._chip.close()
+            except OSError:
+                pass
+            self._chip = None
+        self.host = found.host
+        self.process_id = found.process_id
+        self.viewer_port = found.viewer_port
+        self.chip_port = found.chip_port
+        self.chip_class = found.chip_class
+        self._process = None
+        self._memory = None
+        self._aps = None
+        self._mmap_snapshot = None
+        self._mmap_applied = None
+        self._touched_dvs = False
+        self._touched_aps = False
+        self._session_ok = None
+        self._gone = False
 
 
 def discover(timeout: float = 0.6, port: int = DISCOVERY_PORT) -> list[JaerRemote]:

@@ -354,6 +354,13 @@ def read_event_frame_mmap(
 _delivered_seq: dict[str, tuple[int, int]] = {}
 
 
+def forget_delivered(*paths: str | Path | None) -> None:
+    """Drop the last returned sequence for these mmap paths."""
+    for path in paths:
+        if path:
+            _delivered_seq.pop(str(Path(path).resolve()), None)
+
+
 def _read_next_blob(path: Path, last: tuple[int, int] | None) -> tuple[bytes, int] | None:
     """Next unread slot, or None when the file is missing or mid-write."""
     try:
@@ -399,12 +406,9 @@ def _wait_for_new_blob(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        before = time.monotonic()
-        wait_frame_ready(host, tcp_port, min(remaining, 0.05))
-        if time.monotonic() - before < 0.01:
-            nap = min(0.02, deadline - time.monotonic())
-            if nap > 0:
-                time.sleep(nap)
+        # Poll the mmap. A new TCP wait on every slice reconnects, and with no
+        # recording jAER never broadcasts, so those closed sockets stay listed.
+        time.sleep(min(remaining, 0.01))
     raise TimeoutError(
         f"no new {what} from {path} within {timeout} s "
         "(a frame already returned is not returned again)"

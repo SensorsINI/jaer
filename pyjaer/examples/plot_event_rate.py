@@ -24,12 +24,20 @@ def main() -> None:
         except pyjaer.JaerTimeout:
             jaer = pyjaer.launch()  # nothing answering; start the installed jAER
         plt.ion()
+        fig = plt.figure("event rate")
+        closed = False
+
+        def _on_close(_event) -> None:
+            nonlocal closed
+            closed = True
+
+        fig.canvas.mpl_connect("close_event", _on_close)
         times: list[float] = []
         rates: list[float] = []
         line = None
         started = time.perf_counter()
         previous = started
-        while True:
+        while not closed and plt.fignum_exists(fig.number):
             events = jaer.events()
             now = time.perf_counter()
             n = len(events)
@@ -54,8 +62,12 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        if jaer is not None and jaer.started_here:
-            jaer.quit()
+        if jaer is not None:
+            if jaer.started_here:
+                jaer.quit()
+            else:
+                jaer.close()
+        plt.close("all")
 
 
 if __name__ == "__main__":

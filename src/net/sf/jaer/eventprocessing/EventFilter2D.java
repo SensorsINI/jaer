@@ -260,6 +260,16 @@ abstract public class EventFilter2D extends EventFilter implements PropertyChang
     @Override
     synchronized public void setFilterEnabled(boolean yes) {
         super.setFilterEnabled(yes);
+        afterFilterEnabled(yes);
+    }
+
+    @Override
+    synchronized public void setFilterEnabledSession(boolean yes) {
+        super.setFilterEnabledSession(yes);
+        afterFilterEnabled(yes);
+    }
+
+    private void afterFilterEnabled(boolean yes) {
         if (yes) {
             clearOutputPacket();
         } else {

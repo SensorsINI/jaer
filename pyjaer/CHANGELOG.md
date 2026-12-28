@@ -19,6 +19,10 @@ Matches jAER 3.10.0.
 
 ### Added
 
+- `sharedmemory status` reports DNN mmap state. `sharedmemory on|off|aps … session` changes this run without writing preferences. `JaerRemote.close()` restores the mmap state from before the first pyjaer enable.
+- After a mmap timeout, pyjaer asks the current viewer for `sharedmemory status`. If that process is gone, the same session discovers a new local jAER and enables mmap again.
+- Waiting for a new mmap slot polls the file. A new TCP connection on every wait made jAER log a client connect and grow the client count while no recording was playing.
+- The live plot examples stop when the Matplotlib window is closed, then restore mmap.
 - `event_frame()`, `event_window()`, and `aps_frame()` wait for a new mmap slot, track `seq`, and raise `TimeoutError` when nothing newer arrives. `first="oldest"` takes the oldest slot already in the file.
 - DAVIS APS grayscale frames on their own mmap and TCP port (`publishAps` / `sharedmemory aps on`). `aps_frame()` returns `pixels` (uint16), `image` (uint8), and `timestamp_us`.
 - `ApsFrame` and `EventWindow` report a shared `source_id` for each recording open. Older publishers report `0`.

@@ -371,18 +371,39 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
      * @see #setPreferredEnabledState
      */
     synchronized public void setFilterEnabled(boolean enabled) {
+        applyFilterEnabled(enabled, true);
+    }
+
+    /**
+     * Enable or disable processing and notify GUIs, without writing the enabled
+     * preference. A remote session uses this so the next start still follows
+     * the user's saved toggle.
+     */
+    synchronized public void setFilterEnabledSession(boolean enabled) {
+        applyFilterEnabled(enabled, false);
+    }
+
+    private void applyFilterEnabled(boolean enabled, boolean persistPreference) {
         boolean wasEnabled = filterEnabled;
         filterEnabled = enabled;
         if (getEnclosedFilter() != null) {
-            getEnclosedFilter().setFilterEnabled(filterEnabled);
+            if (persistPreference) {
+                getEnclosedFilter().setFilterEnabled(filterEnabled);
+            } else {
+                getEnclosedFilter().setFilterEnabledSession(filterEnabled);
+            }
         }
         if (getEnclosedFilterChain() != null) {
             for (EventFilter f : getEnclosedFilterChain()) {
-                f.setFilterEnabled(enabled);
+                if (persistPreference) {
+                    f.setFilterEnabled(enabled);
+                } else {
+                    f.setFilterEnabledSession(enabled);
+                }
             }
         }
         //        log.info(getClass().getName()+".setFilterEnabled("+filterEnabled+")");
-        if (!isEnclosed()) {
+        if (persistPreference && !isEnclosed()) {
             String key = prefsEnabledKey();
             prefs.putBoolean(key, enabled);
         }

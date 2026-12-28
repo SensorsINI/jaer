@@ -27,6 +27,13 @@ def _require_davis(jaer: pyjaer.JaerRemote) -> str:
     return name
 
 
+def _pause(seconds: float) -> None:
+    try:
+        plt.pause(seconds)
+    except Exception:
+        pass
+
+
 def main() -> None:
     jaer = None
     try:
@@ -38,9 +45,17 @@ def main() -> None:
         plt.ion()
         gray_fig = plt.figure("DAVIS grayscale")
         event_fig = plt.figure("DAVIS events")
+        closed = False
+
+        def _on_close(_event) -> None:
+            nonlocal closed
+            closed = True
+
+        gray_fig.canvas.mpl_connect("close_event", _on_close)
+        event_fig.canvas.mpl_connect("close_event", _on_close)
         gray_image = None
         event_image = None
-        while True:
+        while not closed:
             # jAER stores y=0 on the bottom row. imshow puts row 0 at the top.
             # A pause leaves the last slot in the mmap. Those reads time out
             # instead of handing that slot back, and the plot keeps handling the mouse.
@@ -54,10 +69,12 @@ def main() -> None:
                 events = np.flipud(jaer.event_frame(timeout=0.05).image)
             except TimeoutError:
                 pass
+            if closed:
+                break
             if gray is None and events is None:
-                plt.pause(0.05)
+                _pause(0.05)
                 continue
-            if gray is not None:
+            if gray is not None and plt.fignum_exists(gray_fig.number):
                 if gray_image is None:
                     plt.figure(gray_fig)
                     gray_image = plt.imshow(gray, cmap="gray", vmin=0, vmax=255)
@@ -65,7 +82,7 @@ def main() -> None:
                     plt.title(chip)
                 else:
                     gray_image.set_data(gray)
-            if events is not None:
+            if events is not None and plt.fignum_exists(event_fig.number):
                 if event_image is None:
                     plt.figure(event_fig)
                     event_image = plt.imshow(events, cmap="gray", vmin=0, vmax=255)
@@ -73,12 +90,16 @@ def main() -> None:
                     plt.title("event counts")
                 else:
                     event_image.set_data(events)
-            plt.pause(0.001)
+            _pause(0.001)
     except KeyboardInterrupt:
         pass
     finally:
-        if jaer is not None and jaer.started_here:
-            jaer.quit()
+        if jaer is not None:
+            if jaer.started_here:
+                jaer.quit()
+            else:
+                jaer.close()
+        plt.close("all")
 
 
 if __name__ == "__main__":

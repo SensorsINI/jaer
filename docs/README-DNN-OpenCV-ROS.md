@@ -107,7 +107,7 @@ uv run python live_reconstruction.py -c pretrained/E2VID_lightweight.pth.tar --a
 
 Not an `outputMode`. **publishAps** writes each new grayscale `FramePacket` while EventPackets or EventFrames keeps running. A frame is new when its start/end timestamp pair differs from the last published pair. Playback and pause redraw can hand the same `FramePacket` to the filter again; those repeats are not written to the mmap.
 
-1. Check **publishAps**, or send `sharedmemory aps on`. pyjaer `jaer.aps_frame()` sends that on the first call. `sharedmemory off` stops APS too.
+1. Check **publishAps**, or send `sharedmemory aps on`. pyjaer `jaer.aps_frame()` sends `sharedmemory aps on session` on the first call, then `jaer.close()` restores the previous APS and enable state. `sharedmemory off` stops APS too. `sharedmemory status` reports the current publisher.
 2. Default file `jaer_aps_frames.mmap` (same folder as the other two), TCP `127.0.0.1:14102`.
 3. Play a DAVIS with APS on, or open a recording that contains frames (DAVIS346, DAVIS240C). Color frames are skipped.
 
