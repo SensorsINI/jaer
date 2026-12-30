@@ -83,7 +83,7 @@ Releases
   upload-release-notes-media
                           <!-- webp: --> files to GitHub user-attachments, rewrite notes
                           Dry run: -Djaer.upload.whatif=true
-  upload-release-notes    media first, then GitHub Release body from release-notes/ (needs gh)
+  upload-release-notes    media, then notes with the uploaded .sh SHA-256 (needs gh and Python 3)
   pack-sample-data        zip jaerSampleData recordings, write SIZE.txt (skips if zip+name/size stamp match)
                           Force rebuild: ant "-Djaer.sampleData.force=true" pack-sample-data
   make-sample-data-previews  5s 240px WebP thumbs from jaerSampleData/preview-src (needs ffmpeg)
@@ -1554,7 +1554,17 @@ Then re-run:        ant install
         </exec>
     </target>
 
-    <target name="upload-release-notes-media" depends="checkos,-resolve-upload-tag"
+    <target name="-resolve-notes-version" depends="-resolve-upload-tag">
+        <!-- Stable and RC tags use the same source notes, as in release.yml. -->
+        <loadresource property="jaer.notes.version">
+            <string value="${jaer.upload.tag.effective}"/>
+            <filterchain>
+                <tokenfilter><replaceregex pattern="-rc\.[0-9]+$" replace=""/></tokenfilter>
+            </filterchain>
+        </loadresource>
+    </target>
+
+    <target name="upload-release-notes-media" depends="checkos,-resolve-notes-version"
             description="Upload webp: comment files to GitHub user-attachments and rewrite notes. Dry run: -Djaer.upload.whatif=true">
         <echo message="Uploading release-notes WebP for tag ${jaer.upload.tag.effective} (whatif=${jaer.upload.whatif})."/>
         <exec executable="powershell.exe" osfamily="windows" searchpath="true"
@@ -1565,14 +1575,14 @@ Then re-run:        ant install
             <arg value="-File"/>
             <arg file="${basedir}/scripts/upload-release-notes-media.ps1"/>
             <arg value="-Tag"/>
-            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="${jaer.notes.version}"/>
             <arg value="-WhatIf" if:true="${jaer.upload.whatif}"/>
         </exec>
         <exec executable="bash" osfamily="unix" searchpath="true"
               failonerror="true" dir="${basedir}">
             <arg file="${basedir}/scripts/upload-release-notes-media.sh"/>
             <arg value="--tag"/>
-            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="${jaer.notes.version}"/>
             <arg value="--what-if" if:true="${jaer.upload.whatif}"/>
         </exec>
     </target>
@@ -1580,7 +1590,7 @@ Then re-run:        ant install
     <target name="upload-release-notes" depends="upload-release-notes-media"
             description="Upload webp comment media, then set GitHub Release body from notes (gh).">
         <property name="jaer.release.notes.file"
-                  value="${basedir}/release-notes/jaer-${jaer.upload.tag.effective}-release-notes.md"/>
+                  value="${basedir}/release-notes/jaer-${jaer.notes.version}-release-notes.md"/>
         <available file="${jaer.release.notes.file}" property="jaer.release.notes.exists"/>
         <fail unless="jaer.release.notes.exists"
               message="Missing ${jaer.release.notes.file}"/>
@@ -1591,12 +1601,26 @@ Then re-run:        ant install
     </target>
 
     <target name="-gh-release-edit-notes" unless="jaer.upload.skip.body">
+        <condition property="jaer.notes.python" value="py" else="python3">
+            <os family="windows"/>
+        </condition>
+        <tempfile property="jaer.notes.rendered" prefix="jaer-release-" suffix=".md"
+                  createfile="true" deleteonexit="true"/>
+        <exec executable="${jaer.notes.python}" failonerror="true" searchpath="true" dir="${basedir}">
+            <arg file="${basedir}/scripts/render-release-notes.py"/>
+            <arg value="--tag"/>
+            <arg value="${jaer.upload.tag.effective}"/>
+            <arg value="--notes"/>
+            <arg file="${jaer.release.notes.file}"/>
+            <arg value="--output"/>
+            <arg file="${jaer.notes.rendered}"/>
+        </exec>
         <exec executable="gh" failonerror="true" searchpath="true" dir="${basedir}">
             <arg value="release"/>
             <arg value="edit"/>
             <arg value="${jaer.upload.tag.effective}"/>
             <arg value="--notes-file"/>
-            <arg value="${jaer.release.notes.file}"/>
+            <arg file="${jaer.notes.rendered}"/>
         </exec>
         <echo message="Set GitHub Release ${jaer.upload.tag.effective} body from ${jaer.release.notes.file}"/>
     </target>

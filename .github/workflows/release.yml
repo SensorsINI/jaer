@@ -153,7 +153,9 @@ jobs:
           set -euo pipefail
           tag='${{ needs.preflight.outputs.tag }}'
           public='${{ needs.preflight.outputs.public }}'
-          notes='${{ needs.preflight.outputs.notes }}'
+          notes="$RUNNER_TEMP/jaer-release-notes.md"
+          python3 scripts/render-release-notes.py --tag "$tag" --dist dist \
+            --notes '${{ needs.preflight.outputs.notes }}' --output "$notes"
           is_rc='${{ needs.preflight.outputs.is_rc }}'
           assets=(
             "dist/${{ steps.files.outputs.exe }}"

@@ -83,6 +83,14 @@ Work on `master`. `VERSION.txt` is the **public** number (`3.5.2`), never `3.5.2
 11. **Package managers.** After Latest is this public tag, update winget and Homebrew from that tag’s installers. Skip `-rc` tags: the public tag rebuilds the exe and DMGs, so an rc hash will not match Latest. Where to go: [Package managers](#package-managers).
 12. **Software comparison.** After Latest is this public tag, update [`docs/event-sensor-software-comparison-table.md`](event-sensor-software-comparison-table.md) and the README excerpt. Follow [How to update](event-sensor-software-comparison-table.md#how-to-update). Set jAER **Last release** to this version, recheck the other packages’ public release pages, and bump **Last reviewed**. Skip `-rc` tags.
 
+## Installer checksum in the release notes
+
+Starting with 3.10.1, keep `{{JAER_SH_SHA256}}` in the Linux shell installer row and use stable download links in the source Markdown. The Release workflow hashes the final `.sh` in `dist` before creating or updating the release. RCs use the same template with download links pointing to the RC tag.
+
+After the assets are uploaded, `ant upload-release-notes` takes the SHA-256 from the exact uploaded asset for that tag. If GitHub omits the digest, the renderer downloads that asset to temporary storage and hashes it. Missing or ambiguous assets and malformed digests stop the body update. Editing the template and re-uploading notes keeps the placeholder in the source. Override the default tag from VERSION.txt with `-Djaer.upload.tag=3.10.1` or an RC tag. Use GitHub CLI and Python 3.8+ (`py` on Windows, `python3` on Unix, or `-Djaer.notes.python=...`).
+
+For a local draft before the build, run `python3 scripts/render-release-notes.py --tag 3.10.1 --notes release-notes/jaer-3.10.1-release-notes.md --preview --output preview.md`. This marks the checksum as pending. A SHA-256 comparison checks file integrity. It does not sign the installer.
+
 ## pyjaer with each jAER release
 
 From the next public jAER after **3.9.0**, the PyPI version matches the jAER installer: jAER `3.9.1` ships with `pyjaer==3.9.1`. Users can then `uv pip install pyjaer==3.9.1` for that installer. `pip install pyjaer` still installs the newest package.
