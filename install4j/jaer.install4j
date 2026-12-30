@@ -2321,7 +2321,7 @@ return true;</property>
       <jreBundle usePack200="false" />
     </unixInstaller>
     <!-- setupType none: apt must not launch the installer GUI. postinst writes the updater marker. -->
-    <linuxDeb name="Linux Deb" id="45" installDir="/opt/jAER" mediaFileName="${compiler:sys.shortName}_linux-amd64_${compiler:sys.version}" dependencies="libusb-1.0-0" architectureSet="true" architecture="amd64" setupType="none" description="Desktop Java application for event cameras and silicon cochleas" maintainerEmail="SensorsINI &lt;https://github.com/SensorsINI/jaer&gt;">
+    <linuxDeb name="Linux Deb" id="45" installDir="/opt/jAER" mediaFileName="${compiler:sys.shortName}_linux-amd64_${compiler:sys.version}" dependencies="libusb-1.0-0" architectureSet="true" architecture="amd64" setupType="none" description="jAER: Desktop Java application for event cameras and silicon cochleas" maintainerEmail="SensorsINI &lt;https://github.com/SensorsINI/jaer&gt;">
       <exclude>
         <entry filesetId="9001" />
         <entry filesetId="9003" />

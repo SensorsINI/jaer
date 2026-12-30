@@ -1,6 +1,7 @@
 # Keep text files as LF in the working tree (shared Dropbox Linux/Windows).
 * text=auto eol=lf
 *.sh text eol=lf
+packaging/deb/*.py text eol=lf
 
 # Explicit binaries
 *.jar binary

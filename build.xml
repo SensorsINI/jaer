@@ -1117,9 +1117,20 @@ java.vendor=${java.vendor}
         <property name="jaer.install4j.media.types" value="windows"/>
     </target>
 
+    <!-- Keep the CLI, migration tool and collision guard independent of APT enrollment. -->
+    <target name="-prepare-linux-deb" depends="checkos,-load-version" if="isLinux">
+        <exec executable="bash" failonerror="true">
+            <arg value="-c"/>
+            <arg value="bash packaging/deb/prepare.sh currentInstallers/&quot;$1&quot;/jAER_linux-amd64_*.deb"/>
+            <arg value="jaer-deb"/>
+            <arg value="${jaer.version}"/>
+        </exec>
+    </target>
+
     <target name="install4j-linux"
             depends="-install4j-media-linux,-install4j-local-media-options,-require-dist-jar,-require-opencv-slim,generate-splash,-load-version,-sync-install4j-version,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-with-license,-run-install4jc-without-license"
             description="Like install4j, Unix .sh and Linux .deb (existing dist/jAER.jar; local compression 5).">
+        <antcall target="-prepare-linux-deb"/>
         <echo message="${line.separator}install4j Unix media finished for ${jaer.version} (existing jar)."/>
         <echo message="Output: currentInstallers/${jaer.version}/jAER_unix_*.sh and jAER_linux-amd64_*.deb"/>
         <echo message="Did not clean or rebuild the jar. Production Unix: ant release-linux"/>
@@ -1618,6 +1629,7 @@ See docs/README-releasing-tagging.md
     <target name="release-linux"
             depends="-load-version,generate-splash,-sync-install4j-version,clean,jar,-run-install4jc-linux"
             description="clean/jar + Unix .sh and Linux .deb (production compression). No git tag.">
+        <antcall target="-prepare-linux-deb"/>
         <echo message="${line.separator}Linux install4j media finished for ${jaer.version}."/>
         <echo message="Output: currentInstallers/${jaer.version}/jAER_unix_*.sh and jAER_linux-amd64_*.deb"/>
         <echo message="Did not git tag. GitHub assets need a tag: ant create-draft-release, then ant upload-installers"/>
