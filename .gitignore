@@ -123,7 +123,9 @@ release-notes/**/*.mp4
 
 .cursor/plans/jaer3_60s_shot_list_6114896f.plan.md
 .cursor/plans/*.plan.md
+.cursor/plans/jaer-apt-offline-key.md
 .cursor/progress-reports/*.md
+/HANDOFF.md
 images/supported-cameras.jpg
 images/supported-cameras.pdf
 release-notes/3.4.0/dvxplorer-micro-steadicam.webp

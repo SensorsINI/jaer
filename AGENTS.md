@@ -2,6 +2,12 @@
 
 jAER 3 (`master`) is an Ant + Ivy Java desktop app for event cameras. Not Maven/Gradle.
 
+## Continuing work across machines
+
+1. For ongoing work, read [HANDOFF.md](HANDOFF.md) if present, then the matching `.cursor/progress-reports/<short_name>.md` before searching or editing. Use the report for current status and the matching `.cursor/plans/*.plan.md` for design. These Dropbox files can be absent in a fresh Git clone.
+2. Wait for Dropbox to finish syncing. Check `git status -sb` and the relevant diff, including untracked files. Preserve in-progress changes. If copies conflict, reconcile them before editing. Use one machine at a time for the shared checkout.
+3. After substantial debugging or multi-file work that needs follow-up, refresh the report before stopping. Replace stale steps with the aim, current status, affected files, checks run and results, blockers and next action. Update the handoff index if the task or links change. Skip routine one-off edits.
+
 ## Pipeline
 
 USB / file / network → typed `PacketBundle` (or legacy `AEPacketRaw` + `extractBundle`) → `AEViewer.ViewLoop` → `FilterChain.filterBundle` → optional AEDAT-4/2 record → `AEChipRenderer` / `ChipCanvas`.
@@ -28,10 +34,14 @@ Canonical architecture: `docs/README-jaer3.md`. Cursor attaches that file when J
 
 `ant compile` is the source of truth (JDK **25**, `javac.source`/`target` 25; `ant check-jdk` if the JVM is too old). New `AEChip` / `EventFilter2D` types appear in Customize only after `ant compile` (allowlist written into `jAER.jar`). IDE compile-on-save is not enough. Packaged installers load only types from that list.
 
-Plans for this repo: `.cursor/plans/` (CreatePlan’s user-global file must be copied there the same turn). Shell: bash on Linux/WSL, PowerShell 5.1 on native Windows (`.cursor/rules/shell-by-platform.mdc`).
+Keep IDE classes in `.jdt-output/`, separate from Ant's `build/classes/`. Java sources live in `src/` and tests in `test/`. Exclude IDE output from code searches.
 
-**Secrets:** never read, list, or print `packaging/macos/**`, `install4j/license.txt`, repo-root `signpath/**`, or `*.p12` / `*.p8`. Those paths are gitignored and listed in `.cursorignore`.
+## Cursor project rules for Codex
 
-## Progress reports
+Keep these conventions aligned with [the project rules](.cursor/rules/) and the repository's Cursor ignore files.
 
-If the work is substantial debugging or a multi-file feature that needs your interaction or manual testing, write the aim and current progress to `.cursor/progress-reports/<short_name>.md` so Dropbox can pick it up on another machine. Skip one-file / drive-by edits. At session start, read any matching report before continuing. Details: `.cursor/rules/progress-reports.mdc`.
+- **Architecture** (`jaer3-architecture.mdc`): For `src/**/*.java`, consult `docs/README-jaer3.md`. Read `docs/README-usb.md` for hardware interfaces or live USB.
+- **Shell** (`shell-by-platform.mdc`): Use Windows PowerShell 5.1-compatible commands on native Windows. Use cmdlets and guard dependent commands with `if ($?)`. Avoid `&&`, Git Bash and Bash wrappers there. Use Bash on Linux, WSL and macOS, including for `.sh` tests. Avoid zsh.
+- **Plans** (`plans-location.mdc`): Write or update `.cursor/plans/<descriptive_name>.plan.md` in the same turn. If Cursor created a user-global plan, mirror its prose here without CreatePlan YAML.
+- **Progress** (`progress-reports.mdc`): Keep one current report per task as described above. Store machine-specific trial details in the report, outside tracked files.
+- **Secrets** (`local-secrets.mdc`): Never read, list, glob, search or print `packaging/macos/**`, root `signpath/**`, `install4j/license*.txt`, `install4j License key*.txt`, `*.p12`, `*.p8`, `*.pfx`, `*.pem`, `*.keystore` or `*.jks`. Under `packaging/signpath/`, only use `README.txt` and tracked `artifact-configurations/` files. Keep `packaging/macos/` blocked by Git and Cursor. Keep credentials, private signing material and team IDs out of chat, notes and commits.
