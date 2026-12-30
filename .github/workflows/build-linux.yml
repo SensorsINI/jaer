@@ -10,6 +10,10 @@ name: Build Linux
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      enroll_apt:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -109,6 +113,18 @@ jobs:
           ls -lh jars/libusb4java-*.jar 2>/dev/null || true
           echo '=== dist/ ==='
           ls -lh dist/jAER.jar 2>/dev/null || true
+
+      - name: Enroll stable package in signed APT repository
+        if: inputs.enroll_apt
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PRIMARY: ${{ vars.JAER_APT_PRIMARY_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/tags/$VERSION" ]]
+          export GNUPGHOME=$(mktemp -d)
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          bash packaging/apt/finalize.sh "$VERSION" "$PRIMARY" packaging/apt/jaer-archive-keyring.gpg currentInstallers/"$VERSION"/jAER_linux-amd64_*.deb
 
       - name: Locate Unix installer
         id: locate

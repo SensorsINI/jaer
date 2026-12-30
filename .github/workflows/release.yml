@@ -68,6 +68,8 @@ jobs:
   linux:
     needs: preflight
     uses: ./.github/workflows/build-linux.yml
+    with:
+      enroll_apt: ${{ needs.preflight.outputs.is_rc == 'false' && vars.JAER_APT_ENABLED == 'true' }}
     secrets: inherit
     permissions:
       contents: read

@@ -1,0 +1,23 @@
+name: APT pilot
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'packaging/apt/**'
+      - 'packaging/deb/**'
+      - '.github/workflows/apt-pilot.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y apt-utils
+      - run: bash packaging/apt/test-signing.sh --install-test
+      - run: python3 packaging/deb/test_migration.py
