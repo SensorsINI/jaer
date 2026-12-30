@@ -27,6 +27,7 @@ import com.install4j.api.update.UpdateDescriptor;
 import com.install4j.api.update.UpdateDescriptorEntry;
 import java.io.File;
 import java.io.IOException;
+import java.lang.module.ModuleDescriptor.Version;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
@@ -55,6 +56,8 @@ public class JaerUpdaterInstall4j {
     /** Marker file in the installation directory written by brew/winget/deb packaging. */
     public static final String PACKAGE_MANAGER_MARKER = ".jaer-packaged-install";
     public static final String RELEASES_URL = "https://github.com/SensorsINI/jaer/releases";
+    // Display/copy only. APT handles authentication and the upgrade in the user's terminal.
+    static final String APT_UPDATE_COMMAND = "sudo apt update && sudo apt install --only-upgrade jaer";
 
     public enum CheckFreq {
         Daily("days"), Weekly("weeks"), Monthly("months"), Never("never");
@@ -76,6 +79,7 @@ public class JaerUpdaterInstall4j {
         if (!periodicCheckStarted.compareAndSet(false, true)) {
             return;
         }
+        offerLinuxMigration();
         CheckFreq checkFreq = getPreferredCheckFrequency();
         if (checkFreq == CheckFreq.Never) {
             log.info("Not checking (CheckFreq is set to Never)");
@@ -168,6 +172,17 @@ public class JaerUpdaterInstall4j {
     private UpdateCheckResult fetchUpdateCheckResult(String currentVersion) throws IOException, UserCanceledException {
         log.info("Fetching update descriptor " + INSTALL4J_UPDATES_URL);
         UpdateDescriptor updateDescriptor = UpdateChecker.getUpdateDescriptor(INSTALL4J_UPDATES_URL, ApplicationDisplayMode.GUI);
+        // Debian media 45 has no downloader entry. Media 37 reports the same
+        // stable release version, but its Unix installer must never run here.
+        UpdateMethod method = updateMethod();
+        if (method == UpdateMethod.APT) {
+            for (UpdateDescriptorEntry entry : updateDescriptor.getEntries()) {
+                if ("37".equals(entry.getTargetMediaFileId())) {
+                    return linuxPackageResult(currentVersion, entry.getNewVersion());
+                }
+            }
+            throw new IOException("No Linux release version in the update descriptor");
+        }
         boolean updateAvailable = updateDescriptor.getPossibleUpdateEntry() != null;
         String updateVersion = null;
         if (updateAvailable) {
@@ -178,12 +193,34 @@ public class JaerUpdaterInstall4j {
         }
         log.info(String.format("Update descriptor: current=%s available=%s newVersion=%s",
                 currentVersion, updateAvailable, updateVersion));
-        return new UpdateCheckResult(currentVersion, updateAvailable, updateVersion, isPackageManagedInstall());
+        return new UpdateCheckResult(currentVersion, updateAvailable, updateVersion, method);
+    }
+
+    static boolean newerStableRelease(String installed, String latest) throws IOException {
+        try {
+            return Version.parse(latest).compareTo(Version.parse(installed)) > 0;
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Cannot compare jAER versions " + installed + " and " + latest, e);
+        }
+    }
+
+    enum UpdateMethod { INSTALL4J, APT, OTHER_PACKAGE_MANAGER }
+
+    UpdateMethod updateMethod() {
+        if (!isPackageManagedInstall()) {
+            return UpdateMethod.INSTALL4J;
+        }
+        return System.getProperty("os.name", "").equalsIgnoreCase("Linux")
+                ? UpdateMethod.APT : UpdateMethod.OTHER_PACKAGE_MANAGER;
+    }
+
+    static UpdateCheckResult linuxPackageResult(String current, String latest) throws IOException {
+        return new UpdateCheckResult(current, newerStableRelease(current, latest), latest, UpdateMethod.APT);
     }
 
     private void showUpdateResultDialog(JFrame parent, UpdateCheckResult result) {
-        MessageWithLink msg = result.toMessage();
-        JaerUpdaterInstall4jDialog d = new JaerUpdaterInstall4jDialog(parent, this, msg, result.updateAvailable);
+        JaerUpdaterInstall4jDialog d = new JaerUpdaterInstall4jDialog(parent, this,
+                result.toMessage(), result.updateAvailable, result.method);
         d.setVisible(true);
     }
 
@@ -192,7 +229,16 @@ public class JaerUpdaterInstall4j {
      * the in-app install4j downloader.
      */
     public boolean isPackageManagedInstall() {
+        // The Debian launcher may be started from an unrelated working directory.
+        if (System.getProperty("os.name", "").equalsIgnoreCase("Linux")) {
+            var source = JaerUpdaterInstall4j.class.getProtectionDomain().getCodeSource();
+            if (source != null && source.getLocation().getPath().endsWith("/opt/jAER/dist/jAER.jar")
+                    && new File("/opt/jAER", PACKAGE_MANAGER_MARKER).isFile()) {
+                return true;
+            }
+        }
         File[] roots = {
+            new File(System.getProperty("install4j.appDir", ".")),
             new File("."),
             new File(System.getProperty("user.dir", ".")),
         };
@@ -211,16 +257,70 @@ public class JaerUpdaterInstall4j {
         return false;
     }
 
+    // A manually launched .sh copy can otherwise keep opening from the old dock pin.
+    // Invoke only the system-installed helper, never a file found on PATH.
+    static String migrationMode(File appDir, File debDir) {
+        if (appDir == null || !new File(appDir, ".install4j/i4jparams.conf").isFile()
+                || !new File(debDir, PACKAGE_MANAGER_MARKER).isFile()
+                || !new File(debDir, "jaer").canExecute()) {
+            return null;
+        }
+        return appDir.equals(debDir) ? "--auto" : "--from-legacy";
+    }
+
+    private static void offerLinuxMigration() {
+        if (!"Linux".equals(System.getProperty("os.name")) || java.awt.GraphicsEnvironment.isHeadless()
+                || "1".equals(System.getenv("JAER_MIGRATION_CHECKED"))) {
+            return;
+        }
+        File helper = new File("/usr/bin/jaer-migrate");
+        if (!helper.canExecute()) {
+            return;
+        }
+        try {
+            String location = System.getProperty("install4j.appDir");
+            if (location == null) {
+                var source = JaerUpdaterInstall4j.class.getProtectionDomain().getCodeSource();
+                if (source == null || !source.getLocation().getPath().endsWith("/dist/jAER.jar")) {
+                    return;
+                }
+                location = new File(source.getLocation().toURI()).getParentFile().getParent();
+            }
+            String mode = migrationMode(new File(location).getCanonicalFile(), new File("/opt/jAER"));
+            if (mode != null) {
+                ProcessBuilder process = new ProcessBuilder(helper.getPath(), "--auto");
+                if ("--from-legacy".equals(mode)) {
+                    process.command().add(mode);
+                }
+                process.inheritIO().start();
+            }
+        } catch (IOException | java.net.URISyntaxException e) {
+            log.warning("Run jaer-migrate --gui to review existing Linux launchers: " + e);
+        }
+    }
+
+    private static String packageUpdateInstructions(UpdateMethod method) {
+        if (method == UpdateMethod.APT) {
+            return "With the jAER APT repository enabled, paste the command below<br>"
+                    + "into a terminal. Close jAER, then press Enter to upgrade <b>jaer</b>.<p>"
+                    + "If APT cannot offer the update, install the latest "
+                    + "<a href=\"" + RELEASES_URL + "/latest\">Linux .deb</a>.";
+        }
+        return "Update with <code>winget upgrade SensorsINI.jAER</code> or "
+                + "<code>brew upgrade --cask jaer</code>.";
+    }
+
     /**
      * Launch the install4j standalone update downloader, then quit jAER when
      * the downloader is ready to run the new installer.
      */
     public void launchUpdateDownloader(JFrame parent) {
-        if (isPackageManagedInstall()) {
+        UpdateMethod method = updateMethod();
+        if (method != UpdateMethod.INSTALL4J) {
             JOptionPane.showMessageDialog(parent,
-                    "<html>This copy of jAER was installed with a package manager.<p>"
-                    + "Update with <code>winget upgrade SensorsINI.jAER</code> or "
-                    + "<code>brew upgrade --cask jaer</code> instead of the in-app downloader.",
+                    new MessageWithLink("This copy of jAER was installed with a package manager.<p>"
+                    + packageUpdateInstructions(method)
+                    + (method == UpdateMethod.APT ? "<p><code>" + APT_UPDATE_COMMAND.replace("&", "&amp;") + "</code>" : "")),
                     "Update via package manager", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
@@ -283,17 +383,17 @@ public class JaerUpdaterInstall4j {
         prefs.putLong(LAST_CHECK_TIME_KEY, System.currentTimeMillis());
     }
 
-    private static final class UpdateCheckResult {
+    static final class UpdateCheckResult {
         final String currentVersion;
         final boolean updateAvailable;
         final String updateVersion;
-        final boolean packageManaged;
+        final UpdateMethod method;
 
-        UpdateCheckResult(String currentVersion, boolean updateAvailable, String updateVersion, boolean packageManaged) {
+        UpdateCheckResult(String currentVersion, boolean updateAvailable, String updateVersion, UpdateMethod method) {
             this.currentVersion = currentVersion;
             this.updateAvailable = updateAvailable;
             this.updateVersion = updateVersion;
-            this.packageManaged = packageManaged;
+            this.method = method;
         }
 
         MessageWithLink toMessage() {
@@ -302,11 +402,14 @@ public class JaerUpdaterInstall4j {
                         + "<p>See <a href=\"" + RELEASES_URL + "\">jAER releases</a>");
             }
             String ver = updateVersion != null ? updateVersion : "a newer build";
-            if (packageManaged) {
+            if (method == UpdateMethod.APT) {
+                return new MessageWithLink("You have jAER " + currentVersion + ". <b>jAER " + ver
+                        + " is available.</b><p>" + packageUpdateInstructions(method));
+            }
+            if (method == UpdateMethod.OTHER_PACKAGE_MANAGER) {
                 return new MessageWithLink("<html>Current version: " + currentVersion + "<p>Update " + ver
-                        + " is available.<p>This copy was installed with a package manager; "
-                        + "run <code>winget upgrade SensorsINI.jAER</code> or <code>brew upgrade --cask jaer</code>, "
-                        + "or see <a href=\"" + RELEASES_URL + "\">jAER releases</a>.");
+                        + " is available.<p>" + packageUpdateInstructions(method)
+                        + "<p>See <a href=\"" + RELEASES_URL + "\">jAER releases</a>.");
             }
             return new MessageWithLink("<html>Current version: " + currentVersion + "<p>Update " + ver
                     + " is available (~300&nbsp;MB download).<p>Choose <b>Download and install</b> to fetch the installer for this OS, quit jAER, and run it. "

@@ -19,15 +19,21 @@
 package net.sf.jaer;
 
 import java.awt.BorderLayout;
+import java.awt.Font;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import javax.swing.AbstractAction;
 import javax.swing.ActionMap;
+import javax.swing.BorderFactory;
 import javax.swing.ButtonGroup;
 import javax.swing.InputMap;
+import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JPanel;
 import javax.swing.JRadioButton;
+import javax.swing.JTextField;
 import javax.swing.KeyStroke;
+import net.sf.jaer.JaerUpdaterInstall4j.UpdateMethod;
 import net.sf.jaer.util.MessageWithLink;
 import net.sf.jaer.util.WindowSaver.DontRestore;
 
@@ -38,7 +44,6 @@ import net.sf.jaer.util.WindowSaver.DontRestore;
 public class JaerUpdaterInstall4jDialog extends javax.swing.JDialog implements DontRestore{
     JaerUpdaterInstall4j updater;
     ButtonGroup checkFreqGroup;
-    private final boolean updateAvailable;
 
     /**
      * A return status code - returned if Cancel button has been pressed
@@ -57,15 +62,25 @@ public class JaerUpdaterInstall4jDialog extends javax.swing.JDialog implements D
     }
 
     public JaerUpdaterInstall4jDialog(java.awt.Frame parent, JaerUpdaterInstall4j updater, MessageWithLink msg, boolean updateAvailable) {
+        this(parent, updater, msg, updateAvailable, updater.updateMethod());
+    }
+
+    JaerUpdaterInstall4jDialog(java.awt.Frame parent, JaerUpdaterInstall4j updater, MessageWithLink msg,
+            boolean updateAvailable, UpdateMethod method) {
         super(parent, false);
-        this.updateAvailable = updateAvailable;
         initComponents();
         setTitle("jAER update check result");
         msgPanel.add(msg,BorderLayout.CENTER);
-        boolean offerDownload = updateAvailable && updater != null && !updater.isPackageManagedInstall();
+        boolean offerDownload = updateAvailable && method == UpdateMethod.INSTALL4J;
         downloadInstallB.setVisible(offerDownload);
         if (offerDownload) {
             getRootPane().setDefaultButton(downloadInstallB);
+        } else if (updateAvailable && method == UpdateMethod.APT) {
+            setTitle("Update jAER using APT");
+            msgPanel.add(aptCommandPanel(), BorderLayout.SOUTH);
+            // The form editor packs an empty panel before the message and command are added.
+            msgPanel.setMinimumSize(msgPanel.getPreferredSize());
+            pack();
         }
 
         // Close the dialog when Esc is pressed
@@ -97,6 +112,25 @@ public class JaerUpdaterInstall4jDialog extends javax.swing.JDialog implements D
         setLocationRelativeTo(parent);
         revalidate();
 
+    }
+
+    static JPanel aptCommandPanel() {
+        JPanel panel = new JPanel(new BorderLayout(8, 0));
+        panel.setBorder(BorderFactory.createEmptyBorder(10, 0, 4, 0));
+        JTextField command = new JTextField(JaerUpdaterInstall4j.APT_UPDATE_COMMAND);
+        command.setFont(new Font(Font.MONOSPACED, Font.PLAIN, command.getFont().getSize()));
+        command.setColumns(JaerUpdaterInstall4j.APT_UPDATE_COMMAND.length() + 1);
+        command.setEditable(false);
+        command.getAccessibleContext().setAccessibleName("APT upgrade command");
+        JButton copy = new JButton("Copy APT command");
+        copy.addActionListener(event -> {
+            command.requestFocusInWindow();
+            command.selectAll();
+            command.copy();
+        });
+        panel.add(command, BorderLayout.CENTER);
+        panel.add(copy, BorderLayout.LINE_END);
+        return panel;
     }
 
     /**

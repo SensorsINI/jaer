@@ -1,19 +1,42 @@
-# Linux .deb (GitHub Release asset, not an apt repo)
+# jAER on Debian and Ubuntu
 
-First release that includes the file is **3.5.3**. Do not upload it onto the 3.5.2 release. Snapshot may carry it after the media is on `master`. Keep the Unix `.sh` as the homepage download.
+Use the amd64 .deb from [jAER releases](https://github.com/SensorsINI/jaer/releases). Install the downloaded file with Software Install or `sudo apt install ./<filename>.deb`. A plain .deb does not enroll in an update feed. When an enrolling release is available, use Ubuntu **Software Updater** or a targeted APT upgrade. See [the signed APT pilot](../apt/README.md) for the rollout gate.
 
-install4j media id **45** (`linuxDeb`, `setupType="none"`) builds `jAER_linux-amd64_<version_underscores>.deb` next to `jAER_unix_*.sh`. It is an archive into `/opt/jAER` (launcher `jaer`). `apt` must not open a GUI. `Depends: libusb-1.0-0`. `dpkg -i` does not install Depends; `sudo apt install ./file.deb` does.
+## Updating a .deb installation
 
-```text
-wget -O jAER_linux-amd64_3_5_3.deb \
-  https://github.com/SensorsINI/jaer/releases/download/3.5.3/jAER_linux-amd64_3_5_3.deb
-sudo apt install ./jAER_linux-amd64_3_5_3.deb
+**Help → Check for updates**, the About dialog and scheduled checks compare the installed version with the latest stable release in `updates.xml`. A newer release can appear there before the APT repository publishes it. On a .deb install, **Copy APT command** copies the following line. Paste it in a terminal, close jAER, then press Enter.
+
+```sh
+sudo apt update && sudo apt install --only-upgrade jaer
 ```
 
-There is no `apt install jaer` by name. That needs a signed apt repo (GPG key and `Packages` index), which this ship does not add.
+The first command refreshes the configured package lists. The second requests an upgrade of the installed `jaer` package. jAER never runs sudo or downloads the .sh for this installation. If the feed is disabled or APT cannot offer the release, use the linked Linux .deb.
 
-Do not start with Debian ftp-master or Ubuntu archive. Bundled Temurin and USB cameras fight Debian Java policy and snap/flatpak sandboxes.
+## Switching from a .sh installation in 3.10.1
 
-`postinst` writes `/opt/jAER/.jaer-packaged-install` so the in-app updater hides **Download and install**. It also installs `/usr/share/applications/jaer.desktop` (Exec `/opt/jAER/jaer`, icon `/opt/jAER/SplashScreen.png`) and prints how to start jAER from the application menu or `/opt/jAER/jaer`. `jaer` is not placed on `PATH`. `postuninst` removes the desktop file. The `.sh` wizard creates its own desktop entry and does not run for this package (`setupType="none"`).
+Quit the old copy and launch **jAER** using `/usr/bin/jaer`. A pin or bare `jaer` command can still open a previous install. The first graphical launch checks install4j identity and media, desktop entries, the command link and GNOME favorites. Choose **Migrate**, **Keep both** or **Decide later**. Use `jaer-migrate --gui` to revisit Keep both. Older .sh binaries cannot display this new offer themselves.
 
-Upgrades are a newer `.deb` from the release, not Help → Download and install. In-app updates for `.sh` installs stay on media id 37 (`scripts/generate-updates-xml.py`).
+- Menu changes are per-user overrides in the XDG applications folder. GNOME pin replacement keeps the same position. Other desktops may require manual repinning. User preferences and recordings are never moved.
+- Switching an old root-owned `/usr/local/bin/jaer` link affects all users and needs explicit administrator approval. It is parked as `jaer.before-deb` alongside the original. Unrelated files and existing backups are left alone. Open a new terminal or run `hash -r` in Bash, then check `type -a jaer`. Aliases and other PATH entries are not rewritten.
+- Keep the previous installation until you verify the new one. The optional uninstall wizard is separate from rollback and unavailable when the old system link is detected. Never invoke an uninstaller against an overlapping Debian tree.
+- **Before removing the Debian package**, run `jaer-migrate --rollback` for each migrated account. The migration record is in `$XDG_STATE_HOME/jaer/migration.json` (default `~/.local/state/jaer/`). Later edits are preserved and reported. The package manager never edits home directories or restores administrator links.
+
+Run as an ordinary user. Choose one apply mode.
+
+```sh
+jaer-migrate --dry-run
+jaer-migrate --apply                  # menu and GNOME favorite only
+jaer-migrate --apply --system-link    # also ask for administrator approval
+jaer-migrate --rollback
+```
+
+## Build and test
+
+Linux `ant release-linux` and `ant install4j-linux` run `prepare.sh` on install4j Debian media 45 before optional APT enrollment. For a raw install4j export run `bash packaging/deb/prepare.sh path/to/installer.deb` once on Linux before generating checksums. Do not redistribute modified historical release assets. The executable, migration tool, root helper and marker are dpkg-owned. The postinstall script creates the desktop entry. No GUI runs from dpkg. The pre-install check refuses a conflicting /opt/jAER tree and unmanaged command files. Review and back up any conflict before moving it aside.
+
+```sh
+python3 -B packaging/deb/test_migration.py
+JAER_TEST_GTK=1 xvfb-run -a /usr/bin/python3 -B packaging/deb/test_migration.py
+```
+
+For the optional lab fixture, set `JAER_TEST_DEB_ROOT` to the extracted prepared 3.10.0 test package. It reads the existing 3.9.0 installation, a GNOME favorite and system link, then tests on copies in a temporary tree. For release acceptance use an Ubuntu VM with both installs, verify one menu entry, CLI resolution, pins and rollback with and without authorization, then test an upgrade and purge.
