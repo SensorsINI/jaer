@@ -4,6 +4,7 @@
  */
 package ch.unizh.ini.jaer.projects.laser3d;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.Font;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
@@ -659,7 +660,7 @@ public class FilterLaserline extends EventFilter2D implements FrameAnnotater {
         if (writeLaserlineToFile) {
             DateFormat loggingFilenameDateFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ssZ");
             laserlineLogfile = new LaserlineLogfile(log);
-            laserlineLogfile.openFile("C:\\temp\\", "laserline-"
+            laserlineLogfile.openFile(JaerUserFiles.recordings().getPath() + java.io.File.separator, "laserline-"
                     + loggingFilenameDateFormat.format(new Date()) + ".txt");
         } else if (!writeLaserlineToFile & (laserlineLogfile != null)) {
             laserlineLogfile.close();

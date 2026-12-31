@@ -2,10 +2,8 @@ package net.sf.jaer.util;
 
 import java.awt.Component;
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
@@ -147,10 +145,10 @@ public final class JaerPreferencesStore {
     }
 
     public static void exportToFile(File file) throws IOException, BackingStoreException {
-        try (BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(file))) {
+        JaerUserFiles.save(file, os -> {
             JaerConstants.PREFS_ROOT.sync();
             JaerConstants.PREFS_ROOT.exportSubtree(os);
-        }
+        });
     }
 
     public static void importFromFile(File file)
@@ -215,7 +213,7 @@ public final class JaerPreferencesStore {
     private static File suggestedExportFile() {
         File last = lastFile();
         File dir = last != null ? (last.isDirectory() ? last : last.getParentFile()) : null;
-        if (dir == null || !dir.isDirectory()) {
+        if (dir == null || !FileAccessTimeout.writableUserDirectory(dir)) {
             dir = new File(System.getProperty("user.home"));
         }
         String date = new SimpleDateFormat("yyyy-MM-dd").format(new Date());

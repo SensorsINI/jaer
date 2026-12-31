@@ -6,6 +6,7 @@
  */
 package net.sf.jaer.eventprocessing.tracking;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.geom.Point2D;
@@ -190,7 +191,7 @@ public class ParticleTracker extends EventFilter2D implements FrameAnnotater{
 			String filename="ParticleTrackerLog-"+dateString+".m";
 			log.info("creating data logging file " + filename);
 			try {
-				logStream = new PrintStream(new BufferedOutputStream(new FileOutputStream(new File(filename))));
+				logStream = new PrintStream(new BufferedOutputStream(new FileOutputStream(new File(JaerUserFiles.recordings(), filename))));
 				//logStream.println("function [particles]=ParticleTrackerLog(frameN,time_shift,xshift,yshift,xscaling,yscaling,xlim,ylim)");
 				logStream.println("function [particles]=ParticleTrackerLog(frameN)");
 				logStream.println("% written " + new Date());

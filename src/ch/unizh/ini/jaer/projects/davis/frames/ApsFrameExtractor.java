@@ -4,6 +4,7 @@
  */
 package ch.unizh.ini.jaer.projects.davis.frames;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.event.MouseEvent;
@@ -26,7 +27,6 @@ import javax.imageio.ImageIO;
 import javax.swing.JFrame;
 
 import eu.seebetter.ini.chips.DavisChip;
-import java.nio.file.Paths;
 import javax.swing.JFileChooser;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
@@ -397,9 +397,12 @@ public class ApsFrameExtractor extends EventFilter2DMouseROI {
         final String PNG = "png";
         final String fn = "ApsFrame-" + AEDataFile.DATE_FORMAT.format(d) + "." + PNG;
         // if user is playing a file, use folder that file lives in
-        String userDir = Paths.get(".").toAbsolutePath().normalize().toString();
+        String userDir = JaerUserFiles.recordings().getPath();
         if (chip.getAeViewer() != null && chip.getAeViewer().getAePlayer() != null && chip.getAeViewer().getPlayMode() == PlayMode.PLAYBACK && chip.getAeViewer().getInputFile() != null) {
-            userDir = chip.getAeViewer().getInputFile().getAbsolutePath();
+            File parent = chip.getAeViewer().getInputFile().getAbsoluteFile().getParentFile();
+            if (parent != null && parent.canWrite()) {
+                userDir = parent.getPath();
+            }
         }
         File outputfile = new File(userDir + File.separator + fn);
         boolean done = false;

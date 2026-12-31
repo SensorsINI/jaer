@@ -1,5 +1,6 @@
 package net.sf.jaer.eventio;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Date;
@@ -229,7 +230,7 @@ public final class RecordingFilename {
      * {@code folder/base-N.ext} that does not exist yet ({@code N} omitted first).
      */
     public static File uniqueFile(File folder, String base, String extension) {
-        File dir = folder == null ? new File(".") : folder;
+        File dir = folder == null ? JaerUserFiles.recordings() : folder;
         String ext = extension == null ? AEDataFile.DATA_FILE_EXTENSION_AEDAT4 : extension;
         if (!ext.startsWith(".")) {
             ext = "." + ext;

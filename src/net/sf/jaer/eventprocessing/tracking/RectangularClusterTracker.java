@@ -5,6 +5,7 @@
  */
 package net.sf.jaer.eventprocessing.tracking;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.Color;
 import java.awt.Point;
 import java.awt.event.MouseEvent;
@@ -641,7 +642,7 @@ public class RectangularClusterTracker extends EventFilter2D
                 } else {
                     functionName = "RectangularClusterTrackerLog_" + dateString;
                     filename = functionName + ".m";
-                    file = new File(filename);
+                    file = uniqueFile(logDirectory(), filename);
                     logStream = new PrintStream(new BufferedOutputStream(new FileOutputStream(file)), false, StandardCharsets.UTF_8);
                     log.info("created cluster logging file at " + file.getAbsolutePath());
                     writeHeader();
@@ -837,17 +838,17 @@ public class RectangularClusterTracker extends EventFilter2D
             return RecordingFilename.deviceAbbrev(name);
         }
 
-        /** Folder of the file being played, else the live recording folder, else the startup directory. */
+        /** Folder of the file being played, else the live recording folder, else the personal recording directory. */
         private File logDirectory() {
             File playing = playingFile();
-            if (playing != null && playing.getParentFile() != null) {
+            if (playing != null && playing.getParentFile() != null && playing.getParentFile().canWrite()) {
                 return playing.getParentFile();
             }
             AEViewer viewer = chip == null ? null : chip.getAeViewer();
             if (viewer != null && viewer.getRecordingFile() != null && viewer.getRecordingFile().getParentFile() != null) {
                 return viewer.getRecordingFile().getParentFile();
             }
-            return new File(System.getProperty("user.dir", "."));
+            return JaerUserFiles.recordings();
         }
 
         private File playingFile() {

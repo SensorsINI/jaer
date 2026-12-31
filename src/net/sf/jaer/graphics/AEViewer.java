@@ -9,6 +9,7 @@
  */
 package net.sf.jaer.graphics;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.AWTEvent;
 import java.awt.BorderLayout;
 import java.awt.EventQueue;
@@ -1304,28 +1305,9 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
         String lastFilePath = prefs.get("AEViewer.lastFile", "");
         lastFile = new File(lastFilePath);
 
-        // Prefer ${java.io.tmpdir}/jaer over the install/repo folder (often read-only / NFS).
-        String defaultRecordingFolderName = net.sf.jaer.util.JaerTmpdir.get().getAbsolutePath();
-        log.info("using " + defaultRecordingFolderName + " as the defaultRecordingFolderName");
-        // lastRecordingFolder starts off at user.dir which is startup folder "host/java" where .exe launcher lives
-        lastRecordingFolder = new File(prefs.get("AEViewer.lastLoggingFolder", defaultRecordingFolderName));
-        log.info("AEViewer.lastRecordingFolder=" + lastRecordingFolder);
-
-        // exists()/isDirectory() can stall for minutes on a wedged Dropbox/NFS path.
-        FileAccessTimeout.Kind recordingKind = FileAccessTimeout.kind(lastRecordingFolder);
+        lastRecordingFolder = JaerUserFiles.recordingFolder(prefs.get("AEViewer.lastLoggingFolder", null));
         StartupProfiler.mark("AEViewer after lastRecordingFolder FileAccessTimeout");
-        if (recordingKind != FileAccessTimeout.Kind.DIRECTORY) {
-            log.warning("lastRecordingFolder " + lastRecordingFolder + " no good (" + recordingKind
-                    + " within " + FileAccessTimeout.timeoutMs() + " ms), defaulting to " + defaultRecordingFolderName);
-            lastRecordingFolder = new File(defaultRecordingFolderName);
-            if (recordingKind == FileAccessTimeout.Kind.TIMEOUT) {
-                try {
-                    prefs.put("AEViewer.lastLoggingFolder", lastRecordingFolder.getCanonicalPath());
-                } catch (IOException e) {
-                    prefs.put("AEViewer.lastLoggingFolder", lastRecordingFolder.getAbsolutePath());
-                }
-            }
-        }
+        log.info("AEViewer.lastRecordingFolder=" + lastRecordingFolder);
 
         // recent files tracks recently used files *and* folders. recentFiles adds the anonymous listener
         // built here to open the selected file
@@ -12387,26 +12369,11 @@ public class AEViewer extends javax.swing.JFrame implements PropertyChangeListen
     }
 
     public void openRecordingFolderWindow() {
-        String osName = System.getProperty("os.name");
-        if (osName == null) {
-            log.warning("no OS name property, cannot open browser");
-            return;
-
+        try {
+            java.awt.Desktop.getDesktop().open(lastRecordingFolder);
+        } catch (IOException | UnsupportedOperationException e) {
+            log.warning("Cannot open " + lastRecordingFolder + ": " + e);
         }
-
-        String curDir = System.getProperty("user.dir");
-        //        log.info("opening folder window for folder "+curDir);
-        if (osName.startsWith("Windows")) {
-            try {
-                Runtime.getRuntime().exec(new String[]{"explorer.exe", curDir});
-            } catch (IOException e) {
-                log.warning(e.getMessage());
-            }
-
-        } else if (System.getProperty("os.name").contains("Linux")) {
-            log.warning("cannot open linux folder browsing window");
-        }
-
     }
 
     /**

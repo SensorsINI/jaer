@@ -1,5 +1,6 @@
 package net.sf.jaer.graphics;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.AWTEvent;
 import java.awt.BorderLayout;
 import java.awt.EventQueue;
@@ -164,7 +165,7 @@ public final class RecordingSetupDialog extends JDialog implements PropertyChang
         this.muxMany = applyTargets.size() > 1;
         this.folder = host.getLastRecordingFolder() != null
                 ? host.getLastRecordingFolder()
-                : new File(".");
+                : JaerUserFiles.recordings();
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         if (host.getIconImage() != null) {
             setIconImage(host.getIconImage());
@@ -460,7 +461,7 @@ public final class RecordingSetupDialog extends JDialog implements PropertyChang
     }
 
     static File proposedFile(AEViewer host, List<AEViewer> muxViewers, String version, Date when, File folder) {
-        File dir = folder != null ? folder : (host != null ? host.getLastRecordingFolder() : new File("."));
+        File dir = folder != null ? folder : (host != null ? host.getLastRecordingFolder() : JaerUserFiles.recordings());
         String ext = AEDataFile.extensionForVersion(version);
         Date stamp = when != null ? when : new Date();
         if (muxViewers != null && muxViewers.size() > 1
@@ -1076,7 +1077,7 @@ public final class RecordingSetupDialog extends JDialog implements PropertyChang
 
     private File chosenFile() {
         applyPathPaste();
-        File dir = folder != null ? folder : new File(".");
+        File dir = folder != null ? folder : JaerUserFiles.recordings();
         if (vcrUiActive()) {
             String session = nameField.getText().trim();
             if (session.isEmpty()) {
@@ -1124,7 +1125,7 @@ public final class RecordingSetupDialog extends JDialog implements PropertyChang
         String version = selectedVersion();
         int compression = Aedat4Compression.clamp(compressionCombo.getSelectedIndex());
         File out = chosenFile();
-        File parentFolder = folder != null ? folder : (out.getParentFile() != null ? out.getParentFile() : new File("."));
+        File parentFolder = folder != null ? folder : (out.getParentFile() != null ? out.getParentFile() : JaerUserFiles.recordings());
         if (vcrCb.isSelected() && !vcrAvailable(version, limitMs)) {
             JOptionPane.showMessageDialog(this,
                     "VCR (multiple files) needs AEDAT-4 and a non-zero time limit (cassette length).",
@@ -1135,7 +1136,7 @@ public final class RecordingSetupDialog extends JDialog implements PropertyChang
         int keep = rotateKeepFromSpinner();
         if (vcrCb.isSelected() && vcrAvailable(version, limitMs)) {
             vcrMode = vcrModeFromKindCombo();
-            parentFolder = folder != null ? folder : new File(".");
+            parentFolder = folder != null ? folder : JaerUserFiles.recordings();
             File sessionDir = out.getParentFile();
             if (sessionDir != null && !sessionDir.isDirectory() && !sessionDir.mkdirs()) {
                 JOptionPane.showMessageDialog(this,

@@ -12,6 +12,7 @@
  */
 package ch.unizh.ini.jaer.projects.tobi.goalie;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.Graphics2D;
 import java.awt.geom.Point2D;
 import java.io.BufferedOutputStream;
@@ -774,7 +775,7 @@ public class Goalie extends EventFilter2D implements FrameAnnotater, Observer {
 
     private void startLogging() {
         try {
-            loggingFile = new File(LOGGING_FILENAME);
+            loggingFile = new File(JaerUserFiles.recordings(), LOGGING_FILENAME);
             loggingWriter = new PrintWriter(new BufferedOutputStream(new FileOutputStream(loggingFile)));
             startLoggingTime = System.nanoTime();
             loggingWriter.println("# goalie logging started " + new Date());

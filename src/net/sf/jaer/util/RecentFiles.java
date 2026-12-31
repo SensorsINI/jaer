@@ -18,6 +18,7 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutput;
 import java.io.ObjectOutputStream;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.logging.Logger;
@@ -143,6 +144,24 @@ public class RecentFiles {
         return -1;
     }
     
+    // Window-specific bookmarks stay visible even when the history limit is one.
+    // They are rebuilt for the current installation, never serialized as user history.
+    private final Map<File, String> shortcuts = new LinkedHashMap<>();
+
+    public void setFolderShortcuts(Map<File, String> folders) {
+        shortcuts.clear();
+        folders.forEach((file, title) -> shortcuts.put(file.getAbsoluteFile(), title));
+        buildMenu();
+    }
+
+    private JMenuItem folderItem(File dir, String title) {
+        JMenuItem item = new JMenuItem(title);
+        item.setActionCommand(dir.getPath());
+        item.setToolTipText(dir.getPath());
+        item.addActionListener(listener);
+        return item;
+    }
+
     private boolean buildingMenu;
 
     /** inserts the file items in the File menu */
@@ -170,6 +189,7 @@ public class RecentFiles {
 
         ArrayList<JMenuItem> fileItems = new ArrayList<>();
         ArrayList<JMenuItem> folderItems = new ArrayList<>();
+        shortcuts.forEach((file, title) -> folderItems.add(folderItem(file, title)));
         int fileIndex=0;
         int folderIndex=0;
         Map<File, FileAccessTimeout.Kind> kinds = FileAccessTimeout.classify(fileList);
@@ -211,13 +231,8 @@ public class RecentFiles {
                 continue;
             }
             FileAccessTimeout.Kind k = kinds.getOrDefault(f, FileAccessTimeout.Kind.MISSING);
-            if(k == FileAccessTimeout.Kind.DIRECTORY){
-                String name=f.getName();
-                JMenuItem item=new JMenuItem(name+File.separator);
-                item.setActionCommand(f.getPath());
-                item.setToolTipText(f.getPath());
-                item.addActionListener(listener);
-                folderItems.add(item);
+            if (k == FileAccessTimeout.Kind.DIRECTORY && !shortcuts.containsKey(f.getAbsoluteFile())) {
+                folderItems.add(folderItem(f, f.getName() + File.separator));
                 folderIndex++;
                 if(folderIndex>=maxFolders) break;
             }
@@ -461,7 +476,7 @@ public class RecentFiles {
      * {@link #getMaxFolders()}). Missing or timed-out paths are forgotten.
      */
     public List<File> getRecentFolders() {
-        ArrayList<File> folders = new ArrayList<>();
+        ArrayList<File> folders = new ArrayList<>(shortcuts.keySet());
         if (fileList == null) {
             return folders;
         }
@@ -470,9 +485,10 @@ public class RecentFiles {
             buildMenu();
         }
         for (File f : fileList) {
-            if (f != null && kinds.getOrDefault(f, FileAccessTimeout.Kind.MISSING) == FileAccessTimeout.Kind.DIRECTORY) {
+            if (f != null && !shortcuts.containsKey(f.getAbsoluteFile())
+                    && kinds.getOrDefault(f, FileAccessTimeout.Kind.MISSING) == FileAccessTimeout.Kind.DIRECTORY) {
                 folders.add(f);
-                if (folders.size() >= maxFolders) {
+                if (folders.size() >= shortcuts.size() + maxFolders) {
                     break;
                 }
             }

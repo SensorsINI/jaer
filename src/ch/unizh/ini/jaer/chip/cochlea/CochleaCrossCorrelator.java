@@ -9,6 +9,7 @@
 
 package ch.unizh.ini.jaer.chip.cochlea;
 
+import net.sf.jaer.util.JaerUserFiles;
 import com.jogamp.opengl.GL2;
 import com.jogamp.opengl.GLAutoDrawable;
 import java.awt.Graphics2D;
@@ -58,7 +59,7 @@ public class CochleaCrossCorrelator extends EventFilter2D implements FrameAnnota
 		lpFilterITD.set3dBFreqHz(lpFilter3dBFreqHz);
 		lpFilterILD.set3dBFreqHz(lpFilter3dBFreqHz);
 		try{
-			outFile = new File("plotdata.txt");
+			outFile = new File(JaerUserFiles.recordings(), "plotdata.txt");
 			outFileWriter = new BufferedWriter(new FileWriter(outFile));
 		} catch (IOException e){
 		}

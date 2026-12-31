@@ -4,6 +4,7 @@
  */
 package ch.unizh.ini.jaer.projects.cochsoundloc;
 
+import net.sf.jaer.util.JaerUserFiles;
 import com.jogamp.opengl.GLAutoDrawable;
 import java.awt.Graphics2D;
 import java.io.BufferedWriter;
@@ -118,7 +119,7 @@ public class SpatialSensoryFusion extends EventFilter2D implements FrameAnnotate
         if (writeEventsToFile == true) {
             try {
                 // Create file
-                fstream = new FileWriter("SensoryFusionOutput.dat");
+                fstream = new FileWriter(new java.io.File(JaerUserFiles.recordings(), "SensoryFusionOutput.dat"));
                 SensoryEventsFile = new BufferedWriter(fstream);
                 SensoryEventsFile.write("time\tsense\tevent\n");
             } catch (Exception ex) {

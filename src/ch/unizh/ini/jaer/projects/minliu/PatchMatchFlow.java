@@ -5,6 +5,7 @@
  */
 package ch.unizh.ini.jaer.projects.minliu;
 
+import net.sf.jaer.util.JaerUserFiles;
 import ch.unizh.ini.jaer.projects.davis.frames.ApsFrameExtractor;
 import java.awt.Dimension;
 import java.awt.Font;
@@ -33,7 +34,6 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.PrintWriter;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -243,7 +243,7 @@ public class PatchMatchFlow extends AbstractMotionFlow implements FrameAnnotater
     private CornerCircleSelection cornerCircleSelection = CornerCircleSelection.valueOf(getString("cornerCircleSelection", CornerCircleSelection.OuterCircle.name())); // Tobi change to Outer which is the condition used for experimental results in paper
 
     protected static String DEFAULT_FILENAME = "jAER.txt";
-    protected String lastFileName = getString("lastFileName", DEFAULT_FILENAME);
+    protected String lastFileName = JaerUserFiles.recordingFile(getString("lastFileName", DEFAULT_FILENAME)).getPath();
 
     public enum PatchCompareMethod {
         /*JaccardDistance,*/ /*HammingDistance*/
@@ -1367,7 +1367,7 @@ public class PatchMatchFlow extends AbstractMotionFlow implements FrameAnnotater
         final String PNG = "png";
         final String fn = "ApsFrame-" + sliceEndTimeUs[sliceIndex(1)] + "." + PNG;
         // if user is playing a file, use folder that file lives in
-        String userDir = Paths.get(".").toAbsolutePath().normalize().toString();
+        String userDir = JaerUserFiles.recordings().getPath();
 
         File APSFrmaeDir = new File(userDir + File.separator + "APSFrames" + File.separator + getChip().getAeInputStream().getFile().getName());
         if (!APSFrmaeDir.exists()) {
@@ -3165,7 +3165,7 @@ public class PatchMatchFlow extends AbstractMotionFlow implements FrameAnnotater
 //            final String fn = "EventSlice-" + AEDataFile.DATE_FORMAT.format(d) + "." + PNG;
             final String fn = "EventSlice-" + sliceEndTimeUs[d1] + "." + PNG;
             // if user is playing a file, use folder that file lives in
-            String userDir = Paths.get(".").toAbsolutePath().normalize().toString();
+            String userDir = JaerUserFiles.recordings().getPath();
             File eventSliceDir = new File(userDir + File.separator + "EventSlices" + File.separator + getChip().getAeInputStream().getFile().getName());
             if (!eventSliceDir.exists()) {
                 eventSliceDir.mkdirs();

@@ -5,6 +5,8 @@
  */
 package net.sf.jaer.eventprocessing;
 
+import net.sf.jaer.util.JaerUserFiles;
+import net.sf.jaer.util.SettingsFileDialog;
 import com.sun.java.accessibility.util.AWTEventMonitor;
 import java.awt.Color;
 import java.awt.Component;
@@ -97,7 +99,6 @@ import javax.swing.text.JTextComponent;
 import net.sf.jaer.Description;
 import net.sf.jaer.Preferred;
 import net.sf.jaer.eventprocessing.EventFilter.PrefsKeyClassValueDefault;
-import static net.sf.jaer.eventprocessing.FilterFrame.prefs;
 import net.sf.jaer.eventprocessing.filter.PreferencesMover;
 import java.util.prefs.Preferences;
 
@@ -2620,13 +2621,10 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
         this.filter = filter;
     }
 
-    /**
-     * {@link FilterFrame#prefs} is only set after a FilterFrame is constructed.
-     * Standalone panels (e.g. ROSOutputDialog) must use the filter's chip prefs.
-     */
+    /** Standalone panels have no FilterFrame. Never use another camera's preferences. */
     private Preferences panelPrefs() {
-        if (prefs != null) {
-            return prefs;
+        if (filterFrame != null) {
+            return filterFrame.prefs;
         }
         if (getFilter() != null && getFilter().getPrefs() != null) {
             return getFilter().getPrefs();
@@ -3206,67 +3204,42 @@ public class FilterPanel extends javax.swing.JPanel implements PropertyChangeLis
         this.simple = showOnlyPreferredProperties;
     }
 
-    /**
-     * Show file dialog to save the preferences for this EventFilter
-     *
-     */
+    private File lastSettingsFile() {
+        var settings = JaerUserFiles.Settings.FILTER;
+        return new File(SettingsFileDialog.history(panelPrefs(), settings)
+                .get("singleFilterFile", settings.factory().getPath()));
+    }
+
+    private void rememberSettingsFolder(File file) {
+        SettingsFileDialog.history(panelPrefs(), JaerUserFiles.Settings.FILTER).put("singleFilterFile", file.getAbsolutePath());
+        // A single filter export should not appear as a whole-chain import action.
+        if (filterFrame != null && filterFrame.recentFiles != null) {
+            filterFrame.recentFiles.addFolder(file.getAbsoluteFile().getParentFile());
+        }
+    }
+
     void exportPrefsDialog() {
-        JFileChooser fileChooser = new JFileChooser();
-        String defaultFolder = getDefaultPreferencesFolder();
-
-        String lastFilePath = filter.getPrefs().get("FilterFrame.lastFile", defaultFolder); // getString the last folder
-        File lastFile = new File(lastFilePath);
-        XMLFileFilter fileFilter = new XMLFileFilter();
-        fileChooser.addChoosableFileFilter(fileFilter);
-        fileChooser.setCurrentDirectory(lastFile); // sets the working directory of the chooser
-        fileChooser.setDialogType(JFileChooser.SAVE_DIALOG);
-        fileChooser.setDialogTitle("Save filter settings to");
-        fileChooser.setMultiSelectionEnabled(false);
-        //            if(lastImageFile==null){
-        //                lastImageFile=new File("snapshot.png");
-        //            }
-        //            fileChooser.setSelectedFile(lastImageFile);
-        int retValue = fileChooser.showSaveDialog(this);
-        if (retValue == JFileChooser.APPROVE_OPTION) {
-            filter.exportPrefs(fileChooser.getSelectedFile());
-        }
-    }
-
-    /**
-     * Returns the default filter settings folder (filterSettings)
-     *
-     * @return
-     */
-    String getDefaultPreferencesFolder() {
-        String defaultFolder = System.getProperty("user.dir");
         try {
-            File f = new File(defaultFolder + File.separator + "filterSettings");
-            defaultFolder = f.getPath();
+            File file = SettingsFileDialog.chooseXml(this, JaerUserFiles.Settings.FILTER, lastSettingsFile(),
+                    "Save filter settings");
+            if (file != null) {
+                filter.writePrefs(file);
+                rememberSettingsFolder(file);
+            }
         } catch (Exception e) {
-            log.warning("could not locate default folder for filter settings relative to starting folder, using startup folder");
+            log.warning(e.toString());
+            JOptionPane.showMessageDialog(this, e.toString(), "Error saving filter settings", JOptionPane.ERROR_MESSAGE);
         }
-        return defaultFolder;
     }
 
-    /**
-     * Show dialog to import prefs for this filter
-     */
     void importPrefsDialog() {
         JFileChooser fileChooser = new JFileChooser();
-        String lastFilePath = panelPrefs().get("FilterFrame.lastFile", getDefaultPreferencesFolder());
-        File lastFile = new File(lastFilePath);
-        if (!lastFile.exists()) {
-            log.warning("last file for filter settings " + lastFile + " does not exist, using " + getDefaultPreferencesFolder());
-            lastFile = new File(getDefaultPreferencesFolder());
-        }
-
-        XMLFileFilter fileFilter = new XMLFileFilter();
-        fileChooser.addChoosableFileFilter(fileFilter);
-        fileChooser.setCurrentDirectory(lastFile); // sets the working directory of the chooser
+        fileChooser.setFileFilter(new XMLFileFilter());
+        SettingsFileDialog.select(fileChooser, JaerUserFiles.Settings.FILTER.openLocation(lastSettingsFile()));
         int retValue = fileChooser.showOpenDialog(this);
         if (retValue == JFileChooser.APPROVE_OPTION) {
             File f = fileChooser.getSelectedFile();
-            panelPrefs().put("FilterFrame.lastFile", f.getAbsolutePath());
+            rememberSettingsFolder(f);
             filter.importPrefs(f);
         }
         PreferencesMover.OldPrefsCheckResult result = PreferencesMover.hasOldChipFilterPreferences(filter);

@@ -487,6 +487,11 @@ are outside Biasgen export entirely.
 Shipped defaults under [`deviceSettings/`](../deviceSettings/) use the same
 `/jaer/chips/<Chip>` tree (not legacy Java package paths).
 
+The first settings chooser opens in the factory folder. Save As and filter exports
+start in personal folders. The two windows have separate Recent files/folders
+menus with factory and personal shortcuts. See [Personal settings and recordings](README-user-files.md)
+for paths, the write audit and upgrade checks.
+
 **Load** warns if the XML preference node does not match the current AEChip
 (prefs import follows the path in the file, so a mismatch usually does not
 update the active chip). The user can cancel or load anyway.

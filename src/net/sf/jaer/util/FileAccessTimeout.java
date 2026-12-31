@@ -148,6 +148,11 @@ public final class FileAccessTimeout {
         }
     }
 
+    static boolean writableUserDirectory(File dir) {
+        return callWithTimeout(() -> dir.isDirectory() && dir.canWrite()
+                && !JaerUserFiles.inInstallation(dir), timeoutMs(), false);
+    }
+
     private static <T> T callWithTimeout(Callable<T> task, long timeoutMs, T onTimeout) {
         Future<T> future = EXEC.submit(task);
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(50L, timeoutMs));

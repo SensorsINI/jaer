@@ -5,19 +5,18 @@
  */
 package net.sf.jaer.biasgen;
 
+import net.sf.jaer.util.JaerUserFiles;
+import net.sf.jaer.util.SettingsFileDialog;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
@@ -67,7 +66,7 @@ import nrv.usb.NRVSettingsParser;
  */
 public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditListener {
 
-    static Preferences prefs;
+    private final Preferences prefs;
     static Logger log = Logger.getLogger("net.sf.jaer");
     private Biasgen biasgen;
     JPanel biasgenPanel = null;
@@ -112,18 +111,9 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
         }
         setIconImage(new javax.swing.ImageIcon(getClass().getResource(JaerConstants.ICON_IMAGE_HARDWARE)).getImage());
         fixUndoRedo();
-        defaultFolder = System.getProperty("user.dir");
-        try {
-            File f = new File(defaultFolder + File.separator + "deviceSettings");
-            if (biasgen instanceof NRVConfig) {
-                f = new File(f, "NRV");
-            }
-            defaultFolder = f.getPath();
-            defaultFolder = shippedSettingsFolder(defaultFolder);
-            log.info("default hardware configuration file path is " + defaultFolder);
-        } catch (Exception e) {
-        }
-
+        File factory = JaerUserFiles.Settings.DEVICE.factory();
+        defaultFolder = biasgen instanceof NRVConfig ? new File(factory, "NRV").getPath()
+                : shippedSettingsFolder(factory.getPath());
         lastFile = rememberedSettingsFile();
         if (biasgen instanceof NRVConfig) {
             final NRVConfig nrvConfig = (NRVConfig) biasgen;
@@ -163,7 +153,7 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
 //                //                System.out.println("view menu canceled");
 //            }
 //        });
-        recentFiles = new RecentFiles(prefs, fileMenu, new ActionListener() {
+        recentFiles = SettingsFileDialog.recentFiles(prefs, fileMenu, new ActionListener() {
 
             @Override
             public void actionPerformed(ActionEvent evt) {
@@ -179,17 +169,14 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
                     }
                 } else if ((f != null) && f.isDirectory()) {
                     try {
-                        importPreferencesDialog();
+                        importPreferencesDialog(f);
                     } catch (Exception dnf) {
                         log.warning(dnf.toString());
                         recentFiles.removeFile(f);
                     }
                 }
             }
-        });
-        if (currentFile != null) {
-            recentFiles.addFile(currentFile);
-        }
+        }, JaerUserFiles.Settings.DEVICE, new File(defaultFolder));
         setTitle(chip.getName() + " - " + lastFile.getName() + " - Biases ");
         //        saveMenuItem.setEnabled(false); // until we load or save a file
         pack();
@@ -326,8 +313,9 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
             log.info("Cancelled import of " + f + " (AEChip / preferences-node mismatch)");
             return;
         }
-        InputStream is = new BufferedInputStream(new FileInputStream(f));
-        biasgen.importPreferences(is);
+        try (InputStream is = new BufferedInputStream(new FileInputStream(f))) {
+            biasgen.importPreferences(is);
+        }
         setCurrentFile(f);
         setFileModified(false);
         recentFiles.addFile(f);
@@ -436,8 +424,7 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
 
     private void exportPreferencesToFile(File f) throws Exception {
         rejectNrvTextOverwrite(f);
-        OutputStream os = new BufferedOutputStream(new FileOutputStream(f));
-        biasgen.exportPreferences(os);
+        JaerUserFiles.save(f, biasgen::exportPreferences);
         setCurrentFile(f);
         setFileModified(false);
         log.info("exported biasgen preferences to file " + f);
@@ -481,6 +468,10 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
             saveMenuItem.setText("Save " + currentFile.getName());
             saveMenuItem.setToolTipText("Saves the current settings");
         }
+        if (!canSaveInPlace()) {
+            saveMenuItem.setText("Save personal copy…");
+            saveMenuItem.setToolTipText("Choose where to save your settings. Factory files stay unchanged.");
+        }
         setTitle(chip.getName() + " - " + lastFile.getName() + " - Biases ");
     }
 
@@ -502,7 +493,7 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
         }
         File shippedFile = new File(shipped);
         if (!shippedFile.isAbsolute()) {
-            shippedFile = new File(System.getProperty("user.dir"), shipped);
+            shippedFile = JaerUserFiles.resource(shipped);
         }
         File shippedDir = shippedFile.getParentFile();
         if (shippedDir != null && shippedDir.isDirectory()) {
@@ -536,68 +527,52 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
      *
      */
     public boolean exportPreferencesDialog() {
-        boolean done = false;
-        while (!done) {
-            JFileChooser chooser = new JFileChooser();
-            XMLFileFilter filter = new XMLFileFilter();
-            chooser.setFileFilter(filter);
-            chooser.setCurrentDirectory(lastFile);
-            chooser.setApproveButtonText("Export bias settings");
-            int retValue = chooser.showSaveDialog(this);
-            if (retValue == JFileChooser.CANCEL_OPTION) {
+        try {
+            File file = SettingsFileDialog.chooseXml(this, JaerUserFiles.Settings.DEVICE,
+                    lastFile, "Save bias settings");
+            if (file == null) {
                 return false;
-            } else if (retValue == JFileChooser.APPROVE_OPTION) {
-                try {
-                    lastFile = chooser.getSelectedFile();
-                    if (!lastFile.getName().endsWith(XMLFileFilter.EXTENSION)) {
-                        lastFile = new File(lastFile.getCanonicalPath() + XMLFileFilter.EXTENSION);
-                    }
-                    prefs.put("BiasgenFrame.lastFile", lastFile.toString()); // put to prefs immediately even if load fails, so that we go back to same folder
-                    recentFiles.addFile(lastFile);
-                    if (lastFile.exists()) {
-                        int retVal = JOptionPane.showConfirmDialog(this, lastFile + " already exists, overwrite it?", "Overwrite file?", JOptionPane.OK_CANCEL_OPTION);
-                        if (retVal == JOptionPane.CANCEL_OPTION) {
-                            continue;
-                        }
-                    }
-                    exportPreferencesToFile(lastFile);
-                    done = true;
-                    return true;
-                } catch (Exception fnf) {
-                    setStatusMessage(fnf.getMessage());
-                    log.warning(fnf.toString());
-                    JOptionPane.showMessageDialog(this, fnf.toString(), "Error loading configuration", JOptionPane.ERROR_MESSAGE);
-                    java.awt.Toolkit.getDefaultToolkit().beep();
-                    return false;
-                }
             }
+            exportPreferencesToFile(file);
+            recentFiles.addFile(file);
+            return true;
+        } catch (Exception e) {
+            showSaveError(e);
+            return false;
         }
-        return true;
+    }
+
+    private void showSaveError(Exception e) {
+        setStatusMessage(e.getMessage());
+        log.warning(e.toString());
+        JOptionPane.showMessageDialog(this, e.toString(), "Error saving settings", JOptionPane.ERROR_MESSAGE);
     }
 
     /**
      * File → Save for an NRV camera. Writes the live register list (the values already
      * on the sensor, including a raised event threshold). Does not reload a script and
-     * does not push I2C. A shipped preset is not overwritten unless the user picks it
-     * in the dialog and confirms.
+     * does not push I2C. Shipped presets always open Save As.
      *
      * @param alwaysAskPath true for Save as…; false overwrites a file this session already saved
      * @return true when a file was written
      */
     private boolean saveNrvSettings(boolean alwaysAskPath) {
         NRVConfig config = (NRVConfig) biasgen;
-        if (!alwaysAskPath && currentFile != null && NRVSettingsParser.isJaerSavedFile(currentFile)) {
+        if (!alwaysAskPath && canSaveInPlace() && NRVSettingsParser.isJaerSavedFile(currentFile)) {
             return writeNrvSettings(config, currentFile);
         }
         return saveNrvSettingsDialog(config);
     }
 
     private boolean saveNrvSettingsDialog(NRVConfig config) {
-        File suggestedDir = defaultFolderFile();
-        String suggestedName = "NRV_biases.txt";
-        if (currentFile != null && currentFile.getParentFile() != null) {
-            suggestedDir = currentFile.isDirectory() ? currentFile : currentFile.getParentFile();
+        File suggestedDir;
+        try {
+            suggestedDir = JaerUserFiles.Settings.DEVICE.saveDirectory(currentFile == null ? lastFile : currentFile);
+        } catch (IOException e) {
+            showSaveError(e);
+            return false;
         }
+        String suggestedName = "NRV_biases.txt";
         if (currentFile != null && isNrvSettingsTextFile(currentFile)) {
             String name = currentFile.getName();
             if (NRVSettingsParser.isJaerSavedFile(currentFile)) {
@@ -633,10 +608,16 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
             } else if (!name.toLowerCase(Locale.ROOT).endsWith(NRVSettingsFileFilter.EXTENSION)) {
                 chosen = new File(chosen.getParentFile(), name + NRVSettingsFileFilter.EXTENSION);
             }
+            try {
+                JaerUserFiles.checkDestination(chosen);
+            } catch (IOException e) {
+                showSaveError(e);
+                continue;
+            }
             if (chosen.exists()) {
                 String message = chosen.getName() + " already exists, overwrite it with the current biases?";
                 if (!NRVSettingsParser.isJaerSavedFile(chosen)) {
-                    message = chosen.getName() + " was not written by jAER Save (it may be a shipped preset). "
+                    message = chosen.getName() + " was not written by jAER Save. "
                             + "Overwrite it with the current biases, including the event threshold?";
                 }
                 int retVal = JOptionPane.showConfirmDialog(this, message, "Overwrite file?",
@@ -675,9 +656,13 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
         }
     }
 
-    private File defaultFolderFile() {
-        File dir = new File(defaultFolder);
-        return dir.isDirectory() ? dir : new File(System.getProperty("user.dir"));
+    private boolean canSaveInPlace() {
+        try {
+            return currentFile != null && currentFile.isFile() && currentFile.canWrite()
+                    && !JaerUserFiles.inInstallation(currentFile);
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     /**
@@ -728,11 +713,15 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
      * tree.
      */
     public void importPreferencesDialog() {
+        File previous = recentFiles.getMostRecentFile();
+        importPreferencesDialog(previous == null ? new File(defaultFolder) : previous);
+    }
+
+    private void importPreferencesDialog(File location) {
         JFileChooser chooser = new JFileChooser();
         XMLFileFilter xmlOrAedatFilter = new XmlAedatFileFilter();
         XMLFileFilter xmlFilter = new XMLFileFilter();
 
-        lastFile = rememberedSettingsFile();
         chooser.addChoosableFileFilter(xmlFilter);
         chooser.addChoosableFileFilter(xmlOrAedatFilter);
         if (biasgen instanceof NRVConfig) {
@@ -742,12 +731,11 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
         } else {
             chooser.setFileFilter(xmlFilter);
         }
-        chooser.setCurrentDirectory(lastFile);
+        SettingsFileDialog.select(chooser, location);
         int retValue = chooser.showOpenDialog(this);
         if (retValue == JFileChooser.APPROVE_OPTION) {
             try {
-                lastFile = chooser.getSelectedFile();
-                importPreferencesFromFile(lastFile);
+                importPreferencesFromFile(chooser.getSelectedFile());
             } catch (Exception fnf) {
                 log.warning(fnf.toString());
             }
@@ -1145,13 +1133,13 @@ public class BiasgenFrame extends javax.swing.JFrame implements UndoableEditList
                 saveNrvSettings(false);
                 return;
             }
-            if ((currentFile == null) || !currentFile.exists()) {
+            if (!canSaveInPlace()) {
                 exportPreferencesDialog();
             } else {
                 try {
                     exportPreferencesToFile(currentFile);
                 } catch (Exception e) {
-                    log.warning("Couldn't save to " + currentFile + ": " + e.getMessage());
+                    showSaveError(e);
                 }
             }
 	}//GEN-LAST:event_saveMenuItemActionPerformed

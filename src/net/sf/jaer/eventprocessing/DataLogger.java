@@ -4,6 +4,7 @@
  */
 package net.sf.jaer.eventprocessing;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -22,7 +23,6 @@ import net.sf.jaer.eventio.RecordingConfigurationSnapshot;
 import net.sf.jaer.graphics.AEViewer;
 import net.sf.jaer.graphics.RecordingSaveDialogGuard;
 import net.sf.jaer.util.DATFileFilter;
-import net.sf.jaer.util.FileAccessTimeout;
 import net.sf.jaer.util.RecentFoldersComboAccessory;
 
 /**
@@ -34,9 +34,8 @@ public class DataLogger extends EventFilter2D {
 
     private boolean recordingEnabled = false; // controlled by filterEnabled
     private AEFileOutputStream recordingOutputStream;
-    private String defaultRecordingFolderName = System.getProperty("user.dir");
-    // lastRecordingFolder starts off at user.dir which is startup folder "host/java" where .exe launcher lives
-    private String recordingFolder = getPrefs().get("DataLogger.loggingFolder", defaultRecordingFolderName);
+    private String recordingFolder = JaerUserFiles.recordingFolder(
+            getPrefs().get("DataLogger.loggingFolder", null)).getPath();
     private File recordingFile;
     private int maxLogFileSizeMB = prefs().getInt("DataLogger.maxLogFileSizeMB", 100);
     private boolean rotateFilesEnabled = prefs().getBoolean("DataLogger.rotateFilesEnabled", false);
@@ -59,13 +58,6 @@ public class DataLogger extends EventFilter2D {
         setPropertyTooltip(params, "rotateFilesEnabled", "enabling rotates recording files over rotatePeriod");
         setPropertyTooltip(params, "maxLogFileSizeMB", "recording is stopped when files get larger than this in MB");
         setPropertyTooltip(params, "recordingFolder", "directory to store recorded data files");
-        // check lastRecordingFolder to see if it really exists, if not, default to user.dir
-        File lf = new File(recordingFolder);
-        if (FileAccessTimeout.directoryOrNull(lf) == null) {
-            log.warning("recordingFolder " + lf + " doesn't exist, isn't a directory, or was not reachable within "
-                    + FileAccessTimeout.timeoutMs() + " ms, defaulting to " + defaultRecordingFolderName);
-            setRecordingFolder(defaultRecordingFolderName);
-        }
     }
 
     @Override
@@ -116,7 +108,7 @@ public class DataLogger extends EventFilter2D {
 
     public void doSelectRecordingFolder() {
         if (recordingFolder == null || recordingFolder.isEmpty()) {
-            recordingFolder = System.getProperty("user.dir");
+            recordingFolder = JaerUserFiles.recordings().getPath();
         }
         JFileChooser chooser = new JFileChooser(recordingFolder);
         chooser.setDialogTitle("Choose data recording folder");
@@ -161,6 +153,9 @@ public class DataLogger extends EventFilter2D {
         AEFileOutputStream newRecordingOutputStream = null;
         try {
             recordingFile = new File(filename);
+            if (!recordingFile.isAbsolute()) {
+                recordingFile = new File(recordingFolder, filename);
+            }
 
             // Reuse an owner-supplied snapshot by identity. Only a direct call with
             // no owner captures and temporarily installs its own snapshot.

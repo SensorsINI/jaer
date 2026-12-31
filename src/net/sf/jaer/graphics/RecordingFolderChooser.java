@@ -1,5 +1,6 @@
 package net.sf.jaer.graphics;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -46,7 +47,7 @@ public final class RecordingFolderChooser {
      */
     public static File chooseFolder(Component parent, File startDir, RecentFiles recentFiles,
             String approveText, String dialogTitle) {
-        File initial = startDir != null ? startDir : new File(".");
+        File initial = startDir != null ? startDir : JaerUserFiles.recordings();
         String approve = (approveText == null || approveText.isEmpty()) ? "OK" : approveText;
         JFileChooser chooser = new JFileChooser();
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);

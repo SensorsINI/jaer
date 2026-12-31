@@ -10,6 +10,7 @@
  *Copyright July 24, 2006 Tobi Delbruck, Inst. of Neuroinformatics, UNI-ETH Zurich
  */
 package net.sf.jaer.stereopsis;
+import net.sf.jaer.util.JaerUserFiles;
 import com.jogamp.opengl.GL2;
 import com.jogamp.opengl.GLAutoDrawable;
 import java.io.BufferedOutputStream;
@@ -713,7 +714,7 @@ public class StereoClusterTracker extends RectangularClusterTracker{
 			logStream = null;
 		} else{
 			try{
-				logStream = new PrintStream (new BufferedOutputStream (new FileOutputStream (new File ("stereoClusterTrackerData.txt"))));
+				logStream = new PrintStream (new BufferedOutputStream (new FileOutputStream (new File(JaerUserFiles.recordings(), "stereoClusterTrackerData.txt"))));
 			} catch ( Exception e ){
 				e.printStackTrace ();
 			}

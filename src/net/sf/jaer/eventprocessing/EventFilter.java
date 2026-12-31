@@ -3,6 +3,7 @@
  * Created on October 30, 2005, 4:58 PM */
 package net.sf.jaer.eventprocessing;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.Cursor;
 import java.awt.Desktop;
 import java.awt.Window;
@@ -31,7 +32,6 @@ import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.beans.PropertyDescriptor;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.Serializable;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -272,24 +272,9 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
 
     protected PropertyTooltipSupport tooltipSupport = new PropertyTooltipSupport();
 
-    private static String defaultSeettingsFolder = System.getProperty("user.dir");
-
-    static {
-        try {
-            File f = new File(System.getProperty("user.dir") + File.separator + "filterSettings");
-            defaultSeettingsFolder = f.getPath();
-            log.info("default filter settings file path is " + defaultSeettingsFolder);
-        } catch (Exception e) {
-            log.warning("could not locate default folder for filter settings relative to starting folder, using startup folder");
-        }
-    }
-
-    /**
-     * Returns path to default settings folder where .xml settings and other
-     * data such as networks can be stored
-     */
+    /** Factory resources such as pretrained filter networks are read from here. */
     protected String getDefaultSettingsFolder() {
-        return defaultSeettingsFolder;
+        return JaerUserFiles.Settings.FILTER.factory().getPath();
     }
 
     /**
@@ -840,27 +825,15 @@ public abstract class EventFilter extends Observable implements HasPropertyToolt
      */
     public void exportPrefs(File file) {
         try {
-            String suffix = "";
-            if (!file.getName().endsWith(".xml")) {
-                suffix = ".xml";
-            }
-            file = new File(file.getPath() + suffix);
-            // examine prefs for filters
-            //                String path=null;
-            //                for(EventFilter f:filterChain){
-            //                    Preferences p=f.getPrefs();
-            //                    path=p.absolutePath();
-            ////                    System.out.println("filter "+f+" has prefs node name="+p.name()+" and absolute path="+p.absolutePath());
-            //                }
-
-            //                Preferences prefs=Preferences.userNodeForPackage(JAERViewer.class); // exports absolutely everything, which is not so good
-            FileOutputStream fos = new FileOutputStream(file);
-            prefs.exportSubtree(fos);
-            log.info("exported prefs subTree " + prefs.absolutePath() + " to file " + file.getCanonicalPath());
-            fos.close();
+            writePrefs(JaerUserFiles.xmlFile(file));
         } catch (Exception e) {
-            e.printStackTrace();
+            log.warning("Could not export filter preferences to " + file + ": " + e);
         }
+    }
+
+    void writePrefs(File file) throws Exception {
+        JaerUserFiles.save(file, prefs::exportSubtree);
+        log.info("Exported preferences " + prefs.absolutePath() + " to " + file);
     }
 
     /**

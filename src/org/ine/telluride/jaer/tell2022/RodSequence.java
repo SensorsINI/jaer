@@ -1,7 +1,9 @@
 package org.ine.telluride.jaer.tell2022;
 
+import net.sf.jaer.util.JaerUserFiles;
 import com.github.sh0nk.matplotlib4j.Plot;
 import com.github.sh0nk.matplotlib4j.PythonExecutionException;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -14,7 +16,7 @@ import java.util.logging.Logger;
 public class RodSequence extends ArrayList<RodPosition> implements Serializable {
 
     static Logger log = Logger.getLogger("net.sf.jaer");
-    static String FILENAME = "filterSettings/GoingFishingRodSequence", FILENAME_SUF=".ser";
+    static String FILENAME = "GoingFishingRodSequence", FILENAME_SUF=".ser";
 
     private String name;
     public long durationMs = 0, timeToMinZMs = 0;
@@ -53,7 +55,7 @@ public class RodSequence extends ArrayList<RodPosition> implements Serializable 
         }
         FileOutputStream fos = null;
         try {
-            String fn = getFilename(name);
+            File fn = new File(JaerUserFiles.Settings.FILTER.saveDirectory(null), getFilename(name));
             fos = new FileOutputStream(fn);
             ObjectOutputStream oos = new ObjectOutputStream(fos);
             oos.writeObject(this);
@@ -65,7 +67,8 @@ public class RodSequence extends ArrayList<RodPosition> implements Serializable 
     }
 
     static public RodSequence load(String name) throws IOException, ClassNotFoundException {
-        final String filename = getFilename(name);
+        final File filename = JaerUserFiles.Settings.FILTER.preferred(
+                new File(JaerUserFiles.Settings.FILTER.factory(), getFilename(name)));
         FileInputStream fis = new FileInputStream(filename);
         ObjectInputStream ois = new ObjectInputStream(fis);
         RodSequence rodSequence = (RodSequence) ois.readObject();
@@ -116,7 +119,7 @@ public class RodSequence extends ArrayList<RodPosition> implements Serializable 
         plt.plot().add(times, thetas, "gx").linewidth(1).linestyle("-").label("Pan");
         plt.legend();
         String filename=ROD_SEQ_PLOT_FILENAME+"-"+name+ROD_SEQ_PLOT_FILENAME_SUF;
-        plt.savefig(filename);
+        plt.savefig(new File(JaerUserFiles.recordings(), filename).getPath());
         log.info("saved rod sequence plot as "+filename);
         plt.show(); // stops here
     }

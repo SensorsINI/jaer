@@ -211,7 +211,7 @@ public class Biasgen implements BiasgenPreferences, Observer, BiasgenHardwareInt
             log.info("exported preferences node " + prefs
                     + " excluding UX keys " + Chip.HARDWARE_PREFS_EXPORT_EXCLUDED_KEYS);
         } catch (BackingStoreException bse) {
-            bse.printStackTrace();
+            throw new IOException("Could not export bias settings", bse);
         } finally {
             for (String k : removed.keySet()) {
                 prefs.put(k, removed.get(k));

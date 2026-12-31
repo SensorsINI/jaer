@@ -3,6 +3,7 @@
  */
 package ch.unizh.ini.jaer.projects.virtualslotcar;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.geom.Point2D;
 import java.io.File;
 import java.io.FileInputStream;
@@ -53,7 +54,7 @@ public class Histogram2DFilter extends EventFilter2D implements FrameAnnotater, 
     private int numX=0, numY=0, numPix=0;
     private int erosionSize = getInt("erosionSize", 0);
     private int totalSum; // sum of histogram values
-    private String filePath=getString("filePath",System.getProperty("user.dir")+File.separator+HISTOGRAM_FILE_NAME);
+    private String filePath=getString("filePath",new File(JaerUserFiles.recordings(), HISTOGRAM_FILE_NAME).getPath());
     protected boolean invertFiltering=getBoolean("invertFiltering", false);
  
     public Histogram2DFilter(AEChip chip) {
@@ -163,7 +164,7 @@ public class Histogram2DFilter extends EventFilter2D implements FrameAnnotater, 
             File f=new File(lastFilePath);
             fileChooser.setCurrentDirectory(f);
             fileChooser.setSelectedFile(f);
-            int retValue = fileChooser.showOpenDialog(fileChooser);
+            int retValue = fileChooser.showSaveDialog(fileChooser);
             if (retValue == JFileChooser.CANCEL_OPTION) {
                 return;
             }

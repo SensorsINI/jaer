@@ -1,5 +1,6 @@
 package net.sf.jaer.graphics;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.BorderLayout;
 import java.awt.Window;
 import java.io.File;
@@ -40,7 +41,7 @@ public final class RecordingVcrMerge {
      * Folder chooser then {@link #mergeInteractive(Window, File)}.
      */
     public static void chooseDeckAndMerge(Window parent, File startDir) {
-        File initial = startDir != null && startDir.isDirectory() ? startDir : new File(".");
+        File initial = startDir != null && startDir.isDirectory() ? startDir : JaerUserFiles.recordings();
         JFileChooser chooser = new JFileChooser();
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setDialogTitle("Choose VCR deck folder");

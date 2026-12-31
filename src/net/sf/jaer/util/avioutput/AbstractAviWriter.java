@@ -5,6 +5,7 @@
  */
 package net.sf.jaer.util.avioutput;
 
+import net.sf.jaer.util.JaerUserFiles;
 import com.jogamp.common.nio.Buffers;
 import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
@@ -98,7 +99,7 @@ public class AbstractAviWriter extends EventFilter2DMouseAdaptor implements Fram
     protected File frameSequenceOutputFolder = null;
 
     protected static String DEFAULT_FILENAME = "jAER";
-    protected String lastFileName = getString("lastFileName", DEFAULT_FILENAME);
+    protected String lastFileName = JaerUserFiles.recordingFile(getString("lastFileName", DEFAULT_FILENAME)).getPath();
     protected File lastFile = null;
     protected int framesWritten = 0;
     protected boolean writeTimecodeFile = getBoolean("writeTimecodeFile", false);

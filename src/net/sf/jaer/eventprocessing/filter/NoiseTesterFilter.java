@@ -18,6 +18,7 @@
  */
 package net.sf.jaer.eventprocessing.filter;
 
+import net.sf.jaer.util.JaerUserFiles;
 import com.google.common.collect.EvictingQueue;
 import com.jogamp.opengl.GL;
 import com.jogamp.opengl.GL2;
@@ -1565,7 +1566,7 @@ public class NoiseTesterFilter extends AbstractNoiseFilter implements FrameAnnot
         JFileChooser fileChooser = new JFileChooser("Export CSV MLP training data");
         fileChooser.setApproveButtonToolTipText("Select CSV file (to append) or enter new name");
         fileChooser.setToolTipText("Browse to desired folder");
-        File sf = new File(lastFile);
+        File sf = JaerUserFiles.recordingFile(lastFile);
         fileChooser.setSelectedFile(sf);
         final String CSV = "csv";
         final FileFilter filt = new FileNameExtensionFilter("CSV File", CSV);
@@ -2434,7 +2435,7 @@ public class NoiseTesterFilter extends AbstractNoiseFilter implements FrameAnnot
                 return;
             }
             // TODO 
-            String lastFolder = getString("lastROCCSVFolder", System.getProperty("user.dir"));
+            String lastFolder = JaerUserFiles.recordingFolder(getString("lastROCCSVFolder", null)).getPath();
             JFileChooser fileChooser = new JFileChooser("Export ROC curves to CSV files");
             fileChooser.setApproveButtonToolTipText("Select folder and base name for CSV files (not including extension)");
             fileChooser.setToolTipText("Browse to desired folder and enter base name for CSV files (not including extension)");

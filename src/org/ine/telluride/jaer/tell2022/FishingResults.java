@@ -18,6 +18,7 @@
  */
 package org.ine.telluride.jaer.tell2022;
 
+import net.sf.jaer.util.JaerUserFiles;
 import com.github.sh0nk.matplotlib4j.Plot;
 import com.google.common.primitives.Floats;
 import java.awt.Desktop;
@@ -136,8 +137,8 @@ class FishingResults implements Serializable {
             Date date = new Date();
             String dateString = AEDataFile.DATE_FORMAT.format(date);
             String fname = String.format("GoingFishing results plot %s.pdf", dateString);
-            File file = new File(fname);
-            plt.savefig(fname);
+            File file = new File(JaerUserFiles.recordings(), fname);
+            plt.savefig(file.getPath());
             log.info("Saved results plot as " + file.getAbsolutePath().toString());
 //            if (Desktop.isDesktopSupported()) {
 //                Desktop desktop = Desktop.getDesktop();

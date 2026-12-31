@@ -30,7 +30,7 @@ import javax.swing.SwingUtilities;
  * <p>
  * Large {@code tensorflow-core-native-*-&lt;os&gt;.jar} files are omitted from installers
  * to shrink media size. On first use this helper downloads the current-OS jar from Maven
- * Central into {@code lib/} (if writable) or {@code ~/.jaer/lib/}, adds it to the
+ * Central into {@code ~/.jaer/lib/}, adds it to the
  * application classpath when possible, and otherwise asks the user to restart jAER.
  */
 public final class TensorFlowNativeSupport {
@@ -226,7 +226,7 @@ public final class TensorFlowNativeSupport {
                         + platformClassifier() + "</b> (~" + approxMb + " MB).<br><br>"
                         + "Download from Maven Central?<br>"
                         + "<code>" + url + "</code><br><br>"
-                        + "Saved under <code>lib/</code> or <code>~/.jaer/lib/</code>. "
+                        + "Saved under <code>~/.jaer/lib/</code>. "
                         + "A restart of jAER may be required.",
                 "Download TensorFlow natives?",
                 JOptionPane.OK_CANCEL_OPTION,
@@ -314,18 +314,6 @@ public final class TensorFlowNativeSupport {
     }
 
     private static File chooseWritableLibDir() throws Exception {
-        File installLib = new File(System.getProperty("user.dir", "."), "lib");
-        if (installLib.isDirectory() && installLib.canWrite()) {
-            File probe = new File(installLib, ".jaer-write-test");
-            try {
-                if (probe.createNewFile() || probe.exists()) {
-                    probe.delete();
-                    return installLib;
-                }
-            } catch (Exception ignore) {
-                // fall through to user dir
-            }
-        }
         File userLib = userLibDir();
         Files.createDirectories(userLib.toPath());
         return userLib;

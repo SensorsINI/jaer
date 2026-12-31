@@ -1,10 +1,10 @@
 package nrv.chip;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.URL;
 import java.util.List;
 import java.util.logging.Logger;
 import java.util.prefs.InvalidPreferencesFormatException;
@@ -1420,32 +1420,7 @@ public class NRVConfig extends Biasgen implements ChipControlPanel, DvsDisplayCo
     }
 
     public static File getDefaultSettingsFolder() {
-        final String rel = "deviceSettings" + File.separator + "NRV";
-        final File fromUserDir = new File(System.getProperty("user.dir"), rel);
-        if (fromUserDir.isDirectory()) {
-            return fromUserDir;
-        }
-        final File relative = new File(rel);
-        if (relative.isDirectory()) {
-            return relative;
-        }
-        try {
-            final URL codeLocation = NRVConfig.class.getProtectionDomain().getCodeSource().getLocation();
-            File base = new File(codeLocation.toURI());
-            if (base.isFile()) {
-                base = base.getParentFile();
-            }
-            for (int depth = 0; depth < 5 && base != null; depth++) {
-                final File candidate = new File(base, rel);
-                if (candidate.isDirectory()) {
-                    return candidate;
-                }
-                base = base.getParentFile();
-            }
-        } catch (Exception e) {
-            log.fine("Could not resolve NRV settings folder from code location: " + e.getMessage());
-        }
-        return fromUserDir;
+        return new File(JaerUserFiles.Settings.DEVICE.factory(), "NRV");
     }
 
     public boolean loadLastSettingsFromPreferences(File biasgenFrameLastFile) {

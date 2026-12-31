@@ -9,6 +9,7 @@
  */
 package net.sf.jaer.chip;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.beans.PropertyChangeSupport;
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -282,7 +283,7 @@ public class Chip extends Observable {
             return defaultPreferencesFile;
         }
         String conventional = "deviceSettings/" + getClass().getSimpleName() + "/" + getClass().getSimpleName() + ".xml";
-        if (new File(conventional).isFile()) {
+        if (JaerUserFiles.resource(conventional).isFile()) {
             return conventional;
         }
         return null;
@@ -314,7 +315,7 @@ public class Chip extends Observable {
                 && (biasgen == null || biasgen.isInitialized()))) {
             return false;
         }
-        File file = new File(path);
+        File file = JaerUserFiles.resource(path);
         if (!file.isFile()) {
             log.warning("default preferences file not found for " + getClass().getSimpleName() + ": " + path);
             return false;

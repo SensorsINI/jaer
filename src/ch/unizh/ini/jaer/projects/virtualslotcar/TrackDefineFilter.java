@@ -9,6 +9,7 @@
  */
 package ch.unizh.ini.jaer.projects.virtualslotcar;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.*;
 import java.awt.event.MouseEvent;
 import java.beans.PropertyChangeEvent;
@@ -955,7 +956,7 @@ public class TrackDefineFilter extends EventFilter2D implements FrameAnnotater, 
     }
 
     private File getLastFilePrefs() {
-        return new File(prefs().get("TrackdefineFilter.lastFile", System.getProperty("user.dir")));
+        return new File(prefs().get("TrackdefineFilter.lastFile", JaerUserFiles.recordings().getPath()));
     }
 
     private void saveTrackToFile(File file) throws IOException {

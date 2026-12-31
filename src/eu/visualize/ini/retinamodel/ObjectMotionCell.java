@@ -3,6 +3,7 @@
  * and open the template in the editor.
  */
 package eu.visualize.ini.retinamodel;
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintStream;
@@ -285,7 +286,7 @@ public class ObjectMotionCell extends AbstractRetinaModelCell implements FrameAn
             if (startLogging == true){
                 try {
                     // Create a new file output stream
-                    FileOutputStream out = new FileOutputStream(new File("C:\\Users\\Diederik Paul Moeys\\Desktop\\inhibition.txt"),true);
+                    FileOutputStream out = new FileOutputStream(new File(JaerUserFiles.recordings(), "inhibition.txt"),true);
                     // Connect print stream to the output stream
                     p = new PrintStream(out);
                     p.print(inhibition);
@@ -297,7 +298,7 @@ public class ObjectMotionCell extends AbstractRetinaModelCell implements FrameAn
                 }
             }
               if (deleteLogging == true){
-                File fout = new File("C:\\Users\\Diederik Paul Moeys\\Desktop\\inhibition.txt");
+                File fout = new File(JaerUserFiles.recordings(), "inhibition.txt");
                 fout.delete();
               }
             return inhibition;
@@ -318,7 +319,7 @@ public class ObjectMotionCell extends AbstractRetinaModelCell implements FrameAn
             if (startLogging == true){
                 try {
                     // Create a new file output stream.
-                    FileOutputStream out = new FileOutputStream(new File("C:\\Users\\Diederik Paul Moeys\\Desktop\\excitation.txt"), true);
+                    FileOutputStream out = new FileOutputStream(new File(JaerUserFiles.recordings(), "excitation.txt"), true);
                     // Connect print stream to the output stream
                     p = new PrintStream(out);
                     p.print(centerExcitation);
@@ -332,7 +333,7 @@ public class ObjectMotionCell extends AbstractRetinaModelCell implements FrameAn
             }
 
             if (deleteLogging == true){
-              File fout = new File("C:\\Users\\Diederik Paul Moeys\\Desktop\\excitation.txt");
+              File fout = new File(JaerUserFiles.recordings(), "excitation.txt");
               fout.delete();
             }
 

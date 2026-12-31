@@ -10,6 +10,7 @@
  */
 package ch.unizh.ini.jaer.projects.cochsoundloc;
 
+import net.sf.jaer.util.JaerUserFiles;
 import gnu.io.CommPortIdentifier;
 
 import java.io.BufferedWriter;
@@ -1274,7 +1275,7 @@ DecimalFormat format = new DecimalFormat("#.##");
                                 } else {
                                     log.info("Calibration of auditory map finished. writing to file...");
                                     try {
-                                        FileWriter fstream = new FileWriter("AuditoryMap.dat");
+                                        FileWriter fstream = new FileWriter(new java.io.File(JaerUserFiles.recordings(), "AuditoryMap.dat"));
                                         BufferedWriter ITDFile = new BufferedWriter(fstream);
                                         ITDFile.write("PanPos\tITD\n");
                                         for (int i=0; i<numCalibrationPoints;i++) {

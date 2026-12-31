@@ -4,6 +4,7 @@
  */
 package net.sf.jaer.eventprocessing.filter;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.Point;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -367,7 +368,7 @@ public class DepressingSynapseFilter extends AbstractNoiseFilter implements Fram
         private void saveState() {
             try {
                 String name = this.getClass().getSimpleName() + "-state.dat";
-                FileOutputStream fos = new FileOutputStream(name);
+                FileOutputStream fos = new FileOutputStream(new java.io.File(JaerUserFiles.Settings.FILTER.saveDirectory(null), name));
                 ObjectOutputStream oos = new ObjectOutputStream(fos);
                 oos.writeObject(cells);
                 fos.close();
@@ -382,7 +383,8 @@ public class DepressingSynapseFilter extends AbstractNoiseFilter implements Fram
             try {
                 this.filter = filter;
                 String name = this.getClass().getSimpleName() + "-state.dat";
-                FileInputStream fis = new FileInputStream(name);
+                java.io.File personal = new java.io.File(JaerUserFiles.Settings.FILTER.saveDirectory(null), name);
+                FileInputStream fis = new FileInputStream(personal.exists() ? personal : new java.io.File(name));
                 ObjectInputStream ois = new ObjectInputStream(fis);
                 cells = (Neuron[][][]) ois.readObject();
                 fis.close();

@@ -1,10 +1,11 @@
 package nrv.usb;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileReader;
-import java.io.FileWriter;
+import java.io.OutputStreamWriter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -112,11 +113,13 @@ public class NRVSettingsParser {
         if (desc.isEmpty()) {
             desc = "jAER saved NRV settings";
         }
-        try (BufferedWriter writer = new BufferedWriter(new FileWriter(file))) {
+        final String label = desc;
+        JaerUserFiles.save(file, stream -> {
+            BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(stream));
             writer.write(VERSION_HEADER);
             writer.newLine();
             writer.write(DESCRIPTION_PREFIX);
-            writer.write(desc);
+            writer.write(label);
             writer.newLine();
             writer.write(JAER_SAVED_HEADER);
             writer.newLine();
@@ -141,7 +144,8 @@ public class NRVSettingsParser {
                 }
                 writer.newLine();
             }
-        }
+            writer.flush();
+        });
     }
 
     /** True when {@code file} was written by {@link #writeFile} (safe to overwrite on Save). */

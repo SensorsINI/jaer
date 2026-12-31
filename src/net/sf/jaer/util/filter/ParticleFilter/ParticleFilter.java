@@ -10,6 +10,7 @@ package net.sf.jaer.util.filter.ParticleFilter;
  * @author minliu and hongjie
  */
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.geom.Point2D;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -74,7 +75,7 @@ public class ParticleFilter<T extends Particle> {
 	}
 
 	public synchronized void evaluateStrength() {
-                File file = new File("afterDynamic_debug");
+                File file = new File(JaerUserFiles.recordings(), "afterDynamic_debug");
                 BufferedWriter out = null;
                 try {
                     out = new BufferedWriter(new FileWriter(file));
@@ -122,7 +123,7 @@ public class ParticleFilter<T extends Particle> {
  
                 int[] selectionDistribution = new int[this.particles.size()];
                 ArrayList<ParticleWeight<T> > nextDistribution = new ArrayList<ParticleWeight<T> >();
-                File file = new File("afterResample_debug");
+                File file = new File(JaerUserFiles.recordings(), "afterResample_debug");
                 BufferedWriter out = null;
                 try {
                     out = new BufferedWriter(new FileWriter(file));

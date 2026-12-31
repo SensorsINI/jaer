@@ -5,6 +5,7 @@
 
 package ch.unizh.ini.jaer.projects.labyrinthkalman;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -38,9 +39,17 @@ public class DepressionMap extends EventFilter2D implements FrameAnnotater {
 	private boolean learnMap = false;
 	private boolean showMap  = false;
 
-	private String FilePath = getString("DepressionMap.FilePath", "KalmanDepression.map");
+	private String FilePath = getString("DepressionMap.FilePath", defaultMap().getPath());
 	//private File absolutePath = new File("/home/lorenz/capo/Kalman.map");
 
+
+	private static File defaultMap() {
+		try {
+			return new File(JaerUserFiles.Settings.FILTER.saveDirectory(null), "KalmanDepression.map");
+		} catch (java.io.IOException e) {
+			return new File(System.getProperty("user.home"), "KalmanDepression.map");
+		}
+	}
 
 	public DepressionMap(AEChip chip) {
 
@@ -135,7 +144,13 @@ public class DepressionMap extends EventFilter2D implements FrameAnnotater {
 
 		try
 		{
-			out = new FileOutputStream(FilePath);
+			File target = new File(FilePath);
+			if (!target.isAbsolute()) {
+				target = new File(JaerUserFiles.Settings.FILTER.saveDirectory(null), FilePath);
+			}
+			JaerUserFiles.checkDestination(target);
+			FilePath = target.getPath();
+			out = new FileOutputStream(target);
 
 			// Connect print stream to the output stream
 			p = new PrintStream( out );

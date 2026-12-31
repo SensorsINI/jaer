@@ -552,19 +552,12 @@ public class JAERViewer {
 
     /**
      * Writes the running-instance semaphore under {@link net.sf.jaer.util.JaerTmpdir}
-     * and removes leftovers from the working directory and system temp root.
+     * and removes the old semaphore from the system temp root.
      */
     private void markViewerRunning() {
-        File[] leftovers = {
-            new File(RUNNING_SEMAPHORE_FILENAME),
-            new File("jAERViewerRunning.txt"),
-            new File(net.sf.jaer.util.JaerTmpdir.systemTmp(), RUNNING_SEMAPHORE_FILENAME)
-        };
-        for (File leftover : leftovers) {
-            if (leftover.isFile() && !leftover.equals(getRunningSemaphoreFile())
-                    && !leftover.delete()) {
-                log.warning("Could not delete leftover " + leftover.getAbsolutePath());
-            }
+        File leftover = new File(net.sf.jaer.util.JaerTmpdir.systemTmp(), RUNNING_SEMAPHORE_FILENAME);
+        if (leftover.isFile() && !leftover.equals(getRunningSemaphoreFile()) && !leftover.delete()) {
+            log.warning("Could not delete leftover " + leftover.getAbsolutePath());
         }
         File temp = getRunningSemaphoreFile();
         temp.deleteOnExit();

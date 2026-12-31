@@ -12,6 +12,7 @@
 
 package net.sf.jaer.eventprocessing;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -61,7 +62,7 @@ public class EventFilterDataLogger {
             logStream=null;
         }else{
             try{
-                file=new File(filter.getClass().getSimpleName()+".txt");
+                file = new File(JaerUserFiles.recordings(), filter.getClass().getSimpleName() + ".txt");
                 FileOutputStream fos=new FileOutputStream(file);
                 logStream=new PrintStream(new BufferedOutputStream(fos));
                 logStream.println(headerLine);

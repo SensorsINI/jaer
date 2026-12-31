@@ -17,6 +17,7 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -73,7 +74,7 @@ public final class SampleDataSupport {
     /** Previous directory name. Renamed to {@link #FOLDER_NAME} when that name is free. */
     public static final String LEGACY_FOLDER_NAME = "sampleData";
 
-    /** Suggested folder name under the user home when the install tree is not writable. */
+    /** Default download folder name under the user home. */
     public static final String HOME_FOLDER_NAME = FOLDER_NAME;
 
     private static final AtomicBoolean layoutReady = new AtomicBoolean(false);
@@ -113,9 +114,14 @@ public final class SampleDataSupport {
         ensureLayout();
         String pref = JaerConstants.PREFS_ROOT.get(PREF_FOLDER, "");
         if (pref != null && !pref.isBlank()) {
-            return new File(pref);
+            File remembered = new File(pref);
+            if (remembered.isDirectory()) {
+                return remembered;
+            }
         }
-        return installDefaultFolder();
+        File personal = new File(System.getProperty("user.home"), HOME_FOLDER_NAME);
+        File install = installDefaultFolder();
+        return directoryHasRecording(personal) || !install.isDirectory() ? personal : install;
     }
 
     /**
@@ -154,6 +160,11 @@ public final class SampleDataSupport {
      */
     public static File qualifiedUnpackFolder(File chosen) {
         if (chosen == null) {
+            return null;
+        }
+        try {
+            JaerUserFiles.checkDestination(chosen);
+        } catch (IOException e) {
             return null;
         }
         String name = chosen.getName();
@@ -214,6 +225,7 @@ public final class SampleDataSupport {
             return null;
         }
         try {
+            JaerUserFiles.checkDestination(child);
             Files.createDirectories(child.toPath());
         } catch (Exception ex) {
             log.log(Level.WARNING, "Could not create " + child.getAbsolutePath() + ": " + ex);
@@ -247,8 +259,7 @@ public final class SampleDataSupport {
     }
 
     /**
-     * Chooser default: install {@code jaerSampleData} when that location is writable,
-     * otherwise {@code jaerSampleData} in the user home directory.
+     * Use the last writable personal folder or jaerSampleData under the user's home.
      */
     public static File suggestedDownloadFolder() {
         ensureLayout();
@@ -258,10 +269,6 @@ public final class SampleDataSupport {
             if (isWritableLocation(remembered)) {
                 return remembered;
             }
-        }
-        File install = installDefaultFolder();
-        if (isWritableLocation(install)) {
-            return install;
         }
         return new File(System.getProperty("user.home", "."), HOME_FOLDER_NAME);
     }
@@ -276,6 +283,7 @@ public final class SampleDataSupport {
             return false;
         }
         try {
+            JaerUserFiles.checkDestination(dir);
             if (dir.isDirectory()) {
                 return probeWrite(dir.toPath());
             }
@@ -298,12 +306,14 @@ public final class SampleDataSupport {
             return;
         }
         try {
-            promoteLegacyInstallFolders();
             String pref = JaerConstants.PREFS_ROOT.get(PREF_FOLDER, "");
             if (pref == null || pref.isBlank()) {
                 return;
             }
             File remembered = new File(pref);
+            if (JaerUserFiles.inInstallation(remembered)) {
+                return;
+            }
             if (LEGACY_FOLDER_NAME.equalsIgnoreCase(remembered.getName())) {
                 File renamed = qualifiedUnpackFolder(remembered);
                 if (renamed != null && !renamed.equals(remembered)) {
@@ -320,71 +330,14 @@ public final class SampleDataSupport {
         }
     }
 
-    private static void promoteLegacyInstallFolders() {
-        String pref = JaerConstants.PREFS_ROOT.get(PREF_FOLDER, "");
-        for (File legacy : legacyInstallCandidates()) {
-            File canon = new File(legacy.getParentFile(), FOLDER_NAME);
-            if (!legacy.isDirectory()) {
-                continue;
-            }
-            try {
-                if (!canon.exists()) {
-                    Files.move(legacy.toPath(), canon.toPath());
-                    log.info("Renamed " + legacy.getAbsolutePath() + " to " + canon.getAbsolutePath());
-                } else if (directoryHasRecording(legacy) && !directoryHasRecording(canon)) {
-                    moveSampleFiles(legacy, canon);
-                    log.info("Moved recordings from " + legacy.getAbsolutePath() + " into " + canon.getAbsolutePath());
-                } else {
-                    continue;
-                }
-                if (pref != null && new File(pref).equals(legacy)) {
-                    persistFolder(canon);
-                    pref = canon.getAbsolutePath();
-                }
-            } catch (Exception ex) {
-                log.log(Level.INFO, "Could not rename " + legacy.getAbsolutePath() + ": " + ex);
-            }
-        }
-    }
-
     private static File[] installCandidates() {
-        File cwd = new File(System.getProperty("user.dir", "."));
+        File cwd = JaerUserFiles.resource("");
         return new File[] {
                 new File(cwd, FOLDER_NAME),
                 new File(cwd, "jaer" + File.separator + FOLDER_NAME),
                 new File(cwd, LEGACY_FOLDER_NAME),
                 new File(cwd, "jaer" + File.separator + LEGACY_FOLDER_NAME)
         };
-    }
-
-    private static File[] legacyInstallCandidates() {
-        File cwd = new File(System.getProperty("user.dir", "."));
-        return new File[] {
-                new File(cwd, LEGACY_FOLDER_NAME),
-                new File(cwd, "jaer" + File.separator + LEGACY_FOLDER_NAME)
-        };
-    }
-
-    private static void moveSampleFiles(File from, File to) throws Exception {
-        Files.createDirectories(to.toPath());
-        File[] kids = from.listFiles();
-        if (kids == null) {
-            return;
-        }
-        for (File f : kids) {
-            if (f == null || !f.isFile()) {
-                continue;
-            }
-            String n = f.getName();
-            if (!isRecordingName(n) && !"README.md".equalsIgnoreCase(n) && !"SIZE.txt".equalsIgnoreCase(n)) {
-                continue;
-            }
-            Path target = to.toPath().resolve(n);
-            if (Files.exists(target)) {
-                continue;
-            }
-            Files.move(f.toPath(), target);
-        }
     }
 
     private static boolean directoryHasRecording(File dir) {
@@ -775,7 +728,7 @@ public final class SampleDataSupport {
         sb.append(escapeHtml(msg).replace("\n", "<br>"));
         sb.append("<br><br>Manual: <code>").append(escapeHtml(DOWNLOAD_URL)).append("</code>");
         sb.append("<br>README: <code>").append(escapeHtml(README_URL)).append("</code>");
-        sb.append("<br>Unpack into <code>").append(escapeHtml(folder().getAbsolutePath())).append("</code>");
+        sb.append("<br>Unpack into <code>").append(escapeHtml(suggestedDownloadFolder().getAbsolutePath())).append("</code>");
         return sb.toString();
     }
 
@@ -788,8 +741,7 @@ public final class SampleDataSupport {
     }
 
     /**
-     * Modal chooser for the parent of {@code jaerSampleData}. Default is the install
-     * folder when writable, otherwise {@code user.home/jaerSampleData}.
+     * Modal chooser for the parent of {@code jaerSampleData}. The default is {@code user.home/jaerSampleData}.
      * Returns the qualified {@code jaerSampleData} directory, or {@code null} if the user cancels.
      */
     public static File chooseDownloadFolder(Component parent, RecentFiles recentFiles) {
@@ -807,10 +759,6 @@ public final class SampleDataSupport {
             return holder[0];
         }
         File suggested = suggestedDownloadFolder();
-        File install = installDefaultFolder();
-        boolean installWritable = isWritableLocation(install);
-        log.info("Sample data folder chooser: suggested=" + suggested.getAbsolutePath()
-                + " install=" + install.getAbsolutePath() + " installWritable=" + installWritable);
         if (!suggested.exists() && isWritableLocation(suggested)) {
             try {
                 Files.createDirectories(suggested.toPath());
@@ -834,15 +782,8 @@ public final class SampleDataSupport {
 
         JPanel accessory = new JPanel();
         accessory.setLayout(new BoxLayout(accessory, BoxLayout.Y_AXIS));
-        String hintHtml;
-        if (installWritable) {
-            hintHtml = "<html>Recordings go in a folder named <code>" + FOLDER_NAME + "</code>.<br>"
-                    + "Default is the jAER <code>" + FOLDER_NAME + "</code> folder.</html>";
-        } else {
-            hintHtml = "<html>Recordings go in a folder named <code>" + FOLDER_NAME + "</code>.<br>"
-                    + "The install folder is not writable<br>(for example under Program Files).<br>"
-                    + "Default is <code>" + FOLDER_NAME + "</code> in your home folder.</html>";
-        }
+        String hintHtml = "<html>Choose a personal folder outside the jAER installation.<br>"
+                + "Recordings go in a folder named <code>" + FOLDER_NAME + "</code>.</html>";
         JLabel hint = new JLabel(hintHtml);
         hint.setAlignmentX(Component.LEFT_ALIGNMENT);
         accessory.add(hint);
@@ -875,6 +816,7 @@ public final class SampleDataSupport {
                 continue;
             }
             try {
+                JaerUserFiles.checkDestination(dir);
                 Files.createDirectories(dir.toPath());
             } catch (Exception ex) {
                 log.log(Level.INFO, "Could not create sample data folder " + dir + ": " + ex);
@@ -923,6 +865,7 @@ public final class SampleDataSupport {
         if (dest == null) {
             throw new Exception("No sample data folder chosen");
         }
+        JaerUserFiles.checkDestination(dest);
         Files.createDirectories(dest.toPath());
         persistFolder(dest);
         File zip = new File(dest, "jaer-sample-data.zip.partial");

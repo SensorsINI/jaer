@@ -5,6 +5,7 @@
  */
 package net.sf.jaer.eventprocessing.tracking;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintStream;
@@ -29,7 +30,7 @@ public class TelluridePatchExtractor {
     public void printToFile() {//Pritn to file
         try {
             // Create a new file output stream
-            FileOutputStream out = new FileOutputStream(new File("C:\\Users\\Diederik Paul Moeys\\Desktop\\clusterDetails.txt"), true);
+            FileOutputStream out = new FileOutputStream(new File(JaerUserFiles.recordings(), "clusterDetails.txt"), true);
             // Connect print stream to the output stream
             p = new PrintStream(out);
             p.print(getTimeStamp());

@@ -1,5 +1,6 @@
 package net.sf.jaer.graphics;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -72,7 +73,7 @@ public final class RecordingVcrSession {
         }
         int keep = clampRotateKeep(rotateKeep);
         String base = vcrSessionFolderName(chipOrMuxBasename);
-        File parentDir = parent != null ? parent : new File(".");
+        File parentDir = parent != null ? parent : JaerUserFiles.recordings();
         if (!parentDir.isDirectory() && !parentDir.mkdirs()) {
             throw new IOException("cannot create parent folder: " + parentDir);
         }
@@ -211,12 +212,12 @@ public final class RecordingVcrSession {
     /** First cassette path {@code parent/session/session_c0001.aedat4} (directory need not exist). */
     public static File firstCassetteFile(File parent, String sessionFolderName) {
         String base = sessionFolderName(sessionFolderName);
-        File dir = new File(parent != null ? parent : new File("."), base);
+        File dir = new File(parent != null ? parent : JaerUserFiles.recordings(), base);
         return new File(dir, cassetteFileName(base, 1));
     }
 
     public static File uniqueSessionDir(File parent, String basename) {
-        File dir = parent == null ? new File(".") : parent;
+        File dir = parent == null ? JaerUserFiles.recordings() : parent;
         String base = sessionFolderName(basename);
         File first = new File(dir, base);
         if (!first.exists()) {
@@ -481,7 +482,7 @@ public final class RecordingVcrSession {
     /** Default concat path: {@code {parent}/{deckName}-concat.aedat4}. */
     public static File defaultConcatOutput(File sessionDir) {
         if (sessionDir == null) {
-            return new File("vcr-concat" + AEDataFile.DATA_FILE_EXTENSION_AEDAT4);
+            return JaerUserFiles.recordingFile("vcr-concat" + AEDataFile.DATA_FILE_EXTENSION_AEDAT4);
         }
         File parent = sessionDir.getParentFile() != null ? sessionDir.getParentFile() : sessionDir;
         return new File(parent, sessionDir.getName() + "-concat" + AEDataFile.DATA_FILE_EXTENSION_AEDAT4);

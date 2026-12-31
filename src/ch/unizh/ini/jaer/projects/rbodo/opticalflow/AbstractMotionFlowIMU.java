@@ -1,5 +1,6 @@
 package ch.unizh.ini.jaer.projects.rbodo.opticalflow;
 
+import net.sf.jaer.util.JaerUserFiles;
 import ch.unizh.ini.jaer.chip.flyeye.FlyEye;
 import ch.unizh.ini.jaer.projects.davis.calibration.SingleCameraCalibration;
 import ch.unizh.ini.jaer.projects.minliu.PatchMatchFlow;
@@ -218,8 +219,7 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
     private boolean addTimeStampsResetPropertyChangeListener = false;
 
     // Performing statistics and logging results. lastLoggingFolder starts off 
-    // at user.dir which is startup folder "host/java" where .exe launcher lives
-    private String loggingFolder = getPrefs().get("DataLogger.loggingFolder", System.getProperty("user.dir"));
+    private String loggingFolder = JaerUserFiles.recordingFolder(getPrefs().get("DataLogger.loggingFolder", null)).getPath();
     public boolean measureAccuracy = getBoolean("measureAccuracy", true);
     boolean measureProcessingTime = getBoolean("measureProcessingTime", false);
     public int countIn, countOut, countOutliers;
@@ -418,16 +418,11 @@ abstract public class AbstractMotionFlowIMU extends EventFilter2DMouseAdaptor im
 
         setPropertyTooltip(miscTT, "warnNonmonotonicTimestamps", "Warn about nonmonotonic timestamps at most once per 10 s (0.1 Hz); inversions within nonmonotonicSlackUs still skip updating lastTimesMap");
         setPropertyTooltip(miscTT, "nonmonotonicSlackUs", "Ignore lastTimesMap inversions smaller than this (us). USB jitter is typically a few us.");
-        File lf = new File(loggingFolder);
-        if (!lf.exists() || !lf.isDirectory()) {
-            log.log(Level.WARNING, "loggingFolder {0} doesn't exist or isn't a directory, defaulting to {1}", new Object[]{lf, lf});
-            setLoggingFolder(System.getProperty("user.dir"));
-        }
     }
 
     synchronized public void doSelectLoggingFolder() {
         if (loggingFolder == null || loggingFolder.isEmpty()) {
-            loggingFolder = System.getProperty("user.dir");
+            loggingFolder = JaerUserFiles.recordings().getPath();
         }
         JFileChooser chooser = new JFileChooser(loggingFolder);
         chooser.setDialogTitle("Choose data logging folder");

@@ -8,6 +8,7 @@ package ch.unizh.ini.jaer.projects.tobi.goalie;
  * To change this template, choose Tools | Template Manager
  * and open the template in the editor.
  */
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.Color;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -632,7 +633,7 @@ public class ServoArm extends EventFilter2D implements Observer, FrameAnnotater/
         stopLogging();
 
         try {
-            loggingThread = new LoggingThread(this, 20, "ServoArmLogging.csv"); // logs
+            loggingThread = new LoggingThread(this, 20, new java.io.File(JaerUserFiles.recordings(), "ServoArmLogging.csv").getPath()); // logs
             // to
             // default
             // folder

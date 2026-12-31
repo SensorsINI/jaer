@@ -34,7 +34,7 @@ public final class JaerTmpdir {
 
     /**
      * {@code ${java.io.tmpdir}/jaer}, created if needed. Falls back to the
-     * system temp directory if the subfolder cannot be created.
+     * personal scratch directory when another account owns a read-only temp folder.
      */
     public static File get() {
         File d = cached;
@@ -49,15 +49,19 @@ public final class JaerTmpdir {
             File jaerTmp = DIR_NAME.equalsIgnoreCase(systemTmp.getName())
                     ? systemTmp
                     : new File(systemTmp, DIR_NAME);
-            if (!jaerTmp.isDirectory() && !jaerTmp.mkdirs()) {
-                System.err.println("JaerTmpdir: could not create " + jaerTmp.getAbsolutePath()
-                        + "; using system temp " + systemTmp.getAbsolutePath());
-                cached = systemTmp;
-            } else {
+            if (writableDirectory(jaerTmp)) {
                 cached = jaerTmp;
+            } else {
+                File personal = new File(System.getProperty("user.home"), ".jaer/tmp");
+                cached = writableDirectory(personal) ? personal : systemTmp;
+                System.err.println("JaerTmpdir: cannot write " + jaerTmp + ", using " + cached);
             }
             return cached;
         }
+    }
+
+    private static boolean writableDirectory(File dir) {
+        return (dir.isDirectory() || dir.mkdirs()) && dir.canWrite();
     }
 
     /** {@code new File(get(), name)}. */

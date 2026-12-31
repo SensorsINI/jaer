@@ -18,6 +18,7 @@
  */
 package net.sf.jaer.util.textio;
 
+import net.sf.jaer.util.JaerUserFiles;
 import eu.seebetter.ini.chips.davis.imu.IMUSample;
 import java.awt.Desktop;
 import java.beans.PropertyChangeEvent;
@@ -88,7 +89,7 @@ public class DavisTextOutputWriter extends AbstractDavisTextIo implements Proper
     private ArrayList<PrintWriter> writers = new ArrayList();
     private PrintWriter dvsWriter = null, imuWriter = null, apsWriter = null, timecodeWriter = null;
     protected static String DEFAULT_FILENAME = "jAER.txt";
-    protected String lastFileName = getString("lastFileName", DEFAULT_FILENAME);
+    protected String lastFileName = JaerUserFiles.recordingFile(getString("lastFileName", DEFAULT_FILENAME)).getPath();
     protected File lastFile = null;
     protected static final String TIMECODE_SUFFIX = "-timecode.txt";
     protected File timecodeFile = null;

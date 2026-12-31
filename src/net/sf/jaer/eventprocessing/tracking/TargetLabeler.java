@@ -18,6 +18,7 @@
  */
 package net.sf.jaer.eventprocessing.tracking;
 
+import net.sf.jaer.util.JaerUserFiles;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Font;
@@ -380,7 +381,7 @@ public class TargetLabeler extends EventFilter2DMouseAdaptor implements Property
             fn = lastFileName == null ? DEFAULT_FILENAME : lastFileName;
         }
         JFileChooser c = new JFileChooser(fn);
-        c.setSelectedFile(new File(fn));
+        c.setSelectedFile(JaerUserFiles.recordingFile(fn));
         int ret = c.showSaveDialog(glCanvas);
         if (ret != JFileChooser.APPROVE_OPTION) {
             return;
@@ -485,8 +486,7 @@ public class TargetLabeler extends EventFilter2DMouseAdaptor implements Property
                 return;
             }
         }
-        File f = new File(lastFileName);
-        saveLocations(new File(lastFileName));
+        saveLocations(JaerUserFiles.recordingFile(lastFileName));
     }
 
     synchronized public void doLoadLocations() {

@@ -18,6 +18,7 @@ package net.sf.jaer.eventprocessing.filter;
 /* @author Adrien
  * Maybe some libraries are not useful anymore as we modified our template...
  */
+import net.sf.jaer.util.JaerUserFiles;
 //import ch.unizh.ini.jaer.projects.eventbasedfeatures.PixelBuffer;
 
 //import com.sun.opengl.util.GLUT;
@@ -147,7 +148,7 @@ public class InstrumentStringFilter extends EventFilter2D implements FrameAnnota
         setPropertyTooltip("coloredPixelsAmount", "Amount (maximum number...) of pixels for which a frequency guess is given.");
 
         try { // @author Adrien: Do we really still need this ?
-            writer = new PrintStream(new File("freq.txt"));
+            writer = new PrintStream(new File(JaerUserFiles.recordings(), "freq.txt"));
         } catch (FileNotFoundException e) {
             // ... // @author Adrien: what?
         }
