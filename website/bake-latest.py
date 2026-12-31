@@ -23,7 +23,8 @@ BUILT_LINE = re.compile(r"^-\s*Built:\s*(\S+)", re.M)
 WINDOWS = re.compile(r"^jAER_windows-x64_.*\.exe$")
 MAC_ARM = re.compile(r"^jAER_macos_aarch64_.*\.dmg$")
 MAC_INTEL = re.compile(r"^jAER_macos_[0-9].*\.dmg$")
-LINUX = re.compile(r"^jAER_unix_.*\.sh$")
+LINUX = re.compile(r"^jAER_linux-amd64_[0-9_]+\.deb$")
+FEDORA = re.compile(r"^jaer-[0-9.]+-[0-9]+\.x86_64\.rpm$")
 
 
 def github_get(url):
@@ -58,6 +59,8 @@ def pick_assets(release):
             picked["macos_intel"] = info
         elif LINUX.fullmatch(name):
             picked["linux"] = info
+        elif FEDORA.fullmatch(name):
+            picked["fedora"] = info
     return picked
 
 

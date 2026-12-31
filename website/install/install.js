@@ -12,6 +12,19 @@
   } else if ((/Linux/i.test(ua) || /Linux/i.test(hint)) && !/Android/i.test(ua)) {
     id = "linux";
   }
+  fetch("../latest.json", { cache: "no-store" }).then(r => r.json()).then(latest => {
+    for (const [key, kind, manager, pattern] of [
+      ["linux", "deb", "apt", /^jAER_linux-amd64_[0-9_]+\.deb$/],
+      ["fedora", "rpm", "dnf", /^jaer-[0-9.]+-[0-9]+\.x86_64\.rpm$/]
+    ]) {
+      const asset = latest[key];
+      if (!asset || !pattern.test(asset.name) || !asset.url) continue;
+      const link = document.getElementById(kind + "-link");
+      link.href = asset.url;
+      link.textContent = "Download " + asset.name;
+      document.getElementById(kind + "-command").textContent = "sudo " + manager + " install ./" + asset.name;
+    }
+  }).catch(() => {}); // The static links still reach the releases page offline.
   if (!id) {
     return;
   }

@@ -33,10 +33,16 @@
       <a href="https://sensors.ini.ch">Sensors Group, Institute of Neuroinformatics, UZH-ETH Zurich</a>.
     </p>
 
+    <p class="meta" id="linux-disclosure">Linux x64 · Stable Debian / Ubuntu packages from 3.10.1 add the signed
+      <a href="install/#apt">jAER APT source</a> for updates. <a href="install/#fedora">Fedora RPMs</a> require manual updates.</p>
     <div class="cta downloads">
       <div class="download-slot">
         <a id="download-btn" class="btn primary" href="https://github.com/SensorsINI/jaer/releases/latest">Download Stable</a>
         <p id="download-meta" class="meta" hidden></p>
+      </div>
+      <div class="download-slot" id="rpm-slot" hidden>
+        <a class="btn primary" id="rpm-btn" href="install/#fedora">Download Stable .rpm</a>
+        <p class="meta" id="rpm-meta">Fedora (testing)</p>
       </div>
       <div class="download-slot" id="prerelease-slot" hidden>
         <a id="prerelease-btn" class="btn prerelease" href="https://github.com/SensorsINI/jaer/releases">Download Prerelease</a>
@@ -44,7 +50,7 @@
       </div>
       <div class="download-slot" id="snapshot-slot" hidden>
         <a id="snapshot-btn" class="btn prerelease" href="https://github.com/SensorsINI/jaer/releases/tag/snapshot"
-           title="Signed installers from current master. Replaced after each quiet period. Not Stable. Help → Check for updates stays on Stable."
+           title="Test packages from current master. Replaced after each quiet period. Not Stable. Help → Check for updates stays on Stable."
            aria-describedby="snapshot-meta">Download Snapshot</a>
         <p id="snapshot-meta" class="meta">Latest master · testers</p>
       </div>
@@ -54,14 +60,15 @@
       <li><a data-key="windows" href="https://github.com/SensorsINI/jaer/releases/latest">Windows x64</a></li>
       <li><a data-key="macos_aarch64" href="https://github.com/SensorsINI/jaer/releases/latest">macOS Apple Silicon</a></li>
       <li><a data-key="macos_intel" href="https://github.com/SensorsINI/jaer/releases/latest">macOS Intel</a></li>
-      <li><a data-key="linux" href="https://github.com/SensorsINI/jaer/releases/latest">Linux x64</a></li>
+      <li><a data-key="linux" href="https://github.com/SensorsINI/jaer/releases/latest">Debian / Ubuntu .deb</a></li>
+      <li><a data-key="fedora" href="install/#fedora">Fedora .rpm (testing)</a></li>
     </ul>
 
     <div class="cta">
       <div class="cta-slot">
         <a class="btn secondary" href="install/"
            title="Unattended: winget on Windows, Homebrew on macOS, .deb on Linux">Install Guide</a>
-        <p class="meta">winget, Homebrew</p>
+        <p class="meta">winget, Homebrew, APT, DNF</p>
       </div>
       <a class="btn secondary" href="https://github.com/SensorsINI/jaer#readme">README</a>
       <a class="btn secondary" href="https://github.com/SensorsINI/jaer/releases"

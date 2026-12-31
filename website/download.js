@@ -6,7 +6,8 @@
     windows: "Windows",
     macos_aarch64: "macOS (Apple Silicon)",
     macos_intel: "macOS (Intel)",
-    linux: "Linux",
+    linux: "Debian / Ubuntu (.deb)",
+    fedora: "Fedora (.rpm)",
   };
   let stablePlatform = "";
 
@@ -64,7 +65,7 @@
     const uaData = navigator.userAgentData;
     const hintPlatform = uaData && uaData.platform ? uaData.platform : "";
 
-    if (/Win/i.test(ua) || /Windows/i.test(hintPlatform) || /Win32|Win64/i.test(platform)) {
+    if (/Windows|Win32|Win64/i.test(ua) || /Windows/i.test(hintPlatform) || /Win32|Win64/i.test(platform)) {
       return Promise.resolve({ key: "windows", linuxArm: false, macAmbiguous: false });
     }
 
@@ -96,8 +97,9 @@
     }
 
     if ((/Linux/i.test(ua) || /Linux/i.test(hintPlatform)) && !/Android/i.test(ua)) {
-      const linuxArm = /aarch64|arm64/i.test(ua) || /arm/i.test(hintPlatform);
-      return Promise.resolve({ key: "linux", linuxArm: linuxArm, macAmbiguous: false });
+      const linuxArm = /aarch64|arm64|armv[78]/i.test(ua + " " + platform) || /arm/i.test(hintPlatform);
+      const key = linuxArm ? null : /Fedora/i.test(ua + " " + hintPlatform) ? "fedora" : "linux";
+      return Promise.resolve({ key: key, genericLinux: key === "linux" && !/Debian|Ubuntu/i.test(ua), linuxArm: linuxArm, macAmbiguous: false });
     }
 
     return Promise.resolve({ key: null, linuxArm: false, macAmbiguous: false });
@@ -202,7 +204,8 @@
       btn.href = release.html_url;
     }
 
-    btn.textContent = label;
+    btn.textContent = asset && (detected.key === "linux" || detected.key === "fedora")
+      ? label + (detected.key === "linux" ? " .deb" : " .rpm") : label;
     if (dateTip && !btn.title) {
       btn.title = dateTip;
     }
@@ -237,7 +240,7 @@
     const snapSlot = document.getElementById("snapshot-slot");
     const snapBtn = document.getElementById("snapshot-btn");
     const snapMeta = document.getElementById("snapshot-meta");
-    const keys = ["windows", "macos_aarch64", "macos_intel", "linux"];
+    const keys = ["windows", "macos_aarch64", "macos_intel", "linux", "fedora"];
 
     keys.forEach(function (key) {
       const a = document.querySelector('#other-platforms a[data-key="' + key + '"]');
@@ -255,6 +258,18 @@
 
     stablePlatform = detected.key || "";
     fillButton(btn, meta, latest, detected, "Download Stable");
+
+    // Most browsers only expose Linux. Give both downloads equal prominence.
+    const rpmSlot = document.getElementById("rpm-slot");
+    rpmSlot.hidden = !(detected.genericLinux && latest && latest.fedora);
+    if (!rpmSlot.hidden) {
+      fillButton(document.getElementById("rpm-btn"), document.getElementById("rpm-meta"),
+        latest, { key: "fedora" }, "Download Stable");
+    }
+    if (detected.key === "fedora" && latest && !latest.fedora) {
+      btn.href = "install/#fedora";
+      btn.textContent = "Fedora installation guide";
+    }
 
     const pre = latest && latest.prerelease;
     const preReady = !!(
@@ -345,6 +360,9 @@
   }
 
   bindStableDownloadClicks();
+  document.getElementById("rpm-btn").addEventListener("click", function () {
+    trackStableDownload(this.href, "fedora");
+  });
 
   Promise.all([
     fetch("latest.json", { cache: "no-store" }).then(function (r) {
