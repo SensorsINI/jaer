@@ -31,7 +31,11 @@ flowchart TB
 
 ![GitHub Actions graph for a 3.5.2-rc run](../release-notes/3.5.2/jaer-release-flow.png)
 
-`publish-release` is **skipped** on `-rc` tags (grey node). On a **public** tag it waits until you approve the [publish-release](https://github.com/SensorsINI/jaer/settings/environments/publish-release) environment on that Actions run. Do not publish the draft from the Releases page. That would skip `updates.xml` and the landing-page job.
+`publish-release` is **skipped** on `-rc` tags (grey node). On a **public** tag it waits until you approve the [publish-release](https://github.com/SensorsINI/jaer/settings/environments/publish-release) environment on that Actions run. Do not publish the draft from the Releases page. That would skip `updates.xml`, the landing-page job and the APT handoff.
+
+**APT uses the same release approval.** With `JAER_APT_ENABLED=true`, approval also authorizes the assembled amd64 installer. The job compares its SHA-256 with the draft asset, publishes Latest and dispatches `signing.yml` on SensorsINI/jaer-apt main. No second deployment approval is needed. RC and non-enrolling builds skip the handoff. Signing runs asynchronously. Check the [publisher run](https://github.com/SensorsINI/jaer-apt/actions/workflows/signing.yml) separately. If dispatch fails after publication, retry there with the original numeric Release run ID as `release_run` and leave `rehearse` unchecked.
+
+Before enabling enrollment, store `JAER_APT_DISPATCH_TOKEN` in the existing `publish-release` environment. Limit this credential to Actions write on SensorsINI/jaer-apt. The signing secrets stay exclusively in the publisher. Keep enrollment off during development. Follow the [publisher runbook](https://github.com/SensorsINI/jaer-apt#first-deployment-and-operation) for bootstrap and deployment. Verify the signed empty feed on clean clients before enabling enrollment. After rollout the publisher renews the existing package set automatically. Check the publisher’s HTTPS smoke test after each release.
 
 | Job | Runner | What | Details |
 |-----|--------|------|---------|

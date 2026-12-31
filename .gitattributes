@@ -6,6 +6,7 @@ packaging/apt/*.inc text eol=lf
 packaging/apt/*.sources text eol=lf
 
 # Explicit binaries
+packaging/apt/jaer-archive-keyring.gpg binary
 *.jar binary
 *.class binary
 *.dll binary

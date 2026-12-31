@@ -28,6 +28,7 @@ jobs:
       public: ${{ steps.meta.outputs.public }}
       is_rc: ${{ steps.meta.outputs.is_rc }}
       notes: ${{ steps.meta.outputs.notes }}
+      apt: ${{ steps.meta.outputs.is_rc == 'false' && vars.JAER_APT_ENABLED == 'true' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -69,7 +70,7 @@ jobs:
     needs: preflight
     uses: ./.github/workflows/build-linux.yml
     with:
-      enroll_apt: ${{ needs.preflight.outputs.is_rc == 'false' && vars.JAER_APT_ENABLED == 'true' }}
+      enroll_apt: ${{ needs.preflight.outputs.apt == 'true' }}
     secrets: inherit
     permissions:
       contents: read
@@ -91,6 +92,8 @@ jobs:
       actions: read
 
   assemble:
+    outputs:
+      deb_sha256: ${{ steps.files.outputs.deb_sha256 }}
     needs: [preflight, linux, macos, windows]
     runs-on: ubuntu-latest
     permissions:
@@ -134,6 +137,7 @@ jobs:
           echo "arm=$arm" >> "$GITHUB_OUTPUT"
           echo "unix=$unix" >> "$GITHUB_OUTPUT"
           echo "deb=$deb" >> "$GITHUB_OUTPUT"
+          echo "deb_sha256=$(sha256sum "$dir/$deb" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Copy sample zip from sample-data-current
         run: |
@@ -259,6 +263,21 @@ jobs:
           name: jaer-updates-xml
           path: dist
 
+      # The publisher checks this successful step in this exact release run.
+      - name: APT amd64 SHA256 ${{ needs.assemble.outputs.deb_sha256 }}
+        if: needs.preflight.outputs.apt == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          SHA: ${{ needs.assemble.outputs.deb_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ $SHA =~ ^[a-f0-9]{64}$ ]]
+          gh release view "$TAG" --json assets,tagName,isPrerelease |
+            jq -e --arg tag "$TAG" --arg name "jAER_linux-amd64_${TAG//./_}.deb" --arg hash "sha256:$SHA" '
+              .tagName == $tag and .isPrerelease == false and
+              ([.assets[] | select(.name == $name) | .digest] == [$hash])' >/dev/null
+
       - name: Commit updates.xml to master, then flip Latest
         run: |
           set -euo pipefail
@@ -281,3 +300,18 @@ jobs:
           gh release edit "$tag" --draft=false --latest --prerelease=false
         env:
           GH_TOKEN: ${{ github.token }}
+
+      - name: Queue approved APT release
+        # The release is already public. A dispatch outage must not block the landing page.
+        continue-on-error: true
+        if: needs.preflight.outputs.apt == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.JAER_APT_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh workflow run signing.yml --repo SensorsINI/jaer-apt --ref main -f release_run="$GITHUB_RUN_ID"; then
+            echo "**APT dispatch failed.** Retry signing.yml on jaer-apt main with release_run=$GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Release is public. Retry signing.yml on jaer-apt main with release_run=$GITHUB_RUN_ID."
+            exit 1
+          fi
+          echo "Queued [APT signing](https://github.com/SensorsINI/jaer-apt/actions/workflows/signing.yml) for release run $GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"

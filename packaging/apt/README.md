@@ -11,9 +11,9 @@ The first command builds two small jaer fixtures, a file-based repository and an
 
 ## Release gate
 
-Enrollment is off by default. Stable tags can opt in through the release workflow only after the repository is live. RC, snapshot and ordinary manual builds stay unchanged. To enable after review, commit only the exported binary public keyring as packaging/apt/jaer-archive-keyring.gpg, set JAER_APT_PRIMARY_FINGERPRINT to the 40-character uppercase primary fingerprint, then set JAER_APT_ENABLED to true in repository Actions variables. Do not put signing credentials in the application repository.
+Enrollment is off by default. Stable tags can opt in through the release workflow only after the repository is live. RC, snapshot and ordinary manual builds stay unchanged. This directory contains the public archive keyring. Compare it with `public/jaer-archive-keyring.gpg` in the publisher checkout and verify the primary fingerprint against the offline record. After signed feed acceptance, set JAER_APT_PRIMARY_FINGERPRINT to the reviewed 40-character uppercase primary fingerprint, then set JAER_APT_ENABLED to true in repository Actions variables. Do not put signing credentials in the application repository.
 
-The package ships a keyring and source template. On first configuration it installs /etc/apt/sources.list.d/jaer.sources unless that file already exists. It tracks ownership under /var/lib/jaer-apt, preserves edits and deletions during upgrades, saves its source on removal and discards saved settings on purge. Set Enabled: no in the source to opt out. APT will use the repository on the next refresh. It cannot authenticate the initial local installer.
+When enrollment is enabled, the package ships a keyring and source template. On first configuration it installs /etc/apt/sources.list.d/jaer.sources unless that file already exists. It tracks ownership under /var/lib/jaer-apt, preserves edits and deletions during upgrades, saves its source on removal and discards saved settings on purge. Set Enabled: no in the source to opt out. APT will use the repository on the next refresh. It cannot authenticate the initial local installer.
 
 ## Staging
 
