@@ -17,11 +17,17 @@ Each installer includes [Eclipse Temurin](https://adoptium.net/) JDK 25. You do 
 
 On **Windows**, use `winget install SensorsINI.jAER`. On **macOS**, use `brew install --cask jaer` from the `sensorsini/jaer` tap. Both catalogs update after release.
 
+On **Fedora Workstation**, download the RPM and run `sudo dnf install ./jaer-3.10.1-1.x86_64.rpm` from the download folder. Repeat with each new RPM. This test package adds no repository. The standalone Linux `.sh` installer has been retired.
+
+### Manage jAER in GNOME Software on Ubuntu
+
+<img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.10.1/jaer-ubuntu-gnome-software-info.png" alt="Ubuntu Software showing the jAER icon, DAVIS hotel bar recording, application description and LGPL license" width="642" />
+
+After installation, search for **jAER** in Software to open or remove it. When you first open the downloaded `.deb`, Software may show a generic icon and “Unknown License”. The installed listing includes the jAER icon, a screenshot of a sample recording and the LGPL license.
+
 On **Debian** and **Ubuntu**, install the **3.10.1 stable .deb** once, even if you already have an older `.deb`. The installer automatically adds [jAER](https://apt.jaerproject.org/) to your system’s software sources so you can get future versions through APT without downloading another installer.
 
 jAER checks for updates automatically. You can also choose **Help → Check for updates**. Choose **Update with APT** to check the available package. Save your work before **Quit and install**. Your desktop may ask for administrator approval. When the update finishes, choose **Launch jAER**. **Copy APT command** remains available for terminal users.
-
-On **Fedora Workstation**, download the RPM and run `sudo dnf install ./jaer-3.10.1-1.x86_64.rpm` from the download folder. Repeat with each new RPM. This test package adds no repository. The standalone Linux `.sh` installer has been retired.
 
 See the [Linux guide](https://jaerproject.org/install/#linux) for APT verification and opt-out. The initial download uses HTTPS. APT checks signed metadata for future updates. Only stable Debian builds enroll.
 
