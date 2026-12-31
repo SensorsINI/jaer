@@ -2312,14 +2312,6 @@ return true;</property>
       </exclude>
       <jreBundle usePack200="false" />
     </macosFolder>
-    <unixInstaller name="Unix Installer" id="37">
-      <exclude>
-        <entry filesetId="9001" />
-        <entry filesetId="9003" />
-        <entry filesetId="9004" />
-      </exclude>
-      <jreBundle usePack200="false" />
-    </unixInstaller>
     <!-- setupType none: apt must not launch the installer GUI. postinst writes the updater marker. -->
     <linuxDeb name="Linux Deb" id="45" installDir="/opt/jAER" mediaFileName="${compiler:sys.shortName}_linux-amd64_${compiler:sys.version}" dependencies="libusb-1.0-0" architectureSet="true" architecture="amd64" setupType="none" description="jAER: Desktop Java application for event cameras and silicon cochleas" maintainerEmail="SensorsINI &lt;https://github.com/SensorsINI/jaer&gt;">
       <exclude>
@@ -2362,7 +2354,6 @@ echo '  Command:          /opt/jAER/jaer'
   <buildIds>
     <mediaSet refId="38" />
     <mediaSet refId="39" />
-    <mediaSet refId="37" />
     <mediaSet refId="45" />
     <mediaSet refId="26" />
   </buildIds>

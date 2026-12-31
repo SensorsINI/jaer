@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write repo-root-style updates.xml from GitHub Release installer files.
 
-install4j media ids: macos 38, macos aarch64 39, unix 37, Debian 45, windows 26.
+install4j media ids: macos 38, macos aarch64 39, Debian 45, windows 26.
 baseUrl is always GitHub Latest so the in-app checker follows the Latest flag.
 """
 from __future__ import annotations
@@ -14,11 +14,10 @@ from pathlib import Path
 BASE_URL = "https://github.com/SensorsINI/jaer/releases/latest/download/"
 
 # (filename glob suffix after version underscores, media id, bundled JRE name)
-# Keep 37 for the transition. Debian clients read 45 for notification only.
+# Debian and RPM clients read 45 for notification only.
 MEDIA = (
     ("jAER_macos_{v}.dmg", 38, "macos-amd64-25.0.4.tar.gz"),
     ("jAER_macos_aarch64_{v}.dmg", 39, "macos-aarch64-25.0.4.tar.gz"),
-    ("jAER_unix_{v}.sh", 37, "linux-amd64-25.0.4.tar.gz"),
     ("jAER_linux-amd64_{v}.deb", 45, "linux-amd64-25.0.4.tar.gz"),
     ("jAER_windows-x64_{v}.exe", 26, "windows-amd64-25.0.4.tar.gz"),
 )

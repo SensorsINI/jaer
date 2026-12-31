@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 
-TOKEN = "{{JAER_SH_SHA256}}"
+TOKEN = "{{JAER_DEB_SHA256}}"
 
 
 def checksum(path):
@@ -43,12 +43,12 @@ def uploaded_checksum(tag, name):
 def render(notes, tag, dist=None, preview=False):
     if TOKEN not in notes:
         if "Unsigned · SHA-256<br>" in notes:
-            raise ValueError(f"Keep {TOKEN} in the .sh row instead of a fixed digest")
+            raise ValueError(f"Keep {TOKEN} in the .deb row instead of a fixed digest")
         return notes  # Earlier releases have no template fields.
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?", tag):
         raise ValueError(f"Invalid release tag {tag}")
     version = tag.split("-rc.")[0]
-    name = "jAER_unix_" + version.replace(".", "_") + ".sh"
+    name = "jAER_linux-amd64_" + version.replace(".", "_") + ".deb"
     if notes.count(TOKEN) != 1 or f"/releases/download/{version}/{name}" not in notes:
         raise ValueError(f"Expected one {TOKEN} and a download link for {name}")
     if preview:

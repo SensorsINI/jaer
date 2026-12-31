@@ -188,7 +188,7 @@ Agent chats load a short pipeline map from [`AGENTS.md`](AGENTS.md) and attach [
 
 Installers are built from this repository on GitHub Actions ([release steps](docs/README-releasing-tagging.md)).
 
-Windows `.exe` installers are Authenticode-signed with Azure Artifact Signing ([`.github/workflows/build-win-sign.yml`](.github/workflows/build-win-sign.yml)). Publisher identity is **Tobias Delbruck**. macOS Intel and Apple Silicon `.dmg` installers are Developer ID signed and notarized ([`.github/workflows/build-macos-notarize.yml`](.github/workflows/build-macos-notarize.yml)). Linux `.sh` and `.deb` packages are unsigned.
+Windows `.exe` installers are Authenticode-signed with Azure Artifact Signing ([`.github/workflows/build-win-sign.yml`](.github/workflows/build-win-sign.yml)). Publisher identity is **Tobias Delbruck**. macOS Intel and Apple Silicon `.dmg` installers are Developer ID signed and notarized ([`.github/workflows/build-macos-notarize.yml`](.github/workflows/build-macos-notarize.yml)). From 3.10.1, Linux downloads are a Debian / Ubuntu `.deb` and a Fedora test `.rpm`. The standalone files are unsigned. Stable Debian packages add the [signed APT source](https://jaerproject.org/install/#apt) for updates. Fedora updates are manual.
 
 **Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it (for example opening a camera, downloading sample data, or using optional online Help links).
 

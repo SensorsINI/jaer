@@ -2,7 +2,7 @@
 # Upload installer media from currentInstallers/<VERSION>/ to an existing GitHub Release.
 # Does not create a tag or draft (ant create-draft-release first).
 # Default: skip Windows .exe (keeps Azure-signed GitHub asset) and skip macOS .dmg
-# unless this host is Darwin. Linux .sh from any OS.
+# unless this host is Darwin. Linux .deb and .rpm from any OS.
 # Sample zip is ant upload-sample-data, not this script.
 # Usage (repo root):
 #   bash scripts/upload-github-release-installers.sh
@@ -79,7 +79,7 @@ if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then
 fi
 
 shopt -s nullglob
-candidates=("$DIR"/jAER_windows-x64_*.exe "$DIR"/jAER_macos_*.dmg "$DIR"/jAER_unix_*.sh "$DIR"/jAER_linux-amd64_*.deb)
+candidates=("$DIR"/jAER_windows-x64_*.exe "$DIR"/jAER_macos_*.dmg "$DIR"/jaer-*.x86_64.rpm "$DIR"/jAER_linux-amd64_*.deb)
 if [ ${#candidates[@]} -eq 0 ]; then
   echo "No installer media under $DIR" >&2
   exit 1

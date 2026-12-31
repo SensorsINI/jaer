@@ -174,11 +174,11 @@ public class JaerUpdaterInstall4j {
         UpdateDescriptor updateDescriptor = UpdateChecker.getUpdateDescriptor(INSTALL4J_UPDATES_URL, ApplicationDisplayMode.GUI);
         // Only read version metadata. Older descriptors only have Unix media 37.
         UpdateMethod method = updateMethod();
-        if (method == UpdateMethod.APT) {
+        if (method == UpdateMethod.APT || method == UpdateMethod.RPM) {
             for (String id : new String[]{"45", "37"}) {
                 for (UpdateDescriptorEntry entry : updateDescriptor.getEntries()) {
                     if (id.equals(entry.getTargetMediaFileId())) {
-                        return linuxPackageResult(currentVersion, entry.getNewVersion());
+                        return linuxPackageResult(currentVersion, entry.getNewVersion(), method);
                     }
                 }
             }
@@ -205,18 +205,36 @@ public class JaerUpdaterInstall4j {
         }
     }
 
-    enum UpdateMethod { INSTALL4J, APT, OTHER_PACKAGE_MANAGER }
+    enum UpdateMethod { INSTALL4J, APT, RPM, OTHER_PACKAGE_MANAGER }
 
     UpdateMethod updateMethod() {
         if (!isPackageManagedInstall()) {
             return UpdateMethod.INSTALL4J;
         }
-        return System.getProperty("os.name", "").equalsIgnoreCase("Linux")
-                ? UpdateMethod.APT : UpdateMethod.OTHER_PACKAGE_MANAGER;
+        if (!"Linux".equalsIgnoreCase(System.getProperty("os.name"))) {
+            return UpdateMethod.OTHER_PACKAGE_MANAGER;
+        }
+        return linuxUpdateMethod(new File("/opt/jAER", PACKAGE_MANAGER_MARKER));
+    }
+
+    static UpdateMethod linuxUpdateMethod(File marker) {
+        try {
+            if (marker.isFile() && "rpm".equals(java.nio.file.Files.readString(marker.toPath()).trim())) {
+                return UpdateMethod.RPM;
+            }
+        } catch (IOException e) {
+            log.warning("Could not read package marker " + marker + ": " + e);
+            return UpdateMethod.OTHER_PACKAGE_MANAGER;
+        }
+        return UpdateMethod.APT;
     }
 
     static UpdateCheckResult linuxPackageResult(String current, String latest) throws IOException {
-        return new UpdateCheckResult(current, newerStableRelease(current, latest), latest, UpdateMethod.APT);
+        return linuxPackageResult(current, latest, UpdateMethod.APT);
+    }
+
+    static UpdateCheckResult linuxPackageResult(String current, String latest, UpdateMethod method) throws IOException {
+        return new UpdateCheckResult(current, newerStableRelease(current, latest), latest, method);
     }
 
     private void showUpdateResultDialog(JFrame parent, UpdateCheckResult result) {
@@ -308,6 +326,11 @@ public class JaerUpdaterInstall4j {
                     + "Or close jAER and run the command below in a terminal.<p>"
                     + "If APT can't find the update, install the latest "
                     + "<a href=\"" + RELEASES_URL + "/latest\">Linux .deb</a>.";
+        }
+        if (method == UpdateMethod.RPM) {
+            return "Download the <a href=\"" + RELEASES_URL + "/latest\">latest Fedora RPM</a>. "
+                    + "Close jAER, then install that file with DNF.<p>"
+                    + "This standalone package requires a manual update for each release.";
         }
         return "Update with <code>winget upgrade SensorsINI.jAER</code> or "
                 + "<code>brew upgrade --cask jaer</code>.";
@@ -409,7 +432,7 @@ public class JaerUpdaterInstall4j {
                 return new MessageWithLink("You have jAER " + currentVersion + ". <b>jAER " + ver
                         + " is available.</b><p>" + packageUpdateInstructions(method));
             }
-            if (method == UpdateMethod.OTHER_PACKAGE_MANAGER) {
+            if (method == UpdateMethod.OTHER_PACKAGE_MANAGER || method == UpdateMethod.RPM) {
                 return new MessageWithLink("<html>Current version: " + currentVersion + "<p>Update " + ver
                         + " is available.<p>" + packageUpdateInstructions(method)
                         + "<p>See <a href=\"" + RELEASES_URL + "\">jAER releases</a>.");

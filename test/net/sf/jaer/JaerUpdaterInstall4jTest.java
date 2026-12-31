@@ -89,6 +89,26 @@ public class JaerUpdaterInstall4jTest {
     }
 
     @Test
+    public void rpmUpdatesAreManual() throws Exception {
+        var marker = java.nio.file.Files.createTempFile("jaer-package", ".txt");
+        try {
+            java.nio.file.Files.writeString(marker, "rpm\n");
+            var method = JaerUpdaterInstall4j.linuxUpdateMethod(marker.toFile());
+            assertEquals(UpdateMethod.RPM, method);
+            var result = JaerUpdaterInstall4j.linuxPackageResult("3.10.1", "3.10.2", method);
+            SwingUtilities.invokeAndWait(() -> {
+                String html = result.toMessage().getText();
+                assertTrue(html.contains("DNF"));
+                assertFalse(html.contains("APT"));
+            });
+            java.nio.file.Files.writeString(marker, "deb\n");
+            assertEquals(UpdateMethod.APT, JaerUpdaterInstall4j.linuxUpdateMethod(marker.toFile()));
+        } finally {
+            java.nio.file.Files.deleteIfExists(marker);
+        }
+    }
+
+    @Test
     public void onlyAnAvailableDebUpdateShowsTheCommand() throws Exception {
         org.junit.Assume.assumeFalse(java.awt.GraphicsEnvironment.isHeadless());
         SwingUtilities.invokeAndWait(() -> {

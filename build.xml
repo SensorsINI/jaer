@@ -67,10 +67,10 @@ Releases
   macos-build-notarize    Mini only (Apple notarization). clean/jar + Intel+Apple Silicon DMGs.
                           No git tag. Needs signpath/ Developer ID + App Store Connect.
   azure-sign-ci           any box with gh: GitHub Actions Azure Authenticode (Windows).
-  release-linux           any box: clean/jar + Unix .sh (production compression). No tag.
+  release-linux           any box: clean/jar + Linux .deb (production compression). No tag.
   release                 REMOVED. Fails. Use the split targets above.
   create-draft-release    git tag VERSION.txt, push, GitHub draft (no install4jc)
-  upload-installers       existing GitHub Release: Mini Mac DMGs + Linux .sh (needs gh).
+  upload-installers       existing GitHub Release: Mini Mac DMGs + Linux .deb (needs gh).
                           Skips Windows .exe. Skips Mac .dmg unless this host is macOS.
                           Does not attach sample zip (ant upload-sample-data).
   upload-installers-clobber-windows
@@ -99,7 +99,7 @@ Releases
   install4j               generate-splash (VERSION.txt), then all-OS install4jc (needs dist/jAER.jar)
                           Local: compression 5 + --faster (no LZMA). Release stays 9+LZMA.
                           Override: -Djaer.install4j.compression=7 -Djaer.install4j.faster=false
-  install4j-linux         same as install4j, Unix .sh only
+  install4j-linux         same as install4j, Linux .deb only
   install4j-mac           same as install4j, macOS DMGs only (Intel + Apple Silicon)
   install4j-win           same as install4j, Windows .exe only
   generate-splash         VERSION.txt overlay on splash PNGs (1024/256 icons, 800 splash)
@@ -1108,7 +1108,7 @@ java.vendor=${java.vendor}
 
     <!-- Same local media path as install4j, one OS. Unset jaer.install4j.media.types = all media. -->
     <target name="-install4j-media-linux">
-        <property name="jaer.install4j.media.types" value="unixInstaller,linuxDeb"/>
+        <property name="jaer.install4j.media.types" value="linuxDeb"/>
     </target>
     <target name="-install4j-media-mac">
         <property name="jaer.install4j.media.types" value="macosFolder"/>
@@ -1129,11 +1129,11 @@ java.vendor=${java.vendor}
 
     <target name="install4j-linux"
             depends="-install4j-media-linux,-install4j-local-media-options,-require-dist-jar,-require-opencv-slim,generate-splash,-load-version,-sync-install4j-version,-maybe-pack-sample-data,-maybe-pack-sample-data-skip,-load-sample-data-size,-run-install4jc-with-license,-run-install4jc-without-license"
-            description="Like install4j, Unix .sh and Linux .deb (existing dist/jAER.jar; local compression 5).">
+            description="Like install4j, Linux .deb (existing dist/jAER.jar; local compression 5).">
         <antcall target="-prepare-linux-deb"/>
-        <echo message="${line.separator}install4j Unix media finished for ${jaer.version} (existing jar)."/>
-        <echo message="Output: currentInstallers/${jaer.version}/jAER_unix_*.sh and jAER_linux-amd64_*.deb"/>
-        <echo message="Did not clean or rebuild the jar. Production Unix: ant release-linux"/>
+        <echo message="${line.separator}install4j Linux media finished for ${jaer.version} (existing jar)."/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_linux-amd64_*.deb"/>
+        <echo message="Did not clean or rebuild the jar. Production Linux: ant release-linux"/>
     </target>
 
     <target name="install4j-mac"
@@ -1182,7 +1182,7 @@ java.vendor=${java.vendor}
             </and>
         </condition>
         <condition property="jaer.installer.file"
-                   value="${jaer.installers.dir}/jAER_unix_${jaer.version.underscores}.sh">
+                   value="${jaer.installers.dir}/jAER_linux-amd64_${jaer.version.underscores}.deb">
             <isset property="isLinux"/>
         </condition>
         <fail unless="jaer.installer.file"
@@ -1208,7 +1208,7 @@ Then re-run:        ant install
     </target>
 
     <target name="-run-local-installer-linux" if="isLinux">
-        <exec executable="sh" failonerror="true" dir="${basedir}">
+        <exec executable="xdg-open" failonerror="true" dir="${basedir}">
             <arg file="${jaer.installer.file}"/>
         </exec>
     </target>
@@ -1261,7 +1261,7 @@ Then re-run:        ant install
         <exec executable="bash" osfamily="unix" failonerror="true" searchpath="true" dir="${basedir}">
             <arg file="${basedir}/scripts/run-install4jc.sh"/>
             <arg value="--release=${jaer.version}"/>
-            <arg value="--media-types=unixInstaller,linuxDeb"/>
+            <arg value="--media-types=linuxDeb"/>
             <arg value="--faster" if:true="${jaer.install4j.faster}"/>
             <arg value="-D" if:set="zipMiB"/>
             <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
@@ -1272,7 +1272,7 @@ Then re-run:        ant install
         <exec executable="install4jc" osfamily="windows" failonerror="true" searchpath="true" dir="${basedir}">
             <arg value="--license=${jaer.install4j.license}"/>
             <arg value="--release=${jaer.version}"/>
-            <arg value="--media-types=unixInstaller,linuxDeb"/>
+            <arg value="--media-types=linuxDeb"/>
             <arg value="--faster" if:true="${jaer.install4j.faster}"/>
             <arg value="--disable-signing"/>
             <arg value="--disable-notarization"/>
@@ -1290,7 +1290,7 @@ Then re-run:        ant install
         <exec executable="bash" osfamily="unix" failonerror="true" searchpath="true" dir="${basedir}">
             <arg file="${basedir}/scripts/run-install4jc.sh"/>
             <arg value="--release=${jaer.version}"/>
-            <arg value="--media-types=unixInstaller,linuxDeb"/>
+            <arg value="--media-types=linuxDeb"/>
             <arg value="--faster" if:true="${jaer.install4j.faster}"/>
             <arg value="-D" if:set="zipMiB"/>
             <arg value="jaer.sampleDataZipMiB=${zipMiB}" if:set="zipMiB"/>
@@ -1300,7 +1300,7 @@ Then re-run:        ant install
         </exec>
         <exec executable="install4jc" osfamily="windows" failonerror="true" searchpath="true" dir="${basedir}">
             <arg value="--release=${jaer.version}"/>
-            <arg value="--media-types=unixInstaller,linuxDeb"/>
+            <arg value="--media-types=linuxDeb"/>
             <arg value="--faster" if:true="${jaer.install4j.faster}"/>
             <arg value="--disable-signing"/>
             <arg value="--disable-notarization"/>
@@ -1423,7 +1423,7 @@ Then re-run:        ant install
     </target>
 
     <target name="upload-installers" depends="checkos,-resolve-upload-tag"
-            description="Upload Mini Mac DMGs (macOS host only) + Linux .sh. Skips Windows exe. Needs existing GitHub Release.">
+            description="Upload Mini Mac DMGs (macOS host only) + Linux .deb. Skips Windows exe. Needs existing GitHub Release.">
         <echo message="Uploading installers for tag ${jaer.upload.tag.effective} (whatif=${jaer.upload.whatif}, clobberWindows=${jaer.upload.clobberWindows})."/>
         <echo message="Skips Windows exe and (off macOS) Mac DMGs. Sample zip: ant upload-sample-data."/>
         <exec executable="powershell.exe" osfamily="windows" searchpath="true"
@@ -1636,7 +1636,7 @@ and made it too easy to clobber Azure-signed Windows and Mini-notarized Mac GitH
 Use instead:
   Mac DMGs:     ant macos-build-notarize          (Mini only)
   Windows exe:  ant azure-sign-ci
-  Linux .sh:    ant release-linux
+  Linux .deb:    ant release-linux
   Git tag:      ant create-draft-release
   Upload Mac:   Mini: ant upload-installers
                 (skips Windows exe; skips Mac DMGs unless this host is macOS)
@@ -1652,10 +1652,10 @@ See docs/README-releasing-tagging.md
 
     <target name="release-linux"
             depends="-load-version,generate-splash,-sync-install4j-version,clean,jar,-run-install4jc-linux"
-            description="clean/jar + Unix .sh and Linux .deb (production compression). No git tag.">
+            description="clean/jar + Linux .deb (production compression). No git tag.">
         <antcall target="-prepare-linux-deb"/>
         <echo message="${line.separator}Linux install4j media finished for ${jaer.version}."/>
-        <echo message="Output: currentInstallers/${jaer.version}/jAER_unix_*.sh and jAER_linux-amd64_*.deb"/>
+        <echo message="Output: currentInstallers/${jaer.version}/jAER_linux-amd64_*.deb"/>
         <echo message="Did not git tag. GitHub assets need a tag: ant create-draft-release, then ant upload-installers"/>
         <echo message="See docs/README-releasing-tagging.md"/>
     </target>

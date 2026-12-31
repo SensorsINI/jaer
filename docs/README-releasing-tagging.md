@@ -40,10 +40,10 @@ Before enabling enrollment, store `JAER_APT_DISPATCH_TOKEN` in the existing `pub
 | Job | Runner | What | Details |
 |-----|--------|------|---------|
 | preflight | ubuntu | `VERSION.txt` matches the public version of the tag; [`release-notes/jaer-<public>-release-notes.md`](../release-notes/) exists | [release.yml](../.github/workflows/release.yml) |
-| linux | ubuntu-latest | unsigned `.sh` | [build-linux.yml](../.github/workflows/build-linux.yml) |
+| linux | ubuntu-latest | amd64 `.deb` and standalone x86_64 `.rpm` | [build-linux.yml](../.github/workflows/build-linux.yml) |
 | windows | windows-latest | Azure-signed `.exe` (publisher **Tobias Delbruck**) | [build-win-sign.yml](../.github/workflows/build-win-sign.yml), [Azure Artifact Signing](../packaging/azure-artifact-signing.md) |
 | macos | macos-latest | notarized Intel + Apple Silicon `.dmg` | [build-macos-notarize.yml](../.github/workflows/build-macos-notarize.yml), [macOS notarization](../packaging/macos-notarization.md) |
-| assemble | ubuntu | attaches four installers + copies `jaer-sample-data.zip`; **rc** → published **prerelease** (not Latest); **public** → **draft** | needs [sample-data-current](https://github.com/SensorsINI/jaer/releases/tag/sample-data-current) |
+| assemble | ubuntu | attaches five installers + copies `jaer-sample-data.zip`; **rc** → published **prerelease** (not Latest); **public** → **draft** | needs [sample-data-current](https://github.com/SensorsINI/jaer/releases/tag/sample-data-current) |
 | publish-release | ubuntu | writes `updates.xml` to `master`, then marks the draft public and Latest | skipped on `-rc`; waits for a required reviewer on environment [publish-release](https://github.com/SensorsINI/jaer/settings/environments/publish-release) |
 | landing-page | ubuntu | queues [Deploy landing page](https://github.com/SensorsINI/jaer/actions/workflows/pages.yml) on `master` (rebakes `latest.json` for [jaerproject.org](https://jaerproject.org)) | after assemble on **rc**; after Approve on **public**. Needed because `GITHUB_TOKEN` does not fire Pages’ `release: published` |
 
@@ -70,7 +70,7 @@ Work on `master`. `VERSION.txt` is the **public** number (`3.5.2`), never `3.5.2
    git push origin 3.5.2-rc.0
    ```
 
-5. **Watch** [Release](https://github.com/SensorsINI/jaer/actions/workflows/release.yml) until assemble is green (~10 min). Assets land on [the prerelease](https://github.com/SensorsINI/jaer/releases/tag/3.5.2-rc.0): `jAER_windows-x64_3_5_2.exe`, `jAER_macos_3_5_2.dmg`, `jAER_macos_aarch64_3_5_2.dmg`, `jAER_unix_3_5_2.sh`, `jaer-sample-data.zip`. **Refresh jaerproject.org** then queues [Deploy landing page](https://github.com/SensorsINI/jaer/actions/workflows/pages.yml); **Download Prerelease** should show this rc.
+5. **Watch** [Release](https://github.com/SensorsINI/jaer/actions/workflows/release.yml) until assemble is green (~10 min). Assets land on [the prerelease](https://github.com/SensorsINI/jaer/releases/tag/3.5.2-rc.0): `jAER_windows-x64_3_5_2.exe`, `jAER_macos_3_5_2.dmg`, `jAER_macos_aarch64_3_5_2.dmg`, `jAER_linux-amd64_3_5_2.deb`, `jaer-3.5.2-1.x86_64.rpm`, `jaer-sample-data.zip`. **Refresh jaerproject.org** then queues [Deploy landing page](https://github.com/SensorsINI/jaer/actions/workflows/pages.yml); **Download Prerelease** should show this rc.
 6. **Test** those installers (GitHub prerelease or jaerproject.org). Latest and in-app update stay on the previous public release until step 9.
 7. **Bugs** — fix on `master`, then a **new** tag `3.5.2-rc.1` (never move `3.5.2-rc.0`). Repeat 4–6.
 8. **Promote** the winning SHA (same commit as the rc you keep):
@@ -89,7 +89,7 @@ Work on `master`. `VERSION.txt` is the **public** number (`3.5.2`), never `3.5.2
 
 ## Installer checksum in the release notes
 
-Starting with 3.10.1, keep `{{JAER_SH_SHA256}}` in the Linux shell installer row and use stable download links in the source Markdown. The Release workflow hashes the final `.sh` in `dist` before creating or updating the release. RCs use the same template with download links pointing to the RC tag.
+Starting with 3.10.1, keep `{{JAER_DEB_SHA256}}` in the Debian installer row and use stable download links in the source Markdown. The Release workflow hashes the final `.deb` in `dist` before creating or updating the release. RCs use the same template with download links pointing to the RC tag.
 
 After the assets are uploaded, `ant upload-release-notes` takes the SHA-256 from the exact uploaded asset for that tag. If GitHub omits the digest, the renderer downloads that asset to temporary storage and hashes it. Missing or ambiguous assets and malformed digests stop the body update. Editing the template and re-uploading notes keeps the placeholder in the source. Override the default tag from VERSION.txt with `-Djaer.upload.tag=3.10.1` or an RC tag. Use GitHub CLI and Python 3.8+ (`py` on Windows, `python3` on Unix, or `-Djaer.notes.python=...`).
 

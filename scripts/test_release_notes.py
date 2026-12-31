@@ -12,9 +12,9 @@ from unittest.mock import patch
 renderer = runpy.run_path(str(Path(__file__).with_name("render-release-notes.py")))
 render = renderer["render"]
 TOKEN = renderer["TOKEN"]
-NAME = "jAER_unix_3_10_1.sh"
+NAME = "jAER_linux-amd64_3_10_1.deb"
 NOTES = f"[{NAME}](https://github.com/SensorsINI/jaer/releases/download/3.10.1/{NAME}) | {TOKEN}"
-DATA = b"#!/bin/sh\nexit 0\n"
+DATA = b"test package"
 SHA = hashlib.sha256(DATA).hexdigest()
 ASSET = {"name": NAME, "state": "uploaded", "digest": "sha256:" + SHA}
 
@@ -23,7 +23,7 @@ class ReleaseNotesTests(unittest.TestCase):
     def test_build_hashes_exact_installer_and_updates_rc_links(self):
         with tempfile.TemporaryDirectory() as temp:
             dist = Path(temp)
-            (dist / "other.sh").write_bytes(b"other")
+            (dist / "other.deb").write_bytes(b"other")
             with self.assertRaises(FileNotFoundError):
                 render(NOTES, "3.10.1", dist)
             (dist / NAME).write_bytes(DATA)
@@ -34,7 +34,7 @@ class ReleaseNotesTests(unittest.TestCase):
 
     @patch("subprocess.check_output")
     def test_ant_reads_only_matching_uploaded_asset(self, view):
-        view.return_value = json.dumps({"assets": [dict(ASSET, name="other.sh"), ASSET]})
+        view.return_value = json.dumps({"assets": [dict(ASSET, name="other.deb"), ASSET]})
         self.assertEqual(render(NOTES, "3.10.1"), NOTES.replace(TOKEN, SHA))
         view.assert_called_once_with(["gh", "release", "view", "3.10.1", "--json", "assets"])
 

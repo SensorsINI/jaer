@@ -120,10 +120,10 @@ jobs:
           exe="jAER_windows-x64_${us}.exe"
           intel="jAER_macos_${us}.dmg"
           arm="jAER_macos_aarch64_${us}.dmg"
-          unix="jAER_unix_${us}.sh"
+          rpm="jaer-${v}-1.x86_64.rpm"
           deb="jAER_linux-amd64_${us}.deb"
           missing=0
-          for f in "$exe" "$intel" "$arm" "$unix" "$deb"; do
+          for f in "$exe" "$intel" "$arm" "$rpm" "$deb"; do
             if [[ ! -f "$dir/$f" ]]; then
               echo "missing $dir/$f" >&2
               missing=1
@@ -135,7 +135,7 @@ jobs:
           echo "exe=$exe" >> "$GITHUB_OUTPUT"
           echo "intel=$intel" >> "$GITHUB_OUTPUT"
           echo "arm=$arm" >> "$GITHUB_OUTPUT"
-          echo "unix=$unix" >> "$GITHUB_OUTPUT"
+          echo "rpm=$rpm" >> "$GITHUB_OUTPUT"
           echo "deb=$deb" >> "$GITHUB_OUTPUT"
           echo "deb_sha256=$(sha256sum "$dir/$deb" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
@@ -165,7 +165,7 @@ jobs:
             "dist/${{ steps.files.outputs.exe }}"
             "dist/${{ steps.files.outputs.intel }}"
             "dist/${{ steps.files.outputs.arm }}"
-            "dist/${{ steps.files.outputs.unix }}"
+            "dist/${{ steps.files.outputs.rpm }}"
             "dist/${{ steps.files.outputs.deb }}"
             dist/jaer-sample-data.zip
           )

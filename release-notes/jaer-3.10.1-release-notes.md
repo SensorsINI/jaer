@@ -7,8 +7,8 @@
 | **Windows** 10 / 11 | x64 | [jAER_windows-x64_3_10_1.exe](https://github.com/SensorsINI/jaer/releases/download/3.10.1/jAER_windows-x64_3_10_1.exe) | Microsoft Azure Artifact Signing (Authenticode) |
 | **macOS** | Apple Silicon | [jAER_macos_aarch64_3_10_1.dmg](https://github.com/SensorsINI/jaer/releases/download/3.10.1/jAER_macos_aarch64_3_10_1.dmg) | Apple Developer ID, notarized |
 | **macOS** | Intel | [jAER_macos_3_10_1.dmg](https://github.com/SensorsINI/jaer/releases/download/3.10.1/jAER_macos_3_10_1.dmg) | Apple Developer ID, notarized |
-| Linux | x64 | [jAER_unix_3_10_1.sh](https://github.com/SensorsINI/jaer/releases/download/3.10.1/jAER_unix_3_10_1.sh) | Unsigned · SHA-256<br>`{{JAER_SH_SHA256}}` |
-| **Debian** / **Ubuntu** | amd64 | [jAER_linux-amd64_3_10_1.deb](https://github.com/SensorsINI/jaer/releases/download/3.10.1/jAER_linux-amd64_3_10_1.deb) | HTTPS download. APT verifies OpenPGP signatures on update metadata. |
+| **Debian** / **Ubuntu** | amd64 | [jAER_linux-amd64_3_10_1.deb](https://github.com/SensorsINI/jaer/releases/download/3.10.1/jAER_linux-amd64_3_10_1.deb) | HTTPS download · SHA-256<br>`{{JAER_DEB_SHA256}}` |
+| **Fedora** (testing) | x86_64 | [jaer-3.10.1-1.x86_64.rpm](https://github.com/SensorsINI/jaer/releases/download/3.10.1/jaer-3.10.1-1.x86_64.rpm) | Unsigned standalone RPM · manual updates |
 | Any OS | Sample data (~995 MB) | [jaer-sample-data.zip](https://github.com/SensorsINI/jaer/releases/download/3.10.1/jaer-sample-data.zip) ([README](https://github.com/SensorsINI/jaer/blob/master/jaerSampleData/README.md)) | |
 
 Each installer includes [Eclipse Temurin](https://adoptium.net/) JDK 25. You do not need to install Java separately. See the **[Install Guide](https://jaerproject.org/install/)** for setup and removal.
@@ -19,7 +19,11 @@ On **Debian** and **Ubuntu**, install the **3.10.1 stable .deb** once, even if y
 
 jAER checks for updates automatically. You can also choose **Help → Check for updates**. Choose **Update with APT** to check the available package. Save your work before **Quit and install**. Your desktop may ask for administrator approval. When the update finishes, choose **Launch jAER**. **Copy APT command** remains available for terminal users.
 
-The Linux **.sh** installer keeps jAER’s built-in updater. To check the download, compare `sha256sum jAER_unix_3_10_1.sh` with the SHA-256 above.
+On **Fedora Workstation**, download the RPM and run `sudo dnf install ./jaer-3.10.1-1.x86_64.rpm` from the download folder. Repeat with each new RPM. This test package adds no repository. The standalone Linux `.sh` installer has been retired.
+
+See the [Linux guide](https://jaerproject.org/install/#linux) for APT verification and opt-out. The initial download uses HTTPS. APT checks signed metadata for future updates. Only stable Debian builds enroll.
+
+**Personal files on all platforms.** First Load opens the factory presets. Save As starts in your own `jAER/deviceSettings` or `jAER/filterSettings` folder under your home directory. Use the Factory and My shortcuts in each window’s File menu to switch folders. New recordings default to `jAER/recordings`. Back up any files in an older installation before removing it.
 
 ## New features
 
