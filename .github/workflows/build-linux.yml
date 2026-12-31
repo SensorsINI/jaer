@@ -45,6 +45,27 @@ jobs:
       - name: Check Ant
         run: ant -version
 
+      - name: Cache Ivy bootstrap JAR
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ivy/ivy.jar
+          key: ivy-bootstrap-2.5.2-98428d54
+
+      - name: Verify or download Ivy with backoff
+        run: |
+          set -euo pipefail
+          grep -Fq 'name="ivy.install.version" value="2.5.2"' build.xml || {
+            echo 'Update the pinned Ivy version, cache key and digest in build-linux.yml' >&2
+            exit 1
+          }
+          digest=98428d545ea63cd9a0aaf255caf42cb8cb64fe430dbb5e709aed536d4daeed04
+          if [[ ! -f ivy/ivy.jar ]]; then
+            mkdir -p ivy
+            curl -fsSL --retry 5 --retry-max-time 180 --connect-timeout 15 --max-time 60 \
+              https://repo.maven.apache.org/maven2/org/apache/ivy/ivy/2.5.2/ivy-2.5.2.jar -o ivy/ivy.jar
+          fi
+          echo "$digest  ivy/ivy.jar" | sha256sum --check -
+
       - name: Set up install4j
         uses: luangong/setup-install4j@v1
         with:
@@ -128,7 +149,6 @@ jobs:
 
       - name: Locate Unix installer
         id: locate
-        if: always()
         run: |
           set -euo pipefail
           v='${{ steps.version.outputs.version }}'
