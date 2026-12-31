@@ -1,4 +1,6 @@
-**jAER 3.10.1** follows **[3.10.0](https://github.com/SensorsINI/jaer/releases/tag/3.10.0)**. jAER can now remember whether to optimize slow **AEDAT-4** recordings for playback. On Linux, the `.deb` can switch your dock and `jaer` command to the new installation. **[pyjaer](https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md)** can reconnect when you restart jAER while a plot is open.
+**jAER 3.10.1** brings system-managed updates to **Debian and Ubuntu**. Install the new `.deb` once to get future releases through jAER’s signed APT repository. In GNOME Software, you can now find jAER by name, open it and uninstall it.
+
+If you used the old `.sh` installer, the new package can [switch your GNOME dock shortcut and `jaer` command](#linux-migration). **Fedora** users can try the new `.rpm` with manual updates. See [3.10.0](https://github.com/SensorsINI/jaer/releases/tag/3.10.0) for the previous release.
 
 ## Download
 
@@ -34,11 +36,13 @@ The first time you load bias settings or import filter preferences, jAER opens t
 
 Use **File → Factory bias settings** or **File → My bias settings** to switch folders. The filter window has the same shortcuts for filters. New recordings default to `jAER/recordings` under your home folder. Back up any personal files in an older installation before removing it.
 
-## New features
+<h3 id="linux-migration">Switch from the Linux .sh installer to the .deb</h3>
 
-1. [Remember my choice for slow AEDAT-4 files](#slow-lz4)
-2. [Switch from the Linux .sh installer to the .deb](#linux-migration)
-3. [Control shared memory for one Python session](#pyjaer)
+Quit jAER before installing the `.deb`. On Ubuntu, the installer now switches your old jAER menu entry and GNOME dock pin to the Debian version. If a shortcut still launches the old copy, start `/usr/bin/jaer` once. If the terminal command still opens the old version, run `jaer-migrate --gui` and choose **Switch terminal command**. This requires administrator approval. Your recordings and preferences stay in place. Run `jaer-migrate --rollback` before removing the Debian package to restore the old shortcuts.
+
+## Also in this release
+
+The [software comparison](https://github.com/SensorsINI/jaer/blob/master/docs/event-sensor-software-comparison-table.md) updates the synchronized recording and Python support rows. [jaerproject.org](https://jaerproject.org/) now counts stable download clicks with Google Analytics. For maintainers, [new Ant targets](https://github.com/SensorsINI/jaer/blob/master/docs/README-releasing-tagging.md#package-managers) prepare WinGet and Homebrew updates from the published installers.
 
 <h3 id="slow-lz4">Remember my choice for slow AEDAT-4 files</h3>
 
@@ -50,22 +54,14 @@ To change your mind, open **File → Preferences → Convert slow LZ4 files** an
 
 <img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.10.1/convert-aedat4-ask-prefs.png" alt="File preferences with Ask selected for slow LZ4 files." width="580" />
 
-<h3 id="linux-migration">Switch from the Linux .sh installer to the .deb</h3>
-
-Quit jAER before installing the `.deb`. On Ubuntu, the installer now switches your old jAER menu entry and GNOME dock pin to the Debian version. If a shortcut still launches the old copy, start `/usr/bin/jaer` once. If the terminal command still opens the old version, run `jaer-migrate --gui` and choose **Switch terminal command**. This requires administrator approval. Your recordings and preferences stay in place. Run `jaer-migrate --rollback` before removing the Debian package to restore the old shortcuts.
-
 <h3 id="pyjaer">Control shared memory for one Python session</h3>
 
 Reading events or frames in **pyjaer** now enables DNN shared memory for that session without changing your saved jAER preferences. Call `jaer.close()` to restore the previous settings. The remote command `sharedmemory status` reports the active output mode, DAVIS frame output and connected clients. ([ecef49ae3](https://github.com/SensorsINI/jaer/commit/ecef49ae3))
 
 Python users can install the matching client with `uv pip install pyjaer==3.10.1` once it is available on [PyPI](https://pypi.org/project/pyjaer/).
 
-## Fixes
+### Fixes
 
-- Restart jAER with remote control enabled and a running **pyjaer** plot can find the new local viewer and resume reading events or frames.
+- If you restart jAER with remote control enabled, a running [pyjaer](https://github.com/SensorsINI/jaer/blob/master/pyjaer/README.md) plot can reconnect and resume reading events or frames.
 - Closing a Matplotlib window stops the live plot example and restores the shared-memory settings. While playback is idle, waiting for a frame no longer opens a new TCP connection on every poll. ([ecef49ae3](https://github.com/SensorsINI/jaer/commit/ecef49ae3))
 - The remote-control log groups repeated commands of the same type for 15 seconds and reports how many it skipped logging. ([6aabf34cb](https://github.com/SensorsINI/jaer/commit/6aabf34cb))
-
-## Also in this release
-
-The [software comparison](https://github.com/SensorsINI/jaer/blob/master/docs/event-sensor-software-comparison-table.md) updates the synchronized recording and Python support rows. [jaerproject.org](https://jaerproject.org/) now counts stable download clicks with Google Analytics. For maintainers, [new Ant targets](https://github.com/SensorsINI/jaer/blob/master/docs/README-releasing-tagging.md#package-managers) prepare WinGet and Homebrew updates from the published installers.
