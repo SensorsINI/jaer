@@ -1,0 +1,20 @@
+name: Verify APT dispatch credential
+on:
+  push:
+    branches: [apt-dispatch-check-20261231]
+permissions: {}
+jobs:
+  check-dispatch:
+    if: github.repository == 'SensorsINI/jaer' && github.ref == 'refs/heads/apt-dispatch-check-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: publish-release
+    steps:
+      - name: Dispatch only the disposable publisher pilot
+        env:
+          GH_TOKEN: ${{ secrets.JAER_APT_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          gh api --method POST repos/SensorsINI/jaer-apt/actions/workflows/pilot.yml/dispatches \
+            -f ref=main -F return_run_details=true --jq '.html_url' | tee -a "$GITHUB_STEP_SUMMARY"
