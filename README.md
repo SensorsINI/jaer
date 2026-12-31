@@ -5,7 +5,7 @@
 **Download and Permanent link:** [jaerproject.org](https://jaerproject.org) (platform installers). jAER [user forum](https://groups.google.com/g/jaer-users). Please [give anonymous feedback and feature requests](https://docs.google.com/forms/d/e/1FAIpQLSe1YZNLg1gN7n82YnSK3ilgSV-YBkcaKEunx5woUJ7inE9cvw/viewform).
 
 **News:** 
- * **Current development (Dec 2026):** Focuses on extending new [`pyjaer`](pyjaer/README.md) to support ML research. Evennt camera [software](docs/event-sensor-software-comparison-table.md) and [camera](docs/event-camera-comparison-table.md) comparisons are added in latest releases.
+ * **Current development (Dec 2026):** Extending new [`pyjaer`](pyjaer/README.md) to support ML research. Event camera [software](docs/event-sensor-software-comparison-table.md) and [camera](docs/event-camera-comparison-table.md) comparisonss. Migrating linux install from .sh to .deb with proper linux package management and update.
  * **Do you have a device that is not supported by jAER?** See [Adding devices](docs/README-adding-devices.md).
  * **[Give Anonymous Feedback](https://docs.google.com/forms/d/e/1FAIpQLSe1YZNLg1gN7n82YnSK3ilgSV-YBkcaKEunx5woUJ7inE9cvw/viewform?usp=header)** for desired features and fixes
 
