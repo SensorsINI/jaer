@@ -29,7 +29,9 @@ install -Dm755 "$here/jaer-update.py" usr/lib/jaer/update
 # postinst because older versions remove that file during postrm upgrade.
 printf 'deb\n' > opt/jAER/.jaer-packaged-install
 grep -qx 'Exec=/opt/jAER/jaer %U' DEBIAN/postinst
+grep -Fxq 'Icon=/opt/jAER/SplashScreen.png' DEBIAN/postinst
 sed -i -e 's|^Exec=/opt/jAER/jaer %U$|Exec=/usr/bin/jaer %U|' \
+       -e 's|^Icon=/opt/jAER/SplashScreen\.png$|Icon=org.jaerproject.jaer|' \
        -e 's|Command:          /opt/jAER/jaer|Command:          /usr/bin/jaer|' \
        -e '/^printf .*\.jaer-packaged-install$/d' DEBIAN/postinst
 grep -qx 'Exec=/usr/bin/jaer %U' DEBIAN/postinst

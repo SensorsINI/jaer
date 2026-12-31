@@ -10,6 +10,12 @@
     <p>You can explore recorded data without connecting a camera. A Java runtime is included. Grab sample data from Help → Sample data in jAER.</p>
   </description>
   <launchable type="desktop-id">jaer.desktop</launchable>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Playing back a DAVIS240C recording of the Hotel dei Pini bar in jAER</caption>
+      <image type="source" width="837" height="713">https://raw.githubusercontent.com/SensorsINI/jaer/f765819acaf9cb0a24c3c57a374951fc44b26168/images/HotelBarDavis.png</image>
+    </screenshot>
+  </screenshots>
   <url type="homepage">https://jaerproject.org/</url>
   <url type="bugtracker">https://github.com/SensorsINI/jaer/issues</url>
   <url type="vcs-browser">https://github.com/SensorsINI/jaer</url>

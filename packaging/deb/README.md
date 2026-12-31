@@ -38,6 +38,7 @@ jaer-migrate --rollback
 Linux `ant release-linux` and `ant install4j-linux` run `prepare.sh` on install4j Debian media 45 before optional APT enrollment. For a raw install4j export run `bash packaging/deb/prepare.sh path/to/installer.deb` once on Linux before generating checksums. Do not redistribute modified historical release assets. The executable, migration tool, root helper and marker are dpkg-owned. The postinstall script creates the desktop entry. No GUI runs from dpkg. The pre-install check refuses a conflicting /opt/jAER tree and unmanaged command files. Review and back up any conflict before moving it aside.
 
 ```sh
+python3 -B packaging/deb/test_metadata.py
 python3 -B packaging/deb/test_migration.py
 JAER_TEST_GTK=1 xvfb-run -a /usr/bin/python3 -B packaging/deb/test_migration.py
 ```

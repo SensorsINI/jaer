@@ -26,3 +26,22 @@ EOF
 mv DEBIAN/control.new DEBIAN/control
 install -Dm644 "$here/../../COPYING" usr/share/doc/jaer/copyright
 install -Dm644 "$here/org.jaerproject.jaer.metainfo.xml" usr/share/metainfo/org.jaerproject.jaer.metainfo.xml
+install -Dm644 "$here/../../website/splash-thumb.png" usr/share/icons/hicolor/128x128/apps/org.jaerproject.jaer.png
+
+# GNOME Software searches catalogs. A local .deb has no distribution
+# catalog entry linking its MetaInfo ID to the PackageKit package name.
+python3 - <<'PY'
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+component = ET.parse("usr/share/metainfo/org.jaerproject.jaer.metainfo.xml").getroot()
+catalog = ET.Element("components", version="0.16", origin="jaer")
+catalog.append(component)
+ET.SubElement(component, "pkgname").text = "jaer"
+ET.SubElement(component, "icon", type="stock").text = component.findtext("id")
+ET.SubElement(ET.SubElement(component, "categories"), "category").text = "Science"
+out = Path("usr/share/swcatalog/xml/org.jaerproject.jaer.xml")
+out.parent.mkdir(parents=True, exist_ok=True)
+ET.indent(catalog)
+ET.ElementTree(catalog).write(out, encoding="utf-8", xml_declaration=True)
+PY
