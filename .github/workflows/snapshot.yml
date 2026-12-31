@@ -24,7 +24,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  quiet-period:
+    if: github.event_name == 'push'
+    # GitHub waits before assigning a runner. A single hosted job cannot sleep for 8h.
+    # Settings → Environments → snapshot-quiet-period → Wait timer = 480 minutes.
+    environment:
+      name: snapshot-quiet-period
+      deployment: false
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Check the eight-hour timer before starting installer builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUIET_MINUTES: 480
+        run: |
+          set -euo pipefail
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          if (( $(date -u +%s) - $(date -ud "$created" +%s) < QUIET_MINUTES * 60 )); then
+            echo "::error::Check the snapshot-quiet-period environment wait timer (expected $QUIET_MINUTES minutes)."
+            exit 1
+          fi
+
   debounce:
+    needs: quiet-period
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.quiet-period.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,10 +61,6 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-
-      - name: Wait for a quiet period
-        if: github.event_name != 'workflow_dispatch'
-        run: sleep 1200
 
       - name: Decide whether to build
         id: decide

@@ -172,7 +172,9 @@ Token storage, TestPyPI, and dry-run details: [`pyjaer/README-pyjaer-pypi.md`](.
 
 ## Snapshot (moving tester build)
 
-Pushing code to `master` queues [Snapshot](https://github.com/SensorsINI/jaer/actions/workflows/snapshot.yml). After a 20 minute quiet period it rebuilds the signed installers, including `jAER_linux-amd64_*.deb`, if `master` moved since the last snapshot. The lightweight tag **`snapshot`** is force-moved. Upload uses `--clobber` for identical filenames, then deletes any other installer still attached to that Release. It is never Latest and does not write `updates.xml`. Help → Check for updates stays on Stable.
+Pushing code to `master` queues [Snapshot](https://github.com/SensorsINI/jaer/actions/workflows/snapshot.yml). Each qualifying push cancels the previous run and restarts an **eight-hour quiet period**. GitHub waits before assigning a runner. Keep the `snapshot-quiet-period` environment wait timer and the workflow's `QUIET_MINUTES` at 480. Manual runs bypass the wait and retain the check for an already-built commit.
+
+After the wait, Snapshot rebuilds the signed installers, including `jAER_linux-amd64_*.deb`, if `master` moved since the last snapshot. The lightweight tag **`snapshot`** is force-moved. Upload uses `--clobber` for identical filenames, then deletes any other installer still attached to that Release. It is never Latest and does not write `updates.xml`. Help → Check for updates stays on Stable.
 
 Doc-only and `website/` pushes do not start a snapshot. Manual run: **Actions → Snapshot → Run workflow**. jaerproject.org shows **Download Snapshot** (short SHA + date) when that Release is ahead of Latest.
 
