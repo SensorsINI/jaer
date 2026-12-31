@@ -8,10 +8,22 @@ From the next public jAER after 3.9.0, the PyPI version matches the jAER install
 |------|--------|
 | 3.9.0 | `0.1.0` |
 | 3.10.0 | `3.10.0` |
+| 3.10.1 | `3.10.1` |
 
 `0.1.0` remains the live client for the public jAER **3.9.0** installer. That jAER accepts `sharedmemory on EventWindows` and `EventCountFrames`, and it has `events()` / `frames()`. Keep `0.1.0` on PyPI.
 
 `3.10.0` needs jAER **3.10.0**: that build adds APS shared memory, `seq` tracking, `sharedmemory aps`, `sharedmemory window`, and the `EventPackets` / `EventFrames` names. It sends those new names, which 3.9.0 rejects. `pyjaer.reader` does not start jAER, so disk reads do not need that newer installer.
+
+## [3.10.1]
+
+Matches jAER 3.10.1.
+
+### Changed
+
+- With jAER 3.10.1, reading events or frames enables shared memory for the current session. `JaerRemote.close()` restores the previous settings. The client checks for `sharedmemory status` before using session commands.
+- After a timeout, the client can reconnect to a restarted local jAER viewer and resume reading events and frames.
+- Waiting for a new frame now polls the shared file without repeatedly opening TCP connections.
+- Closing a live example’s Matplotlib window stops the plot and restores the shared-memory settings.
 
 ## [3.10.0]
 
@@ -19,10 +31,6 @@ Matches jAER 3.10.0.
 
 ### Added
 
-- `sharedmemory status` reports DNN mmap state. `sharedmemory on|off|aps … session` changes this run without writing preferences. `JaerRemote.close()` restores the mmap state from before the first pyjaer enable.
-- After a mmap timeout, pyjaer asks the current viewer for `sharedmemory status`. If that process is gone, the same session discovers a new local jAER and enables mmap again.
-- Waiting for a new mmap slot polls the file. A new TCP connection on every wait made jAER log a client connect and grow the client count while no recording was playing.
-- The live plot examples stop when the Matplotlib window is closed, then restore mmap.
 - `event_frame()`, `event_window()`, and `aps_frame()` wait for a new mmap slot, track `seq`, and raise `TimeoutError` when nothing newer arrives. `first="oldest"` takes the oldest slot already in the file.
 - DAVIS APS grayscale frames on their own mmap and TCP port (`publishAps` / `sharedmemory aps on`). `aps_frame()` returns `pixels` (uint16), `image` (uint8), and `timestamp_us`.
 - `ApsFrame` and `EventWindow` report a shared `source_id` for each recording open. Older publishers report `0`.

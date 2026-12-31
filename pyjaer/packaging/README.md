@@ -2,7 +2,7 @@
 
 `pyjaer` is the lightweight companion to [jAER](https://jaerproject.org). It launches jAER, sends its remote-control commands, and reads the events jAER publishes as NumPy arrays. For offline training, `pyjaer.reader` opens an `.aedat4` recording, including jAER LBEV event bins.
 
-jAER stays a desktop app. This package does not include jAER and does not import PyTorch. Install jAER **3.9.0** or newer first ([install guide](https://jaerproject.org/install/)). Python 3.11 or newer. The live client depends on NumPy. Compressed recordings need `pyjaer[reader]`.
+jAER stays a desktop app. This package does not include jAER and does not import PyTorch. For live use, install the matching [jAER **3.10.1** desktop application](https://jaerproject.org/install/). Offline reads work without jAER. Python 3.11 or newer. The live client depends on NumPy. Compressed recordings need `pyjaer[reader]`.
 
 ## Install
 
