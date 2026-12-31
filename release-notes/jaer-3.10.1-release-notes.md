@@ -17,7 +17,7 @@ On **Windows**, use `winget install SensorsINI.jAER`. On **macOS**, use `brew in
 
 On **Debian** and **Ubuntu**, install the **3.10.1 stable .deb** once, even if you already have an older `.deb`. The installer automatically adds [jAER](https://apt.jaerproject.org/) to your system’s software sources so you can get future versions through APT without downloading another installer.
 
-jAER checks for updates automatically. You can also choose **Help → Check for updates**. When jAER finds a newer version, choose **Copy APT command** and paste `sudo apt update && sudo apt install --only-upgrade jaer` into a terminal. Close jAER, then press Enter. On **Ubuntu**, you can also install the update through **Software Updater**.
+jAER checks for updates automatically. You can also choose **Help → Check for updates**. Choose **Update with APT** to check the available package. Save your work before **Quit and install**. Your desktop may ask for administrator approval. When the update finishes, choose **Launch jAER**. **Copy APT command** remains available for terminal users.
 
 The Linux **.sh** installer keeps jAER’s built-in updater. To check the download, compare `sha256sum jAER_unix_3_10_1.sh` with the SHA-256 above.
 

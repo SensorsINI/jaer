@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y apt-utils
+      - run: sudo apt-get update && sudo apt-get install -y apt-utils python3-gi gir1.2-packagekitglib-1.0
       - run: bash packaging/apt/test-signing.sh --install-test
       - run: python3 packaging/deb/test_migration.py
+      - run: /usr/bin/python3 packaging/deb/test_update.py

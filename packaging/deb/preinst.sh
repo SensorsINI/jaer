@@ -27,7 +27,7 @@ if [ -e "$dir" ]; then
         done
     fi
 fi
-for file in /usr/bin/jaer /usr/bin/jaer-migrate /usr/lib/jaer/legacy-link; do
+for file in /usr/bin/jaer /usr/bin/jaer-migrate /usr/lib/jaer/legacy-link /usr/lib/jaer/update; do
     if [ -e "$root$file" ] || [ -L "$root$file" ]; then
         [ "$1" = upgrade ] && dpkg-query --admindir="$root/var/lib/dpkg" -L jaer | grep -Fxq "$file" || stop "$file"
     fi

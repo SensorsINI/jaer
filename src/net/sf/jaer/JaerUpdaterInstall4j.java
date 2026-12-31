@@ -56,7 +56,7 @@ public class JaerUpdaterInstall4j {
     /** Marker file in the installation directory written by brew/winget/deb packaging. */
     public static final String PACKAGE_MANAGER_MARKER = ".jaer-packaged-install";
     public static final String RELEASES_URL = "https://github.com/SensorsINI/jaer/releases";
-    // Display/copy only. APT handles authentication and the upgrade in the user's terminal.
+    // Manual fallback only. The graphical path uses the desktop's PackageKit service.
     static final String APT_UPDATE_COMMAND = "sudo apt update && sudo apt install --only-upgrade jaer";
 
     public enum CheckFreq {
@@ -172,13 +172,14 @@ public class JaerUpdaterInstall4j {
     private UpdateCheckResult fetchUpdateCheckResult(String currentVersion) throws IOException, UserCanceledException {
         log.info("Fetching update descriptor " + INSTALL4J_UPDATES_URL);
         UpdateDescriptor updateDescriptor = UpdateChecker.getUpdateDescriptor(INSTALL4J_UPDATES_URL, ApplicationDisplayMode.GUI);
-        // Debian media 45 has no downloader entry. Media 37 reports the same
-        // stable release version, but its Unix installer must never run here.
+        // Only read version metadata. Older descriptors only have Unix media 37.
         UpdateMethod method = updateMethod();
         if (method == UpdateMethod.APT) {
-            for (UpdateDescriptorEntry entry : updateDescriptor.getEntries()) {
-                if ("37".equals(entry.getTargetMediaFileId())) {
-                    return linuxPackageResult(currentVersion, entry.getNewVersion());
+            for (String id : new String[]{"45", "37"}) {
+                for (UpdateDescriptorEntry entry : updateDescriptor.getEntries()) {
+                    if (id.equals(entry.getTargetMediaFileId())) {
+                        return linuxPackageResult(currentVersion, entry.getNewVersion());
+                    }
                 }
             }
             throw new IOException("No Linux release version in the update descriptor");
@@ -301,8 +302,9 @@ public class JaerUpdaterInstall4j {
 
     private static String packageUpdateInstructions(UpdateMethod method) {
         if (method == UpdateMethod.APT) {
-            return "With the jAER APT repository enabled, paste the command below<br>"
-                    + "into a terminal. Close jAER, then press Enter to upgrade <b>jaer</b>.<p>"
+            return "With the jAER APT repository enabled, choose <b>Update with APT</b>.<br>"
+                    + "Your desktop may ask for administrator approval. You can also<br>"
+                    + "close jAER and run the command below in a terminal.<p>"
                     + "If APT cannot offer the update, install the latest "
                     + "<a href=\"" + RELEASES_URL + "/latest\">Linux .deb</a>.";
         }

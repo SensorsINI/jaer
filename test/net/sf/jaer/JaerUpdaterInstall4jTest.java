@@ -88,6 +88,7 @@ public class JaerUpdaterInstall4jTest {
                     try {
                         boolean offersApt = available && method == UpdateMethod.APT;
                         assertEquals(offersApt, hasButton(dialog, "Copy APT command"));
+                        assertEquals(offersApt, hasButton(dialog, "Update with APT"));
                         assertEquals(available && method == UpdateMethod.INSTALL4J,
                                 hasButton(dialog, "Download and install"));
                     } finally {

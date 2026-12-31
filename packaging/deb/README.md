@@ -4,7 +4,11 @@ Use the amd64 .deb from [jAER releases](https://github.com/SensorsINI/jaer/relea
 
 ## Updating a .deb installation
 
-**Help → Check for updates**, the About dialog and scheduled checks compare the installed version with the latest stable release in `updates.xml`. A newer release can appear there before the APT repository publishes it. On a .deb install, **Copy APT command** copies the following line. Paste it in a terminal, close jAER, then press Enter.
+**Help → Check for updates**, the About dialog and scheduled checks compare the installed version with the latest stable release in `updates.xml`. New descriptors include Debian media 45. Older descriptors use Unix media 37 for the version only.
+
+Choose **Update with APT** to refresh the package lists and check for an available jAER upgrade. A GitHub release may appear before its APT package. If no upgrade is available, jAER stays open. Save your work before **Quit and install**. The desktop helper waits for jAER to exit, asks PackageKit to install the trusted amd64 jAER update, then offers to launch jAER. The system handles authentication and any required dependencies. jAER never collects passwords.
+
+For a terminal fallback, **Copy APT command** copies the following line. Paste it in a terminal, close jAER, then press Enter.
 
 ```sh
 sudo apt update && sudo apt install --only-upgrade jaer

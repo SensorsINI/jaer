@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Write repo-root-style updates.xml from four GitHub Release installer files.
+"""Write repo-root-style updates.xml from GitHub Release installer files.
 
-install4j media ids: macos 38, macos aarch64 39, unix 37, windows 26.
+install4j media ids: macos 38, macos aarch64 39, unix 37, Debian 45, windows 26.
 baseUrl is always GitHub Latest so the in-app checker follows the Latest flag.
 """
 from __future__ import annotations
@@ -14,11 +14,12 @@ from pathlib import Path
 BASE_URL = "https://github.com/SensorsINI/jaer/releases/latest/download/"
 
 # (filename glob suffix after version underscores, media id, bundled JRE name)
-# Linux .deb is media id 45. It is not listed here: .sh installs stay on id 37.
+# Keep 37 for the transition. Debian clients read 45 for notification only.
 MEDIA = (
     ("jAER_macos_{v}.dmg", 38, "macos-amd64-25.0.4.tar.gz"),
     ("jAER_macos_aarch64_{v}.dmg", 39, "macos-aarch64-25.0.4.tar.gz"),
     ("jAER_unix_{v}.sh", 37, "linux-amd64-25.0.4.tar.gz"),
+    ("jAER_linux-amd64_{v}.deb", 45, "linux-amd64-25.0.4.tar.gz"),
     ("jAER_windows-x64_{v}.exe", 26, "windows-amd64-25.0.4.tar.gz"),
 )
 
@@ -40,7 +41,7 @@ def digest(path: Path) -> tuple[int, str, str]:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--dir", required=True, type=Path, help="Directory with the four installers")
+    p.add_argument("--dir", required=True, type=Path, help="Directory with the release installers")
     p.add_argument("--version", required=True, help="Public version, e.g. 3.5.2")
     p.add_argument("--out", required=True, type=Path)
     args = p.parse_args()

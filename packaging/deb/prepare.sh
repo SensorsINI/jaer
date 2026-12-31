@@ -18,6 +18,7 @@ install -m755 "$here/preinst.sh" DEBIAN/preinst
 install -Dm755 "$here/launcher.sh" usr/bin/jaer
 install -Dm755 "$here/jaer-migrate.py" usr/bin/jaer-migrate
 install -Dm755 "$here/legacy-link.py" usr/lib/jaer/legacy-link
+install -Dm755 "$here/jaer-update.py" usr/lib/jaer/update
 # Let dpkg own the marker, including its removal. Keep desktop creation in
 # postinst because older versions remove that file during postrm upgrade.
 printf 'deb\n' > opt/jAER/.jaer-packaged-install
@@ -27,7 +28,7 @@ sed -i -e 's|^Exec=/opt/jAER/jaer %U$|Exec=/usr/bin/jaer %U|' \
        -e '/^printf .*\.jaer-packaged-install$/d' DEBIAN/postinst
 grep -qx 'Exec=/usr/bin/jaer %U' DEBIAN/postinst
 grep -q '^Depends: ' DEBIAN/control
-sed -i 's/^Depends: .*/&, python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0/' DEBIAN/control
+sed -i 's/^Depends: .*/&, python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, gir1.2-packagekitglib-1.0, packagekit/' DEBIAN/control
 for script in preinst postinst postrm; do sh -n "DEBIAN/$script"; done
 find . -path ./DEBIAN -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0r md5sum | sed 's|  \./|  |' > DEBIAN/md5sums
 sed -i "s/^Installed-Size:.*/Installed-Size: $(du -sk --exclude=DEBIAN . | cut -f1)/" DEBIAN/control

@@ -22,6 +22,7 @@ import java.awt.BorderLayout;
 import java.awt.Font;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
+import java.io.IOException;
 import javax.swing.AbstractAction;
 import javax.swing.ActionMap;
 import javax.swing.BorderFactory;
@@ -29,10 +30,12 @@ import javax.swing.ButtonGroup;
 import javax.swing.InputMap;
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JRadioButton;
 import javax.swing.JTextField;
 import javax.swing.KeyStroke;
+import javax.swing.SwingUtilities;
 import net.sf.jaer.JaerUpdaterInstall4j.UpdateMethod;
 import net.sf.jaer.util.MessageWithLink;
 import net.sf.jaer.util.WindowSaver.DontRestore;
@@ -77,6 +80,9 @@ public class JaerUpdaterInstall4jDialog extends javax.swing.JDialog implements D
             getRootPane().setDefaultButton(downloadInstallB);
         } else if (updateAvailable && method == UpdateMethod.APT) {
             setTitle("Update jAER using APT");
+            JButton apt = new JButton("Update with APT");
+            apt.addActionListener(e -> startAptUpdate(apt));
+            msgPanel.add(apt, BorderLayout.NORTH);
             msgPanel.add(aptCommandPanel(), BorderLayout.SOUTH);
             // The form editor packs an empty panel before the message and command are added.
             msgPanel.setMinimumSize(msgPanel.getPreferredSize());
@@ -112,6 +118,35 @@ public class JaerUpdaterInstall4jDialog extends javax.swing.JDialog implements D
         setLocationRelativeTo(parent);
         revalidate();
 
+    }
+
+    private void startAptUpdate(JButton button) {
+        button.setEnabled(false);
+        Thread.ofVirtual().start(() -> {
+            try {
+                Process helper = new ProcessBuilder("/usr/lib/jaer/update",
+                        Long.toString(ProcessHandle.current().pid()))
+                        .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+                try (var reader = helper.inputReader()) {
+                    // The desktop helper confirms a real candidate and obtains explicit
+                    // consent before requesting shutdown. It waits for our PID to exit.
+                    if ("QUIT".equals(reader.readLine())) {
+                        System.exit(0);
+                    }
+                }
+                if (helper.waitFor() != 0) {
+                    throw new IOException("Desktop updater exited with status " + helper.exitValue());
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (IOException e) {
+                SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this,
+                        "Could not start the desktop updater. Use the APT command or the .deb link.\n" + e,
+                        "Update jAER", JOptionPane.ERROR_MESSAGE));
+            } finally {
+                SwingUtilities.invokeLater(() -> button.setEnabled(true));
+            }
+        });
     }
 
     static JPanel aptCommandPanel() {
