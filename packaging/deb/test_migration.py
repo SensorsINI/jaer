@@ -51,6 +51,25 @@ def app(folder, media):
          f'<config><general applicationId="{migration.APP_ID}" mediaSetId="{media}" applicationVersion="3.{media}"/></config>')
 
 
+class TestApplicationJar(unittest.TestCase):
+    def test_rejects_missing_or_duplicate_jar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "package"
+            deb = Path(tmp) / "test.deb"
+            file(root / "DEBIAN/control", "Package: jaer\nVersion: 3.10.0\nArchitecture: amd64\n"
+                 "Maintainer: Test <test@example.invalid>\nDescription: test\n")
+            dist = root / "opt/jAER/dist"
+            for case in ("missing", "duplicate"):
+                with self.subTest(case=case):
+                    if case == "duplicate":
+                        file(dist / "jAER.jar", "current")
+                        file(dist / "jAER (conflicted copy).jar", "old")
+                    subprocess.run(["dpkg-deb", "--build", root, deb], check=True, capture_output=True)
+                    result = subprocess.run(["bash", HERE / "prepare.sh", deb], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Expected only dist/jAER.jar", result.stderr)
+
+
 class TestMigration(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -201,8 +220,46 @@ class TestMigration(unittest.TestCase):
         self.assertEqual(migration.preferences().get_strv("favorite-apps"), before)
         self.assertEqual(self.link.readlink(), Path("/usr/local/bin/jaer").readlink())
 
+    def test_install_session_switch_and_later_command(self):
+        m = self.check()
+        migration.switch_desktop(m)
+        self.assertEqual(self.pins.items, ["editor.desktop", migration.NEW_ID, "files.desktop"])
+        self.assertTrue(self.link.is_symlink())
+        self.assertEqual((self.apps / OLD).read_text(), migration.MASK)
+        migration.switch_desktop(self.check())
+        migration.switch_command(self.check())
+        self.assertFalse(self.link.is_symlink())
+        self.check().rollback()
+        self.assertTrue(self.link.is_symlink())
+        self.assertIn(OLD, self.pins.items)
+
+    def test_automatic_switch_respects_prior_decision(self):
+        m = self.check()
+        m.save({"decision": "keep"})
+        migration.switch_desktop(m)
+        self.assertIn(OLD, self.pins.items)
+        self.assertFalse((self.apps / OLD).exists())
+
+    def test_no_desktop_entry_no_migration(self):
+        (self.system_apps / OLD).unlink()
+        m = self.check()
+        migration.switch_desktop(m)
+        self.assertFalse(m.journal.exists())
+
+    def test_system_cancel_keeps_completed_desktop_switch(self):
+        migration.switch_desktop(self.check())
+        def deny(*args):
+            raise PermissionError("cancel")
+        with self.assertRaises(PermissionError):
+            migration.switch_command(self.check(deny))
+        self.assertIn(migration.NEW_ID, self.pins.items)
+        self.assertTrue(self.link.is_symlink())
+        self.assertNotIn("target", migration.json.loads(self.check().journal.read_text()))
+        self.check().rollback()
+        self.assertIn(OLD, self.pins.items)
+
     @unittest.skipUnless(os.getenv("JAER_TEST_GTK"), "requires GTK and an isolated display")
-    def test_dialog_choices(self):
+    def test_dialog_switches_only_on_request(self):
         import gi
         gi.require_version("Gtk", "3.0")
         from gi.repository import Gtk, GLib
@@ -214,22 +271,16 @@ class TestMigration(unittest.TestCase):
                     return False
             return True
 
-        m = self.check()
-        GLib.idle_add(respond, Gtk.ResponseType.CANCEL)
-        migration.dialog(m)
-        self.assertFalse(m.journal.exists())
-        GLib.idle_add(respond, Gtk.ResponseType.NO)
-        migration.dialog(m)
-        self.assertEqual(migration.json.loads(m.journal.read_text())["decision"], "keep")
-        GLib.idle_add(respond, Gtk.ResponseType.YES)
-        GLib.timeout_add(150, respond, Gtk.ResponseType.OK)
-        migration.dialog(m)
+        migration.switch_desktop(self.check())
+        GLib.idle_add(respond, Gtk.ResponseType.CLOSE)
+        migration.dialog(self.check())
         self.assertTrue(self.link.is_symlink())
-        self.assertIn(migration.NEW_ID, self.pins.items)
+        GLib.idle_add(respond, Gtk.ResponseType.YES)
+        migration.dialog(self.check())
+        self.assertFalse(self.link.is_symlink())
         self.check().rollback()
-        self.assertFalse(m.journal.exists())
         self.assertIn(OLD, self.pins.items)
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

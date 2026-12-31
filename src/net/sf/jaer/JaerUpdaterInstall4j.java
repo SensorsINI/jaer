@@ -302,10 +302,11 @@ public class JaerUpdaterInstall4j {
 
     private static String packageUpdateInstructions(UpdateMethod method) {
         if (method == UpdateMethod.APT) {
-            return "With the jAER APT repository enabled, choose <b>Update with APT</b>.<br>"
-                    + "Your desktop may ask for administrator approval. You can also<br>"
-                    + "close jAER and run the command below in a terminal.<p>"
-                    + "If APT cannot offer the update, install the latest "
+            return "You installed jAER from a .deb file, so your system's<br>"
+                    + "package manager (APT) handles updates.<p>"
+                    + "Click <b>Update with APT</b>. You may need to enter your password.<br>"
+                    + "Or close jAER and run the command below in a terminal.<p>"
+                    + "If APT can't find the update, install the latest "
                     + "<a href=\"" + RELEASES_URL + "/latest\">Linux .deb</a>.";
         }
         return "Update with <code>winget upgrade SensorsINI.jAER</code> or "

@@ -31,6 +31,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.lang.module.ModuleDescriptor.Version;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.io.ObjectInputStream;
@@ -416,6 +417,24 @@ public class JAERViewer {
         return start;
     }
 
+    static boolean shouldOfferReleaseNotes(String last, String current) {
+        if (current == null || current.isBlank() || current.equals(last)) {
+            return false;
+        }
+        Version release;
+        try {
+            release = Version.parse(current);
+        } catch (IllegalArgumentException developmentLabel) {
+            return false;
+        }
+        try {
+            // Keep the last acknowledged version when running an older installation.
+            return last.isEmpty() || release.compareTo(Version.parse(last)) > 0;
+        } catch (IllegalArgumentException previousDevelopmentLabel) {
+            return true;
+        }
+    }
+
     /**
      * On the first run of a new release, inform the user and offer to open
      * {@link JaerConstants#JAER_RELEASES}. The dialog is modeless and this
@@ -434,11 +453,8 @@ public class JAERViewer {
      */
     public static void maybeOfferNewReleaseNotes(Component parent) {
         String current = JaerConstants.getReleaseVersion();
-        if (current == null || current.isEmpty()) {
-            return;
-        }
         String last = prefs.get(LAST_RELEASE_RUN_KEY, "");
-        if (current.equals(last)) {
+        if (!shouldOfferReleaseNotes(last, current)) {
             return;
         }
         Logger logger = log != null ? log : Logger.getLogger("net.sf.jaer");

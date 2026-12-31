@@ -131,22 +131,19 @@ class Migration:
     def save(self, record):
         atomic_write(self.journal, json.dumps(record, indent=2) + "\n")
 
-    def migrate(self, hide=True, pin=True, path=False):
+    def migrate(self, path=False):
         if not self.ready() or not self.legacy:
             raise RuntimeError("Both verified installations are required")
         if self.journal.exists() and json.loads(self.journal.read_text())["decision"] != "keep":
             raise RuntimeError("A migration already exists. Run jaer-migrate --rollback first.")
         pinned = set(self.pins).intersection(self.entries)
-        if hide and pinned and not pin:
-            raise RuntimeError("Replace the old pin before hiding its launcher.")
         record = {"decision": "migrated", "files": {}}
-        if hide:
-            for name in self.entries:
-                file = self.apps / name
-                if file.is_symlink() or (file.exists() and desktop_target(file) != self.entries[name]):
-                    raise RuntimeError(f"Will not overwrite {file}")
-                record["files"][name] = file.read_text() if file.exists() else None
-        if pin and pinned:
+        for name in self.entries:
+            file = self.apps / name
+            if file.is_symlink() or (file.exists() and desktop_target(file) != self.entries[name]):
+                raise RuntimeError(f"Will not overwrite {file}")
+            record["files"][name] = file.read_text() if file.exists() else None
+        if pinned:
             new = []
             for item in self.pins:
                 if item in pinned:
@@ -208,59 +205,49 @@ class Migration:
         self.journal.unlink()
 
 
-def dialog(m, from_legacy=False):
+def switch_desktop(m):
+    """Never request administrator access from the login or launch hook."""
+    if m.journal.exists() or not m.entries or not m.ready():
+        return
+    if "GNOME" in os.getenv("XDG_CURRENT_DESKTOP", "") and m.settings is None:
+        raise RuntimeError("Cannot update GNOME favorites. Retry in the desktop session.")
+    m.migrate()
+
+
+def switch_command(m):
+    """An explicit later command can extend a completed desktop migration."""
+    if not m.target:
+        return
+    rec = json.loads(m.journal.read_text())
+    if "target" in rec or os.path.lexists(m.backup):
+        raise RuntimeError("An earlier command migration needs review.")
+    rec["target"] = str(m.target)
+    m.save(rec)
+    try:
+        m.authorize("park", m.target)
+    except Exception:
+        if not os.path.lexists(m.backup):
+            del rec["target"]
+            m.save(rec)
+        raise
+
+
+def dialog(m):
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk
     if not Gtk.init_check()[0]:
         return
-    window = Gtk.Dialog(title="Switch to Debian jAER")
-    window.add_buttons("Decide later", Gtk.ResponseType.CANCEL, "Keep both",
-                       Gtk.ResponseType.NO, "Migrate", Gtk.ResponseType.YES)
-    box = window.get_content_area()
-    box.set_spacing(12)
-    box.set_border_width(18)
-    box.add(Gtk.Label(label=m.summary(), xalign=0, selectable=True))
-    box.add(Gtk.Label(label="Keep your files, preferences and previous installation.\n"
-                      "Run jaer-migrate --rollback before removing the Debian package to undo.", xalign=0))
-
-    def option(text, available, checked):
-        button = Gtk.CheckButton.new_with_label(text)
-        button.set_sensitive(bool(available))
-        button.set_active(bool(available and checked))
-        box.add(button)
-        return button
-
-    hide = option("Hide previous menu entries for my account", m.entries, True)
-    pin = option("Replace my pinned GNOME launcher", set(m.pins).intersection(m.entries), True)
-    path = option("Switch /usr/local/bin/jaer for all users (administrator approval)", m.target, False)
-    old = m.home / "jAER/uninstall"
-    remove = option("Open the old installer’s uninstall wizard after switching",
-                    not from_legacy and not m.target and old.is_file() and old.parent / "jaer" in m.legacy, False)
-    if from_legacy:
-        box.add(Gtk.Label(label="This window is running the older copy. Quit it and relaunch jAER after switching.", xalign=0))
-    window.show_all()
-    response = window.run()
-    window.hide()
+    message = "Your desktop now uses the Debian version of jAER."
+    window = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, text=message)
+    window.add_button("Close", Gtk.ResponseType.CLOSE)
+    if m.target:
+        window.format_secondary_text("The terminal command still opens the old version. "
+                                     "Switch it for all users with administrator approval.")
+        window.add_button("Switch terminal command", Gtk.ResponseType.YES)
     try:
-        if response == Gtk.ResponseType.NO:
-            m.save({"decision": "keep"})
-        if response == Gtk.ResponseType.YES:
-            if remove.get_active() and m.target:
-                raise RuntimeError("Keep the old installation while its system shortcut is in use. "
-                                   "Retire it separately after verifying the migration.")
-            m.migrate(hide.get_active(), pin.get_active(), path.get_active())
-            message = "Launch the packaged copy with /usr/bin/jaer."
-            if m.target and not path.get_active():
-                message += "\nThe existing system command still points to the old version."
-            if remove.get_active():
-                subprocess.Popen([str(old)], cwd=old.parent)
-            Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK,
-                              text=message).run()
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-        Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.OK,
-                          text=str(exc)).run()
-        raise
+        if window.run() == Gtk.ResponseType.YES and m.target:
+            switch_command(m)
     finally:
         window.destroy()
 
@@ -268,7 +255,7 @@ def dialog(m, from_legacy=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
-    for name in ("dry-run", "gui", "auto", "apply", "keep-both", "rollback"):
+    for name in ("dry-run", "gui", "auto", "apply", "rollback"):
         group.add_argument("--" + name, action="store_true")
     parser.add_argument("--system-link", action="store_true", help="with --apply, ask polkit to park the old system link")
     parser.add_argument("--from-legacy", action="store_true")
@@ -283,33 +270,33 @@ def main():
     if opts.auto and (state / "migration.json").exists():
         return
     m = Migration(home, Path("/"), apps, state, preferences())
-    if not any((opts.gui, opts.auto, opts.apply, opts.keep_both, opts.rollback)):
+    if not any((opts.gui, opts.auto, opts.apply, opts.rollback)):
         print(m.summary())
         return
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (state / "migration.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if opts.rollback:
-            return m.rollback()
+            if m.journal.exists():
+                m.rollback()
+                # Respect a deliberate rollback across launches and logins.
+                m.save({"decision": "keep"})
+            return
+        if opts.auto:
+            switch_desktop(m)
+            return
         if not m.ready() or not m.legacy:
-            if opts.auto:
-                return
             raise RuntimeError("No matching install4j and Debian pair was found.")
-        if m.journal.exists():
-            decision = json.loads(m.journal.read_text())["decision"]
-            if opts.auto or decision != "keep":
-                if not opts.auto:
-                    print("Migration already recorded. Use --rollback to undo it.")
-                return
-        if opts.keep_both:
-            m.save({"decision": "keep"})
-        elif opts.apply:
+        if not m.journal.exists() or json.loads(m.journal.read_text())["decision"] == "keep":
             m.migrate(path=opts.system_link)
+        elif opts.system_link:
+            switch_command(m)
+        if opts.gui:
+            dialog(m)
+        else:
             print("Migration saved. Run jaer-migrate --rollback to undo.")
             if m.target and not opts.system_link:
-                print("Old system link left in place. Use /usr/bin/jaer.")
-        else:
-            dialog(m, opts.from_legacy)
+                print("Use jaer-migrate --apply --system-link to switch the terminal command.")
 
 
 if __name__ == "__main__":

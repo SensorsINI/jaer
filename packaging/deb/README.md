@@ -18,19 +18,18 @@ The first command refreshes the configured package lists. The second requests an
 
 ## Switching from a .sh installation in 3.10.1
 
-Quit the old copy and launch **jAER** using `/usr/bin/jaer`. A pin or bare `jaer` command can still open a previous install. The first graphical launch checks install4j identity and media, desktop entries, the command link and GNOME favorites. Choose **Migrate**, **Keep both** or **Decide later**. Use `jaer-migrate --gui` to revisit Keep both. Older .sh binaries cannot display this new offer themselves.
+Quit the old copy before installing the `.deb`. On Ubuntu with GNOME, installation asks the desktop session to switch verified install4j menu entries and dock pins to the packaged jAER. No choice of versions is required. A user service retries at graphical login and the packaged launcher checks again on startup. If a pin still opens the old copy, launch `/usr/bin/jaer` once. Other desktops may require manual repinning.
 
-- Menu changes are per-user overrides in the XDG applications folder. GNOME pin replacement keeps the same position. Other desktops may require manual repinning. User preferences and recordings are never moved.
-- Switching an old root-owned `/usr/local/bin/jaer` link affects all users and needs explicit administrator approval. It is parked as `jaer.before-deb` alongside the original. Unrelated files and existing backups are left alone. Open a new terminal or run `hash -r` in Bash, then check `type -a jaer`. Aliases and other PATH entries are not rewritten.
-- Keep the previous installation until you verify the new one. The optional uninstall wizard is separate from rollback and unavailable when the old system link is detected. Never invoke an uninstaller against an overlapping Debian tree.
-- **Before removing the Debian package**, run `jaer-migrate --rollback` for each migrated account. The migration record is in `$XDG_STATE_HOME/jaer/migration.json` (default `~/.local/state/jaer/`). Later edits are preserved and reported. The package manager never edits home directories or restores administrator links.
+An old `/usr/local/bin/jaer` shortcut takes precedence over the packaged command. Run `jaer-migrate --gui` and select **Switch terminal command** to authorize the change for all users. This parks only the verified root-owned link as `jaer.before-deb`. Open a new terminal or run `hash -r` in Bash. Verify with `type -a jaer`. Aliases and unrelated commands are left alone.
 
-Run as an ordinary user. Choose one apply mode.
+The helper runs as your desktop user. It hides old menu entries, preserves the pin position and leaves recordings, preferences and the previous installation on disk. It respects an earlier explicit decision to keep both versions or roll back. Run `jaer-migrate --apply` to switch again.
+
+**Before removing the Debian package**, run `jaer-migrate --rollback` as each migrated user. The saved state lives in `$XDG_STATE_HOME/jaer/migration.json` (normally under `~/.local/state`). Later manual edits are preserved and reported. Keep the previous files until you are finished testing rollback.
 
 ```sh
 jaer-migrate --dry-run
-jaer-migrate --apply                  # menu and GNOME favorite only
-jaer-migrate --apply --system-link    # also ask for administrator approval
+jaer-migrate --apply                  # menu and GNOME favorite
+jaer-migrate --apply --system-link    # also authorize the terminal command
 jaer-migrate --rollback
 ```
 

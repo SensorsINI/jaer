@@ -46,6 +46,7 @@ exe*.tmp
 /native
 *.jar
 *.xml
+!packaging/deb/org.jaerproject.jaer.metainfo.xml
 # Shipped example filter prefs (already-tracked XMLs elsewhere were added with -f)
 !filterSettings/*.xml
 !deviceSettings/**/*.xml

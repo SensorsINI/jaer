@@ -39,7 +39,7 @@ To change your mind, open **File → Preferences → Convert slow LZ4 files** an
 
 <h3 id="linux-migration">Switch from the Linux .sh installer to the .deb</h3>
 
-If you installed jAER with the `.sh` installer, you may see two launchers after installing the `.deb`. Your dock or the `jaer` command may still start the older copy. On first launch, the new package offers to switch your shortcuts. You can keep both installations, decide later or undo the changes. Run `jaer-migrate --gui` to review them again. Changing a system-wide command link requires administrator approval.
+Quit jAER before installing the `.deb`. On Ubuntu, the installer now switches your old jAER menu entry and GNOME dock pin to the Debian version. If a shortcut still launches the old copy, start `/usr/bin/jaer` once. If the terminal command still opens the old version, run `jaer-migrate --gui` and choose **Switch terminal command**. This requires administrator approval. Your recordings and preferences stay in place. Run `jaer-migrate --rollback` before removing the Debian package to restore the old shortcuts.
 
 <h3 id="pyjaer">Control shared memory for one Python session</h3>
 

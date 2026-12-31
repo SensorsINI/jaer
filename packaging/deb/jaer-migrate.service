@@ -1,0 +1,14 @@
+[Unit]
+Description=Switch existing jAER desktop shortcuts to the Debian package
+ConditionUser=!root
+ConditionEnvironment=XDG_CURRENT_DESKTOP
+ConditionPathExists=/usr/share/applications/jaer.desktop
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/jaer-migrate --auto
+TimeoutStartSec=15
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

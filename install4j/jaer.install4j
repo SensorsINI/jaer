@@ -264,7 +264,7 @@
         <classPath>
           <!-- First on classpath so Loader is 1.5.10 even if leftover javacpp-1.4.jar remains in lib/. -->
           <archive location="lib/javacpp-1.5.10.jar" failOnError="false" />
-          <scanDirectory location="dist" failOnError="false" />
+          <archive location="dist/jAER.jar" />
           <scanDirectory location="jars" failOnError="false" />
           <scanDirectory location="lib" failOnError="false" />
         </classPath>

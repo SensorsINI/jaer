@@ -35,6 +35,16 @@ public class JaerUpdaterInstall4jTest {
     }
 
     @Test
+    public void releaseNotesOnlyOnFirstReleaseOrUpgrade() {
+        assertFalse(JAERViewer.shouldOfferReleaseNotes("3.10.0", "3.9.0"));
+        assertFalse(JAERViewer.shouldOfferReleaseNotes("3.10.0", "3.10.0"));
+        assertTrue(JAERViewer.shouldOfferReleaseNotes("3.9.0", "3.10.0"));
+        assertTrue(JAERViewer.shouldOfferReleaseNotes("", "3.10.0"));
+        assertTrue(JAERViewer.shouldOfferReleaseNotes("dev", "3.10.0"));
+        assertFalse(JAERViewer.shouldOfferReleaseNotes("3.10.0", "dev"));
+    }
+
+    @Test
     public void comparesStableLinuxReleasesNumerically() throws Exception {
         assertTrue(JaerUpdaterInstall4j.newerStableRelease("3.9.9", "3.10.0"));
         assertFalse(JaerUpdaterInstall4j.newerStableRelease("3.10.0", "3.10.0"));
@@ -52,7 +62,9 @@ public class JaerUpdaterInstall4jTest {
             // Swing may wrap long lines when serializing the HTML.
             String html = result.toMessage().getText().replaceAll("\\s+", " ");
             assertTrue(html.contains("3.10.1"));
-            assertTrue(html.contains("APT"));
+            assertTrue(html.contains("installed jAER from a .deb file"));
+            assertTrue(html.contains("package manager (APT)"));
+            assertTrue(html.contains("Update with APT"));
             assertTrue(html.contains("Linux .deb"));
             assertFalse(html.contains("Download and install"));
             var installer = new JaerUpdaterInstall4j.UpdateCheckResult("3.10.0", true, "3.10.1", UpdateMethod.INSTALL4J);

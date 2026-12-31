@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.jaerproject.jaer</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>LGPL-2.1-or-later</project_license>
+  <name>jAER</name>
+  <summary>Record and replay data from event cameras and silicon cochleas</summary>
+  <description>
+    <p>View live sensor data, record events and play back recordings frame by frame or in slow motion. Apply filters to reduce noise, track objects and analyze how events change over time.</p>
+    <p>You can explore recorded data without connecting a camera. A Java runtime is included. Grab sample data from Help → Sample data in jAER.</p>
+  </description>
+  <launchable type="desktop-id">jaer.desktop</launchable>
+  <url type="homepage">https://jaerproject.org/</url>
+  <url type="bugtracker">https://github.com/SensorsINI/jaer/issues</url>
+  <url type="vcs-browser">https://github.com/SensorsINI/jaer</url>
+</component>
