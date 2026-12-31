@@ -93,9 +93,11 @@ jobs:
           echo "build=true" >> "$GITHUB_OUTPUT"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
 
+  # Manual runs skip quiet-period. Override the implicit success() check on
+  # all ancestors, while still requiring each direct prerequisite to succeed.
   linux:
     needs: debounce
-    if: needs.debounce.outputs.build == 'true'
+    if: ${{ !cancelled() && needs.debounce.result == 'success' && needs.debounce.outputs.build == 'true' }}
     uses: ./.github/workflows/build-linux.yml
     secrets: inherit
     permissions:
@@ -103,7 +105,7 @@ jobs:
 
   macos:
     needs: debounce
-    if: needs.debounce.outputs.build == 'true'
+    if: ${{ !cancelled() && needs.debounce.result == 'success' && needs.debounce.outputs.build == 'true' }}
     uses: ./.github/workflows/build-macos-notarize.yml
     secrets: inherit
     permissions:
@@ -111,7 +113,7 @@ jobs:
 
   windows:
     needs: debounce
-    if: needs.debounce.outputs.build == 'true'
+    if: ${{ !cancelled() && needs.debounce.result == 'success' && needs.debounce.outputs.build == 'true' }}
     uses: ./.github/workflows/build-win-sign.yml
     secrets: inherit
     permissions:
@@ -121,7 +123,9 @@ jobs:
 
   assemble:
     needs: [debounce, linux, macos, windows]
-    if: needs.debounce.outputs.build == 'true'
+    if: >-
+      ${{ !cancelled() && needs.debounce.result == 'success' && needs.debounce.outputs.build == 'true' &&
+      needs.linux.result == 'success' && needs.macos.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -255,7 +259,7 @@ jobs:
   landing-page:
     name: Refresh jaerproject.org
     needs: [debounce, assemble]
-    if: needs.debounce.outputs.build == 'true' && needs.assemble.result == 'success'
+    if: ${{ !cancelled() && needs.debounce.outputs.build == 'true' && needs.assemble.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
