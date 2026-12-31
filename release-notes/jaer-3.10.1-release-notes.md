@@ -23,7 +23,16 @@ On **Fedora Workstation**, download the RPM and run `sudo dnf install ./jaer-3.1
 
 See the [Linux guide](https://jaerproject.org/install/#linux) for APT verification and opt-out. The initial download uses HTTPS. APT checks signed metadata for future updates. Only stable Debian builds enroll.
 
-**Personal files on all platforms.** First Load opens the factory presets. Save As starts in your own `jAER/deviceSettings` or `jAER/filterSettings` folder under your home directory. Use the Factory and My shortcuts in each window’s File menu to switch folders. New recordings default to `jAER/recordings`. Back up any files in an older installation before removing it.
+### Factory presets and personal settings
+
+The first time you load bias settings or import filter preferences, jAER opens the read-only factory presets. To keep your changes, choose **Save personal copy** in the bias window or **Export preferences** in the filter window. Each window remembers its own folder.
+
+| Bias settings | Filter preferences |
+|---|---|
+| <img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.10.1/hardware-settings-locations.png" alt="Bias File menu with Save personal copy, Factory bias settings and My bias settings" width="291" /> | <img src="https://raw.githubusercontent.com/SensorsINI/jaer/master/release-notes/3.10.1/filter-settings-location.png" alt="Filter File menu with Import and Export preferences, Factory filter settings and My filter settings" width="253" /> |
+| Personal copies go in `jAER/deviceSettings` under your home folder. | Exports go in `jAER/filterSettings` under your home folder. |
+
+Use **File → Factory bias settings** or **File → My bias settings** to switch folders. The filter window has the same shortcuts for filters. New recordings default to `jAER/recordings` under your home folder. Back up any personal files in an older installation before removing it.
 
 ## New features
 
