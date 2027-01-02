@@ -67,11 +67,11 @@ You can also
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | From | [Sensors Group, UZH-ETH](https://sensors.ini.ch) | [Prophesee](https://www.prophesee.ai/) | [iniVation](https://inivation.com/) | [Prophesee](https://www.prophesee.ai/) | [Neuro Reality Vision](https://nrv.kr/) | [International Centre for Neuromorphic Systems](https://github.com/neuromorphicsystems) | [aestream](https://github.com/aestream) | [EventLAB](https://eventcv.net) | [Yuhuang Hu](https://github.com/duguyue100) | [CILab, PKU](https://camera.pku.edu.cn/) |
 | Year started | 2007 | 2021 | 2019 | by 2020 | 2026 | 2023 | 2024 | 2026 | 2017 | 2026 |
-| Last release | Dec 2026 (3.10.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Dec 2026 (1.6.0) | Nov 2026 (0.19.0) | Sep 2026 (0.7.1) | Dec 2026 (1.0.15) | Dec 2023 (0.2.7a0) | Aug 2026 (4.0.0) |
+| Last release | Dec 2026 (3.10.0) | Jan 2026 (5.2.0) | Nov 2026 (1.8.0) | Apr 2026 (5.3.1) | Dec 2026 (1.6.0) | Nov 2026 (0.19.0) | Sep 2026 (0.7.1) | Dec 2026 (1.0.15) | Dec 2023 (0.2.7a0) | Jan 2027 (4.1.0) |
 | Target users | 🖥️ | 📚 | 🖥️ 🤖 | 🖥️ 📚 | 🖥️ 📚 🤖 | 📚 🤖 | 📚 🤖 | 📚 🤖 | 📚 | 📱 |
-| Language | Java | C++ | Java GUI, C++ runtime | C++, Python | C++ | Python, Rust | Python | Python, Rust | Python | Kotlin |
-| FOSS | ✅ | ✅ | Partial | ❌ | — | ✅ | ✅ | ✅ | ✅ | — |
-| License | [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) runtime; GUI redistributable | Proprietary | — | [MIT](https://opensource.org/license/mit) | [LGPL-3.0](https://www.gnu.org/licenses/lgpl-3.0.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [MIT](https://opensource.org/license/mit) | — |
+| Language | Java | C++ | Java GUI, C++ runtime | C++, Python | C++ | Python, Rust | Python | Python, Rust | Python | Kotlin, C++ |
+| FOSS | ✅ | ✅ | Partial | ❌ | — | ✅ | ✅ | ✅ | ✅ | ✅ |
+| License | [LGPL-2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) runtime; GUI redistributable | Proprietary | — | [MIT](https://opensource.org/license/mit) | [LGPL-3.0](https://www.gnu.org/licenses/lgpl-3.0.html) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [MIT](https://opensource.org/license/mit) | [Apache-2.0](https://github.com/HYLZ-2019/EvHandy/blob/v4.1.0/LICENSE) |
 | Vendor unlocked | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ |
 
 🖥️ computer with a screen. 📚 library. 📱 smartphone. 🤖 a headless build on ARM Linux, or an ARM library that can run inside a headless robot app on ARM Linux. A cell lists every mark that applies.
